@@ -142,6 +142,25 @@ services:
     profiles:
       - setup
 
+  # Containerized mkcert (No local installation needed!)
+  mkcert-setup:
+    build:
+      context: ./mkcert
+      dockerfile: Dockerfile
+    image: proxmox-mkcert:latest
+    container_name: proxmox-mkcert
+    volumes:
+      - mkcert-ca:/root/.local/share/mkcert
+      - ssl-certs:/certs
+      - ./ca-export:/ca-export
+    environment:
+      DOMAIN_NAME: ${DOMAIN_NAME:-localhost}
+      ADDITIONAL_DOMAINS: ${ADDITIONAL_DOMAINS:-}
+    labels:
+      - "com.proxmox.service=mkcert-ca"
+    profiles:
+      - setup
+
 networks:
   proxmox-net:
     driver: bridge
@@ -154,4 +173,6 @@ volumes:
     name: proxmox-ssl-certs
   nginx-logs:
     name: proxmox-nginx-logs
+  mkcert-ca:
+    name: proxmox-mkcert-ca
 
