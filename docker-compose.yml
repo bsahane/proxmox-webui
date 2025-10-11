@@ -1,0 +1,157 @@
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: proxmox-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-proxmox_web}
+      POSTGRES_USER: ${POSTGRES_USER:-proxmox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_INITDB_ARGS: "-E UTF8 --locale=en_US.UTF-8"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./backend/database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - proxmox-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-proxmox} -d ${POSTGRES_DB:-proxmox_web}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      - "com.proxmox.service=database"
+
+  # Backend API Service
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      args:
+        - NODE_ENV=production
+    image: proxmox-backend:latest
+    container_name: proxmox-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: ${BACKEND_PORT:-3000}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:-proxmox_web}
+      POSTGRES_USER: ${POSTGRES_USER:-proxmox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      PROXMOX_HOST: ${PROXMOX_HOST}
+      PROXMOX_PORT: ${PROXMOX_PORT}
+      TZ: ${TZ:-UTC}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    networks:
+      - proxmox-net
+    healthcheck:
+      test: ["CMD", "node", "/app/healthcheck.js"]
+      interval: ${HEALTH_CHECK_INTERVAL:-30s}
+      timeout: ${HEALTH_CHECK_TIMEOUT:-10s}
+      retries: ${HEALTH_CHECK_RETRIES:-3}
+      start_period: 30s
+    labels:
+      - "com.proxmox.service=backend-api"
+
+  # Frontend Application
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - NODE_ENV=production
+        - VITE_API_URL=/api
+        - VITE_PROXMOX_HOST=${PROXMOX_HOST}
+        - VITE_PROXMOX_PORT=${PROXMOX_PORT}
+    image: proxmox-frontend:latest
+    container_name: proxmox-frontend
+    restart: unless-stopped
+    networks:
+      - proxmox-net
+    labels:
+      - "com.proxmox.service=frontend"
+
+  # Nginx Reverse Proxy with SSL
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    image: proxmox-nginx:latest
+    container_name: proxmox-nginx
+    restart: unless-stopped
+    depends_on:
+      - frontend
+      - backend
+    ports:
+      - "${APP_HTTP_PORT:-80}:80"
+      - "${APP_PORT:-443}:443"
+    environment:
+      PROXMOX_HOST: ${PROXMOX_HOST}
+      PROXMOX_PORT: ${PROXMOX_PORT}
+      BACKEND_HOST: ${BACKEND_HOST:-backend}
+      BACKEND_PORT: ${BACKEND_PORT:-3000}
+      SSL_MODE: ${SSL_MODE:-selfsigned}
+      SSL_DOMAIN: ${SSL_DOMAIN:-localhost}
+      SSL_EMAIL: ${SSL_EMAIL}
+    volumes:
+      - ssl-certs:/etc/nginx/ssl:ro
+      - nginx-logs:/var/log/nginx
+    networks:
+      - proxmox-net
+    healthcheck:
+      test: ["CMD", "curl", "-kf", "https://localhost/health"]
+      interval: ${HEALTH_CHECK_INTERVAL:-30s}
+      timeout: ${HEALTH_CHECK_TIMEOUT:-10s}
+      retries: ${HEALTH_CHECK_RETRIES:-3}
+      start_period: 30s
+    labels:
+      - "com.proxmox.service=reverse-proxy"
+
+  # SSL Certificate Manager (runs once)
+  certbot:
+    build:
+      context: ./certbot
+      dockerfile: Dockerfile
+    image: proxmox-certbot:latest
+    container_name: proxmox-certbot
+    environment:
+      # Certificate method: mkcert, selfsigned, or letsencrypt
+      CERT_METHOD: ${CERT_METHOD:-selfsigned}
+      DOMAIN_NAME: ${DOMAIN_NAME:-localhost}
+      ADDITIONAL_DOMAINS: ${ADDITIONAL_DOMAINS:-}
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:-}
+      OUTPUT_DIR: /etc/ssl/certs
+    volumes:
+      - ssl-certs:/etc/ssl/certs
+      # Mount host mkcert CA directory (if using mkcert)
+      # Uncomment the line below if you want to use your existing mkcert CA:
+      # - ${HOME}/.local/share/mkcert:/root/.local/share/mkcert:ro
+    # For Let's Encrypt: use network_mode: host and comment out networks below
+    # network_mode: host
+    networks:
+      - proxmox-net
+    labels:
+      - "com.proxmox.service=ssl-manager"
+    profiles:
+      - setup
+
+networks:
+  proxmox-net:
+    driver: bridge
+    name: proxmox-network
+
+volumes:
+  postgres-data:
+    name: proxmox-postgres-data
+  ssl-certs:
+    name: proxmox-ssl-certs
+  nginx-logs:
+    name: proxmox-nginx-logs
+
