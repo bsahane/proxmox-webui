@@ -91,7 +91,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
     cn(
       'data h-10 rounded-md border px-4 text-sm transition-colors',
       active
-        ? 'border-[oklch(0.72_0.12_256)] bg-night-3 text-night-ink'
+        ? 'border-night-accent bg-night-3 text-night-ink'
         : 'border-night-line text-night-ink-2 hover:bg-night-2 hover:text-night-ink',
     );
 
@@ -173,7 +173,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
           <label className="mt-4 flex items-center gap-2 text-sm text-night-ink-2">
             <input
               type="checkbox"
-              className="h-4 w-4 accent-[oklch(0.72_0.12_256)]"
+              className="h-4 w-4 accent-night-accent"
               checked={bootAll}
               onChange={(e) => setBootAll(e.target.checked)}
             />
@@ -182,7 +182,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
         </section>
 
         {error && (
-          <p role="alert" className="mt-6 text-sm text-[oklch(0.78_0.13_27)]">
+          <p role="alert" className="mt-6 text-sm text-night-danger">
             {error}
           </p>
         )}
@@ -241,8 +241,10 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
   return (
     <div className="night flex h-screen flex-col bg-night text-night-ink">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-night-line px-3 sm:px-4">
-        <span className="flex items-center gap-2 text-sm font-semibold">
-          <SquareTerminal className="h-5 w-5 text-[oklch(0.72_0.12_256)]" aria-hidden />
+        <span className="flex items-center gap-2 font-display text-sm font-bold">
+          <span className="brand-mark h-7 w-7" aria-hidden>
+            <SquareTerminal className="h-5 w-5" />
+          </span>
           <span className="hidden md:inline">{APP_NAME}</span>
         </span>
 
@@ -267,7 +269,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
                 className={cn(
                   'relative flex h-12 shrink-0 items-center gap-2 px-3 text-sm transition-colors',
                   selected
-                    ? 'text-night-ink after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-[oklch(0.72_0.12_256)]'
+                    ? 'text-night-ink after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-night-accent'
                     : 'text-night-ink-2 hover:text-night-ink',
                 )}
               >
@@ -282,7 +284,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
           className={cn(
             'data flex items-center rounded-md px-2.5 py-1 text-lg font-medium transition-colors',
             tone === 'warn' && 'text-warn',
-            tone === 'danger' && 'bg-[oklch(0.3_0.07_27)] text-[oklch(0.86_0.09_27)]',
+            tone === 'danger' && 'bg-night-danger-soft text-night-danger-ink',
             tone === 'over' && 'bg-danger text-on-accent',
           )}
           role="timer"

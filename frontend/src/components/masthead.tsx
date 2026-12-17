@@ -4,6 +4,7 @@ import { LogOut, SquareTerminal } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth-store';
 import { APP_NAME, cn } from '@/lib/utils';
 import { useIsAdmin } from '@/lib/lab';
+import { ThemeMenu } from '@/components/theme-menu';
 
 export function Masthead({ children }: { children?: ReactNode }) {
   const navigate = useNavigate();
@@ -14,15 +15,17 @@ export function Masthead({ children }: { children?: ReactNode }) {
     cn(
       'relative flex h-12 items-center px-3 text-sm font-medium transition-colors',
       isActive
-        ? 'text-night-ink after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:bg-[oklch(0.72_0.12_256)]'
+        ? 'text-night-ink after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:bg-night-accent'
         : 'text-night-ink-2 hover:text-night-ink',
     );
 
   return (
     <header className="night sticky top-0 z-40 bg-night text-night-ink">
       <div className="mx-auto flex h-12 max-w-6xl items-center gap-2 px-4 sm:px-6">
-        <span className="mr-3 flex items-center gap-2 font-semibold tracking-tight">
-          <SquareTerminal className="h-5 w-5 text-[oklch(0.72_0.12_256)]" aria-hidden />
+        <span className="mr-3 flex items-center gap-2 font-display font-extrabold tracking-tight">
+          <span className="brand-mark h-7 w-7" aria-hidden>
+            <SquareTerminal className="h-5 w-5" />
+          </span>
           {APP_NAME}
         </span>
         <nav className="flex" aria-label="Main">
@@ -40,6 +43,7 @@ export function Masthead({ children }: { children?: ReactNode }) {
         </nav>
         <div className="ml-auto flex items-center gap-3">
           {children}
+          <ThemeMenu />
           <span className="data hidden text-xs text-night-ink-2 sm:inline">{username}</span>
           <button
             onClick={() => {

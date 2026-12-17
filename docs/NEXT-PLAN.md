@@ -2,7 +2,7 @@
 
 Written 2026-12-17 for whichever agent picks this up next. Read it top to bottom before touching code. It is self-contained: you don't need the earlier chat.
 
-**Where things stand:** Phases 0–4 of [ADMIN-PLAN.md](ADMIN-PLAN.md) are built, committed (`6e49160`) and live-tested on a real Proxmox VE host. Next up is **Phase 5: lifecycle and hygiene**, then the leftovers listed below.
+**Where things stand:** Phases 0–4 of [ADMIN-PLAN.md](ADMIN-PLAN.md) are built, committed (`6e49160`) and live-tested on a real Proxmox VE host. **Phase 5 (5.1–5.4) is built and committed, but not yet live-tested** (see the "As built" note in ADMIN-PLAN). The app also has themes now (SkyNet default, Aesthetic, Classic; see [DESIGN.md](../DESIGN.md)). Next up: the live checks for 5.1–5.2 and 5.5, then 5.6.
 
 ---
 
@@ -77,7 +77,7 @@ The backend tests need those env vars (config throws without `POSTGRES_PASSWORD`
 
 ## 5. Work items, in order
 
-### 5.1 Lab end dates (`ends_at`): Phase 5, part 1
+### 5.1 Lab end dates (`ends_at`): Phase 5, part 1. ✅ Built; live check owed
 
 **Goal:** an assignment can have an end date. When it passes, the lab's machines stop. After a grace period an admin confirms deletion with one click.
 
@@ -97,9 +97,10 @@ The backend tests need those env vars (config throws without `POSTGRES_PASSWORD`
    - Bulk bar: "End date…" button opening a `Modal` with a date input and a "No end date" option.
    - Overview: if any labs are expired and the auto-stop token is missing, say so.
 6. **Tests:** a pure function `expiredLabs(labs, now, graceDays)` that returns `{ toStop, toDelete }`, unit-tested on the boundaries (exactly at `ends_at`, exactly at grace).
+   - **Live check still owed:** set an end date on a throwaway lab, then move it into the past in Postgres (`UPDATE labs SET ends_at = NOW() - interval '1 minute'`), because the API refuses past dates. Restart the backend with `LAB_END_GRACE_DAYS=0`. The auto-stop token must have **VM.Audit** as well as VM.PowerMgmt on `/vms`.
 7. **Done when:** a lab with `ends_at` a minute in the past gets its machines shut down on the next tick. With the grace temporarily set to 0, a paused "Delete expired labs" job appears in Jobs, and Resume deletes it cleanly.
 
-### 5.2 Idle-lab report: Phase 5, part 2
+### 5.2 Idle-lab report: Phase 5, part 2. ✅ Built; live check owed
 
 **Goal:** find labs nobody has started in N days and reclaim them with one click.
 
@@ -109,7 +110,7 @@ The backend tests need those env vars (config throws without `POSTGRES_PASSWORD`
 3. UI: a filter in the Labs tab ("Idle for 14+ days"). The existing Select all → Delete or Re-provision does the reclaiming, so no new actions are needed.
 4. **Done when:** a lab created and never started shows as "never started", and one started today doesn't.
 
-### 5.3 Audit page: Phase 5, part 3
+### 5.3 Audit page: Phase 5, part 3. ✅ Built
 
 1. `GET /api/admin/audit?limit=100&actor=&action=` reads `audit_log` newest first. Validate `limit` (1–500) and filter values (short strings). Add paging with `before=<id>` only if needed.
 2. New **Audit** tab (`frontend/src/pages/AdminAudit.tsx`, route `/admin/audit`, add the tab to the admin layout): a table of when, who, action, target, and the details as a short summary. Filter chips by action prefix (`student.`, `lab.`, `blueprint.`, `cohort.`, `job.`, `settings.`).
@@ -117,7 +118,7 @@ The backend tests need those env vars (config throws without `POSTGRES_PASSWORD`
 
 ### 5.4 Small cleanups (do alongside, low risk)
 
-- `init.sql` still creates unused `system_logs` and `user_sessions` tables (plus a function and an insert into `system_logs`). Remove them from `init.sql`. Do **not** add `DROP TABLE` to `initDatabase()` without asking the user.
+- ✅ Done: `init.sql` no longer creates the unused `system_logs` and `user_sessions` tables, the function, or the insert. Existing volumes still have them; ask the user before adding any `DROP TABLE`.
 - The Auto-stop dialog says "This replaces any earlier auto-stop", but nothing lets an admin **clear** auto-stop for a class. Add a "Cancel auto-stop" bulk action only if the user asks.
 
 ### 5.5 Verification still owed by Phases 3–4 (needs the user)

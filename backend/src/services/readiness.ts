@@ -1,4 +1,5 @@
 import { settings } from './settings.js';
+import { query } from '../database/index.js';
 import { pveError, waitTask, type Pve } from './proxmox.js';
 
 /** What a student may do on their own lab pool. No VM.Config.*, so nobody can move a NIC to another lab's network. */
@@ -100,10 +101,12 @@ async function zoneCheck(api: Pve): Promise<Check> {
   return { ...base, status: 'ok', fixable: false, detail };
 }
 
-function tokenCheck(): Check {
+async function tokenCheck(): Promise<Check> {
   const id = settings().apiToken.split('=')[0];
-  return id
-    ? { id: 'token', label: 'Auto-stop API token', status: 'ok', fixable: false, detail: id }
+  if (id) return { id: 'token', label: 'Auto-stop API token', status: 'ok', fixable: false, detail: id };
+  const ended = Number((await query(`SELECT count(*) AS n FROM labs WHERE ends_at <= NOW() AND status = 'ready'`)).rows[0].n);
+  return ended
+    ? { id: 'token', label: 'Auto-stop API token', status: 'fail', fixable: false, detail: `${ended} lab${ended === 1 ? ' is' : 's are'} past ${ended === 1 ? 'its' : 'their'} end date, but machines can’t be turned off without a token. Add one under Settings.` }
     : { id: 'token', label: 'Auto-stop API token', status: 'warn', fixable: false, detail: 'Not set, so labs never stop on their own. Add one under Settings.' };
 }
 
@@ -147,7 +150,7 @@ export async function inventory(api: Pve): Promise<{ templates: TemplateInfo[]; 
 
 export async function readiness(api: Pve) {
   const { templates, nodes } = await inventory(api);
-  const checks = [await roleCheck(api), await zoneCheck(api), tokenCheck(), templatesCheck(templates)];
+  const checks = [await roleCheck(api), await zoneCheck(api), await tokenCheck(), templatesCheck(templates)];
   return { checks, templates, nodes };
 }
 

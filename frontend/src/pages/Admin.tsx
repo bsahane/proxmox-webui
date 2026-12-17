@@ -17,7 +17,7 @@ export default function AdminLayout() {
 
   const tab = ({ isActive }: { isActive: boolean }) =>
     cn(
-      'relative -mb-px flex h-10 items-center px-1 text-sm font-medium transition-colors',
+      'relative -mb-px flex h-10 shrink-0 items-center px-1 text-sm font-medium transition-colors',
       isActive ? 'text-ink after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent' : 'text-ink-2 hover:text-ink',
     );
 
@@ -26,7 +26,7 @@ export default function AdminLayout() {
       <Masthead />
       <main className="mx-auto max-w-4xl px-4 pb-16 pt-8 sm:px-6">
         <h1 className="text-2xl font-semibold tracking-tight">Admin</h1>
-        <nav className="mt-4 flex gap-6 border-b border-line" aria-label="Admin">
+        <nav className="mt-4 flex gap-6 overflow-x-auto border-b border-line" aria-label="Admin">
           <NavLink to="/admin" end className={tab}>
             Overview
           </NavLink>
@@ -41,6 +41,9 @@ export default function AdminLayout() {
           </NavLink>
           <NavLink to="/admin/jobs" className={tab}>
             Jobs
+          </NavLink>
+          <NavLink to="/admin/audit" className={tab}>
+            Audit
           </NavLink>
           <NavLink to="/admin/settings" className={tab}>
             Settings
@@ -103,8 +106,9 @@ function TokenSection({ s }: { s: Settings }) {
       current={s.tokenId ? <span className="data">{s.tokenId}</span> : <span className="text-warn-ink">Not set: auto-stop is off</span>}
       help={
         <>
-          Shuts labs down when a student’s timer runs out, even with no browser open. Create one in Proxmox under Datacenter →
-          Permissions → API Tokens and give it <span className="data">VM.PowerMgmt</span> on <span className="data">/vms</span>.
+          Shuts labs down when a student’s timer runs out or a lab’s end date passes, even with no browser open. Create one in Proxmox under Datacenter →
+          Permissions → API Tokens and give it <span className="data">VM.PowerMgmt</span> and <span className="data">VM.Audit</span> on{' '}
+          <span className="data">/vms</span> (Audit lets it find the machines of ended labs).
         </>
       }
     >

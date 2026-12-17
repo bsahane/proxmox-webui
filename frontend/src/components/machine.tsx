@@ -79,7 +79,7 @@ export function ConfirmDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-[oklch(0.15_0.01_255/0.45)] animate-fade" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
         <Dialog.Content
           className={cn(
             'fixed left-1/2 top-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg p-6 shadow-pop animate-rise',
@@ -166,7 +166,7 @@ export function MachineActions({ m, act, tone = 'day', compact }: { m: Machine; 
               <PowerOff className="h-4 w-4" /> Power off
             </Menu.Item>
             <Menu.Separator className={cn('my-1 h-px', night ? 'bg-night-line' : 'bg-line')} />
-            <Menu.Item className={cn(item, night ? 'text-[oklch(0.78_0.13_27)]' : 'text-danger')} onSelect={() => ask('rebuild')}>
+            <Menu.Item className={cn(item, night ? 'text-night-danger' : 'text-danger')} onSelect={() => ask('rebuild')}>
               <History className="h-4 w-4" /> Rebuild from snapshot…
             </Menu.Item>
           </Menu.Content>
@@ -196,7 +196,7 @@ export function ActionError({ act, tone = 'day' }: { act: Act; tone?: Tone }) {
       role="alert"
       className={cn(
         'flex items-start gap-2 rounded-md px-3 py-2 text-sm',
-        tone === 'night' ? 'bg-[oklch(0.3_0.07_27)] text-night-ink' : 'bg-danger-soft text-danger',
+        tone === 'night' ? 'bg-night-danger-soft text-night-ink' : 'bg-danger-soft text-danger',
       )}
     >
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />

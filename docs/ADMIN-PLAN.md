@@ -369,11 +369,23 @@ Each phase ships on its own and leaves the app working.
 - Also verified in the browser with mocked data: the exam-mode lab picker (student with two pools).
 - **Done when:** the exam-day flow in section 8 runs for a whole cohort from one screen.
 
-### Phase 5: lifecycle and hygiene
+### Phase 5: lifecycle and hygiene (built 2026-12-17, not yet live-tested)
 - Step-by-step handoff for this phase and the open checks from Phases 3–4: [NEXT-PLAN.md](NEXT-PLAN.md).
 - `ends_at` per assignment: on expiry stop the lab, then destroy after a grace period (runs as a paused job an admin confirms, keeping the no-stored-admin-token rule).
 - Student account expiry uses Proxmox's native `expire` field; no extra code.
 - Idle-lab report (not started in N days) with one-click reclaim. Audit page.
+- As built:
+  - **End dates.** `labs.ends_at` (added on boot by `initDatabase()`; `init.sql` never had the lab tables, so there is nothing to mirror there). Assign takes an optional "Ends on" date and the bulk bar has **End date…** (set or clear, applied at once, audited as `lab.end`). A date means the end of that day, local time. The API refuses past dates and dates more than 2 years out.
+  - **Expiry, stop.** On every scheduler tick, `expiredLabs()` (pure, unit-tested on both boundaries) picks ready labs whose end has passed. Their running, `examlab`-tagged machines get a graceful shutdown through the auto-stop token, at most once per 5 minutes per machine, so a student restarting an ended lab gets shut down again. The token now needs **VM.Audit** as well as VM.PowerMgmt on `/vms`, so it can see the machines. The Settings help text says so. Without a token nothing stops, and the Overview's token check turns red with the count of ended labs.
+  - **Expiry, delete.** After `END_GRACE_DAYS` (7; `LAB_END_GRACE_DAYS` overrides it for testing), `proposeJob()` inserts a `destroy` job already in `waiting_for_admin`, created by "Exam Lab (end dates)", with `payload.proposed`, and claims the labs. The Jobs page explains what will be lost and labels the button **Delete labs** (danger). Pressing it is the confirmation and hands over the admin's ticket. A delete job created after the grace ran out is never proposed again for that lab if it was cancelled or failed; moving the end date later re-arms it. Labs busy with another job wait. Each proposal is audited as `job.propose`.
+  - **Idle labs.** `GET /api/admin/labs/idle?days=14` reads Proxmox's task log (`nodes/{node}/tasks?vmid=…&typefilter=qmstart|vzstart&limit=1`, 10 calls at a time) and returns ready labs whose newest start is older than N days, or that were never started. The Labs tab has a **Show: Idle for 14+ days** filter that adds "last started N days ago" / "never started" under each status. Select all then Delete or Re-provision does the reclaiming. A class-wide Start counts as a start, and starts that have rotated out of the task log read as "never".
+  - **Audit.** `GET /api/admin/audit?limit=&actor=&action=` (limit 1–500, filters checked against a short-name regex, action matched as a prefix). Admin → **Audit** tab: when, who, a plain-English action with the raw name under it, target, and a one-line summary of the details (full JSON on hover). It has filter chips for students, labs, blueprints, cohorts, jobs and settings.
+  - `init.sql` no longer creates the unused `system_logs` and `user_sessions` tables, the cleanup function, or the startup log row. Existing volumes keep those tables; nothing drops them.
+- Verified: both typechecks, the production build and 21 backend tests. **Not yet live-tested on PVE:** expiry shutdown (needs the user's token), the proposed delete job, and the idle report against real task history.
+- **Themes (same day).** All colours, radii and shadows are now CSS tokens switched by `html[data-theme]`, set before first paint from localStorage (or `?theme=`). The palette button in the masthead and on the sign-in page switches themes.
+  - **SkyNet** (the default): dark throughout, cyan actions, pink chrome accent, pill buttons, Red Hat Display headings, and a faint dot lattice behind every page.
+  - **Aesthetic:** soft light pastels with violet actions and plum chrome.
+  - **Classic:** the original look. See [DESIGN.md](../DESIGN.md).
 
 ### Later (not in this plan)
 - Graded exams via `qemu-guest-agent` exec; server-side exam sessions with power lock (README roadmap 4 and 5).

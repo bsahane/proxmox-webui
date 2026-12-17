@@ -2,8 +2,8 @@ import { Router, type Response } from 'express';
 import { requireAdmin, wrap } from '../middleware/admin.js';
 import { asAdmin, pveError } from '../services/proxmox.js';
 import { cancel, enqueue, getJob, listJobs, resume } from '../services/jobs.js';
-import { busyLabs, claimLabs, guestsByPool, insertLabs, labCount, listLabs, placeLabs, plannedMemory } from '../services/labs.js';
-import { audit } from '../services/audit.js';
+import { busyLabs, claimLabs, guestsByPool, insertLabs, labCount, lastStarted, listLabs, placeLabs, plannedMemory, setEndDate } from '../services/labs.js';
+import { audit, listAudit } from '../services/audit.js';
 import { settings } from '../services/settings.js';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
 import { fixRole, fixZone, inventory, readiness } from '../services/readiness.js';
@@ -287,8 +287,20 @@ adminRouter.delete('/blueprints/:id', wrap(async (req, res) => {
 
 /* ── Labs (a blueprint cloned for one student) ────────────────────────── */
 
-const LAB_ACTIONS = { destroy: 'Delete', reprovision: 'Re-provision', start: 'Start', stop: 'Stop', rebuild: 'Rebuild', autostop: 'Auto-stop' } as const;
+const LAB_ACTIONS = { destroy: 'Delete', reprovision: 'Re-provision', start: 'Start', stop: 'Stop', rebuild: 'Rebuild', autostop: 'Auto-stop', setEnd: 'End date' } as const;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const MAX_END_DAYS = 2 * 365;
+
+/** An end date from a request: a Date, null for "no end date", or a message for the admin when it's unusable. */
+function readEndsAt(raw: unknown): Date | null | { error: string } {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const t = typeof raw === 'string' ? Date.parse(raw) : NaN;
+  if (!Number.isFinite(t)) return { error: 'The end date isn’t a date. Pick one from the calendar.' };
+  if (t <= Date.now()) return { error: 'The end date must be in the future.' };
+  if (t > Date.now() + MAX_END_DAYS * 86_400_000) return { error: `The end date can be at most ${MAX_END_DAYS / 365} years away.` };
+  return new Date(t);
+}
+const isError = (v: unknown): v is { error: string } => typeof v === 'object' && v !== null && 'error' in v;
 
 adminRouter.get('/labs', wrap(async (_req, res) => {
   const [labs, pools, students] = await Promise.all([listLabs(), guestsByPool(pve(res)), listStudents(pve(res))]);
@@ -309,9 +321,32 @@ adminRouter.get('/labs', wrap(async (_req, res) => {
   );
 }));
 
+/** Ready labs nobody has started for `days` days (or ever), for reclaiming. */
+adminRouter.get('/labs/idle', wrap(async (req, res) => {
+  const days = Number(req.query.days ?? 14);
+  if (!Number.isInteger(days) || days < 1 || days > 365) {
+    res.status(400).json({ message: 'Idle days must be a whole number from 1 to 365.' });
+    return;
+  }
+  const labs = (await listLabs()).filter((l) => l.status === 'ready');
+  const last = await lastStarted(pve(res), labs.map((l) => l.pool));
+  const cutoff = Date.now() - days * 86_400_000;
+  res.json(
+    labs
+      .map((l) => ({ id: l.id, pool: l.pool, last_started: last.get(l.pool) ?? null }))
+      .filter((l) => l.last_started === null || l.last_started < cutoff)
+      .map((l) => ({ ...l, last_started: l.last_started === null ? null : new Date(l.last_started).toISOString() })),
+  );
+}));
+
 /** Assign a blueprint to students (or a whole cohort): reserve a lab per student, then provision them in one job. */
 adminRouter.post('/labs', wrap(async (req, res) => {
-  const { blueprintId: rawId, users, cohort } = req.body ?? {};
+  const { blueprintId: rawId, users, cohort, endsAt: rawEnd } = req.body ?? {};
+  const endsAt = readEndsAt(rawEnd);
+  if (isError(endsAt)) {
+    res.status(400).json({ message: endsAt.error });
+    return;
+  }
   const bp = Number.isInteger(rawId) ? await getBlueprint(rawId) : null;
   if (!bp) {
     res.status(400).json({ message: 'Pick a blueprint.' });
@@ -347,21 +382,21 @@ adminRouter.post('/labs', wrap(async (req, res) => {
     res.status(400).json({ message: (e as Error).message });
     return;
   }
-  const { ids, skipped } = await insertLabs(bp, targets.map((userid, i) => ({ userid, node: placement[i] })));
+  const { ids, skipped } = await insertLabs(bp, targets.map((userid, i) => ({ userid, node: placement[i] })), endsAt);
   if (!ids.length) {
     res.status(409).json({ message: 'Every selected student already has this blueprint.', skipped });
     return;
   }
   const jobId = await enqueue('provision', { labIds: ids, summary: `${bp.slug} for ${plural(ids.length, 'student')}` }, session(res));
   await claimLabs(ids, jobId);
-  await audit(res.locals.admin, 'lab.assign', bp.slug, { users: targets.filter((u) => !skipped.includes(u)), jobId });
+  await audit(res.locals.admin, 'lab.assign', bp.slug, { users: targets.filter((u) => !skipped.includes(u)), jobId, ...(endsAt && { endsAt }) });
   res.status(202).json({ jobId, created: ids.length, skipped });
 }));
 
 const MAX_AUTOSTOP_MINUTES = 24 * 60;
 
 adminRouter.post('/labs/actions', wrap(async (req, res) => {
-  const { ids, action, minutes } = req.body ?? {};
+  const { ids, action, minutes, endsAt: rawEnd } = req.body ?? {};
   if (!Object.hasOwn(LAB_ACTIONS, action)) {
     res.status(400).json({ message: 'Unknown action.' });
     return;
@@ -377,6 +412,18 @@ adminRouter.post('/labs/actions', wrap(async (req, res) => {
   }
   const verb = LAB_ACTIONS[action as keyof typeof LAB_ACTIONS];
 
+  // An end date is just a row change, applied at once to labs in any state; the scheduler acts on it.
+  if (action === 'setEnd') {
+    const endsAt = readEndsAt(rawEnd);
+    if (isError(endsAt)) {
+      res.status(400).json({ message: endsAt.error });
+      return;
+    }
+    await setEndDate(ids, endsAt);
+    await audit(res.locals.admin, 'lab.end', labs.map((l) => l.pool).join(','), { endsAt });
+    res.json({ labs: labs.length, endsAt });
+    return;
+  }
   // Class actions touch only machines, never the lab itself, so they skip unfinished labs instead of
   // waiting on them, and they don't lock labs: jobs run one at a time, so Rebuild then Start queue in order.
   if (action !== 'destroy' && action !== 'reprovision') {
@@ -421,6 +468,25 @@ adminRouter.post('/labs/actions', wrap(async (req, res) => {
   await claimLabs(ids, jobId);
   await audit(res.locals.admin, `lab.${action}`, labs.map((l) => l.pool).join(','), { jobId });
   res.status(202).json({ jobId });
+}));
+
+/* ── Audit log ────────────────────────────────────────────────────────── */
+
+const AUDIT_FILTER_RE = /^[A-Za-z0-9@._!-]{1,64}$/;
+
+adminRouter.get('/audit', wrap(async (req, res) => {
+  const limit = Number(req.query.limit ?? 100);
+  const actor = typeof req.query.actor === 'string' ? req.query.actor.trim() : '';
+  const action = typeof req.query.action === 'string' ? req.query.action.trim() : '';
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+    res.status(400).json({ message: 'Limit must be a whole number from 1 to 500.' });
+    return;
+  }
+  if ((actor && !AUDIT_FILTER_RE.test(actor)) || (action && !AUDIT_FILTER_RE.test(action))) {
+    res.status(400).json({ message: 'Filters are short names like root@pam or lab. (letters, digits, @ . _ ! -).' });
+    return;
+  }
+  res.json(await listAudit({ limit, actor, action }));
 }));
 
 /* ── Jobs ─────────────────────────────────────────────────────────────── */

@@ -154,8 +154,8 @@ Ordered by how much closer each one gets you to the real Red Hat environment. It
 3. **Isolated, offline networks per student.** A Proxmox SDN VNet per pool, with no internet and only the content server reachable, like the real exam. This also stops students reaching each other's machines.
 4. **Graded practice exams.** Task sheets per objective, and an Ansible or SSH grader that runs when the timer ends and reports pass/fail per task.
 5. **Server-side exam sessions.** Keep the timer in the backend, optionally rebuild every machine from `initial` when an exam starts, and lock power actions when time is up.
-6. **Auto-destroy (like ROL).** Rebuild or delete labs that sit idle for N days, to reclaim disk.
+6. **Auto-destroy (like ROL).** *Done (Phase 5):* labs take an end date (machines stop, deletion offered after a grace week) and an "Idle for 14+ days" filter finds labs to reclaim.
 7. **Console extras.** Send Ctrl+Alt+Del, a keyboard-layout picker, and a "type this text" helper for long commands.
 8. **HttpOnly sessions.** Have the backend proxy `/access/ticket` and keep the ticket in an HttpOnly, SameSite=Strict cookie.
-9. **Audit log.** Record every power action and rebuild per student (the unused `system_logs` table is a starting point).
+9. **Audit log.** *Admin actions done (Phase 5, Admin → Audit).* Still open: student power actions and rebuilds, which go straight to Proxmox (its task log has them).
 10. **Tests.** Unit tests for the auto-stop permission check, and a Playwright run of sign-in → start → console → exam against a mocked Proxmox API.

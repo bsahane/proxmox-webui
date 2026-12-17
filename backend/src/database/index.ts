@@ -72,8 +72,10 @@ export async function initDatabase(): Promise<void> {
           CHECK (status IN ('provisioning','ready','failed','destroying')),
         job_id UUID,
         created_at TIMESTAMPTZ DEFAULT NOW(),
+        ends_at TIMESTAMPTZ,
         UNIQUE (username, blueprint_id)
       );
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ;
     `);
     client.release();
     logger.info('Database connection established successfully');

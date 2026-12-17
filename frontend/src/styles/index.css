@@ -19,6 +19,23 @@
   src: url('/fonts/red-hat-text-latin-ext.woff2') format('woff2');
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+20A0-20AB, U+20AD-20C4, U+2C60-2C7F, U+A720-A7FF;
 }
+/* Red Hat Display: headings in the SkyNet and Aesthetic themes. */
+@font-face {
+  font-family: 'Red Hat Display';
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url('/fonts/red-hat-display-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Red Hat Display';
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url('/fonts/red-hat-display-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+20A0-20AB, U+20AD-20C4, U+2C60-2C7F, U+A720-A7FF;
+}
 @font-face {
   font-family: 'Red Hat Mono';
   font-style: normal;
@@ -28,8 +45,19 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/*
+ * Themes. Every colour, radius and shadow in the app is a token below; a theme only swaps tokens
+ * (html[data-theme], set before first paint in index.html, switched from the masthead).
+ *   classic    the original lab page: cool neutrals, ink-blue accent, night chrome.
+ *   skynet     default. Dark all the way down (students sit beside black consoles for hours):
+ *              violet-black ground, electric-cyan actions, a hot-pink chrome accent, pill
+ *              controls, chunky Red Hat Display headings, and the "net": a faint node lattice
+ *              behind everything.
+ *   aesthetic  soft light pastels: blush-lilac ground, violet actions, plum chrome, pill controls.
+ */
 @layer base {
-  :root {
+  :root,
+  [data-theme='classic'] {
     /* Day: the lab page. Cool neutrals, one ink-blue accent, semantic states only. */
     --canvas: oklch(0.972 0.004 250);
     --surface: oklch(1 0 0);
@@ -57,6 +85,119 @@
     --night-line: oklch(0.32 0.016 255);
     --night-ink: oklch(0.94 0.005 255);
     --night-ink-2: oklch(0.74 0.012 255);
+    --night-accent: oklch(0.72 0.12 256);
+    --night-danger: oklch(0.78 0.13 27);
+    --night-danger-soft: oklch(0.3 0.07 27);
+    --night-danger-ink: oklch(0.86 0.09 27);
+    --scrim: oklch(0.15 0.01 255 / 0.45);
+
+    --r-md: 0.375rem;
+    --r-lg: 0.5rem;
+    --r-control: 0.375rem;
+    --shadow-panel: 0 1px 2px oklch(0.2 0.02 255 / 0.06), 0 2px 8px oklch(0.2 0.02 255 / 0.04);
+    --shadow-pop: 0 4px 12px oklch(0.2 0.02 255 / 0.12), 0 12px 32px oklch(0.2 0.02 255 / 0.12);
+    --font-display: 'Red Hat Text';
+    --heading-weight: 600;
+    --heading-tracking: -0.015em;
+    --backdrop: none;
+    --backdrop-size: auto;
+
+    color-scheme: light;
+  }
+
+  [data-theme='skynet'] {
+    --canvas: oklch(0.155 0.028 272);
+    --surface: oklch(0.195 0.032 272);
+    --surface-2: oklch(0.235 0.038 272);
+    --line: oklch(0.31 0.04 272);
+    --ink: oklch(0.96 0.012 272);
+    --ink-2: oklch(0.76 0.03 272);
+    --accent: oklch(0.82 0.14 205);
+    --accent-hover: oklch(0.88 0.12 205);
+    --accent-soft: oklch(0.33 0.07 220);
+    --on-accent: oklch(0.17 0.03 272);
+    --ok: oklch(0.8 0.17 158);
+    --warn: oklch(0.84 0.15 85);
+    --warn-ink: oklch(0.86 0.13 85);
+    --warn-soft: oklch(0.31 0.06 75);
+    --danger: oklch(0.72 0.19 18);
+    --danger-hover: oklch(0.77 0.17 18);
+    --danger-soft: oklch(0.3 0.08 18);
+    --idle: oklch(0.56 0.03 272);
+
+    --night: oklch(0.125 0.028 280);
+    --night-2: oklch(0.17 0.035 280);
+    --night-3: oklch(0.235 0.045 280);
+    --night-line: oklch(0.3 0.05 280);
+    --night-ink: oklch(0.97 0.01 280);
+    --night-ink-2: oklch(0.77 0.03 280);
+    --night-accent: oklch(0.76 0.18 345);
+    --night-danger: oklch(0.76 0.17 18);
+    --night-danger-soft: oklch(0.32 0.09 18);
+    --night-danger-ink: oklch(0.9 0.07 18);
+    --scrim: oklch(0.08 0.03 280 / 0.7);
+
+    --r-md: 0.75rem;
+    --r-lg: 1.25rem;
+    --r-control: 9999px;
+    --shadow-panel: 0 1px 2px oklch(0 0 0 / 0.35), 0 12px 32px -16px oklch(0 0 0 / 0.7);
+    --shadow-pop: 0 8px 24px oklch(0 0 0 / 0.45), 0 24px 64px -12px oklch(0.05 0.04 280 / 0.8);
+    --font-display: 'Red Hat Display';
+    --heading-weight: 800;
+    --heading-tracking: -0.03em;
+    /* The net: one node every 22px, barely there. */
+    --backdrop: radial-gradient(oklch(0.72 0.1 220 / 0.13) 1px, transparent 1.4px);
+    --backdrop-size: 22px 22px;
+    --brand-chip: linear-gradient(135deg, oklch(0.82 0.14 205), oklch(0.76 0.18 345));
+    --brand-ink: oklch(0.15 0.03 272);
+
+    color-scheme: dark;
+  }
+
+  [data-theme='aesthetic'] {
+    --canvas: oklch(0.975 0.012 320);
+    --surface: oklch(0.997 0.003 320);
+    --surface-2: oklch(0.955 0.018 315);
+    --line: oklch(0.9 0.022 310);
+    --ink: oklch(0.25 0.035 300);
+    --ink-2: oklch(0.48 0.04 300);
+    --accent: oklch(0.54 0.2 292);
+    --accent-hover: oklch(0.48 0.2 292);
+    --accent-soft: oklch(0.94 0.04 300);
+    --on-accent: oklch(0.99 0.005 300);
+    --ok: oklch(0.58 0.13 165);
+    --warn: oklch(0.76 0.14 70);
+    --warn-ink: oklch(0.47 0.1 60);
+    --warn-soft: oklch(0.965 0.04 85);
+    --danger: oklch(0.57 0.2 15);
+    --danger-hover: oklch(0.51 0.2 15);
+    --danger-soft: oklch(0.96 0.03 15);
+    --idle: oklch(0.72 0.02 300);
+
+    --night: oklch(0.22 0.05 300);
+    --night-2: oklch(0.27 0.055 300);
+    --night-3: oklch(0.33 0.06 300);
+    --night-line: oklch(0.39 0.055 300);
+    --night-ink: oklch(0.97 0.01 300);
+    --night-ink-2: oklch(0.81 0.035 300);
+    --night-accent: oklch(0.82 0.12 345);
+    --night-danger: oklch(0.8 0.13 15);
+    --night-danger-soft: oklch(0.34 0.08 15);
+    --night-danger-ink: oklch(0.9 0.06 15);
+    --scrim: oklch(0.2 0.05 300 / 0.4);
+
+    --r-md: 0.625rem;
+    --r-lg: 1rem;
+    --r-control: 9999px;
+    --shadow-panel: 0 1px 2px oklch(0.3 0.06 300 / 0.06), 0 8px 24px -12px oklch(0.3 0.08 300 / 0.18);
+    --shadow-pop: 0 8px 20px oklch(0.3 0.08 300 / 0.14), 0 24px 56px -12px oklch(0.3 0.08 300 / 0.22);
+    --font-display: 'Red Hat Display';
+    --heading-weight: 750;
+    --heading-tracking: -0.025em;
+    --backdrop: radial-gradient(60rem 36rem at 100% -8%, oklch(0.92 0.06 340 / 0.7), transparent 70%),
+      radial-gradient(48rem 32rem at -10% 110%, oklch(0.93 0.05 290 / 0.6), transparent 70%);
+    --brand-chip: linear-gradient(135deg, oklch(0.6 0.19 292), oklch(0.74 0.15 345));
+    --brand-ink: oklch(0.99 0.005 300);
 
     color-scheme: light;
   }
@@ -67,9 +208,22 @@
 
   body {
     @apply bg-canvas text-ink antialiased;
+    background-image: var(--backdrop);
+    background-size: var(--backdrop-size);
+    background-attachment: fixed;
     font-family: 'Red Hat Text', ui-sans-serif, system-ui, sans-serif;
     font-size: 0.9375rem;
     line-height: 1.5;
+  }
+
+  h1,
+  h2 {
+    font-family: var(--font-display), 'Red Hat Text', ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: var(--heading-tracking);
+  }
+  /* Beats the font-semibold utility on page headings, so each theme sets its own heading weight. */
+  [data-theme] h1 {
+    font-weight: var(--heading-weight);
   }
 
   ::selection {
@@ -87,7 +241,18 @@
     color: var(--night-ink);
   }
   .night :focus-visible {
-    outline-color: oklch(0.72 0.12 256);
+    outline-color: var(--night-accent);
+  }
+
+  html {
+    scrollbar-color: var(--line) transparent;
+  }
+  .night {
+    scrollbar-color: var(--night-line) transparent;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--accent);
   }
 
   input,
@@ -122,6 +287,18 @@
   .field-label {
     @apply mb-1.5 block text-sm font-medium text-ink;
   }
+  /* The app's mark. Classic: a plain accent icon. SkyNet / Aesthetic: a duotone chip, the one loud spot in the chrome. */
+  .brand-mark {
+    display: inline-grid;
+    place-items: center;
+    color: var(--brand-ink, var(--accent));
+    background: var(--brand-chip, transparent);
+    border-radius: var(--r-md);
+  }
+  .night .brand-mark {
+    color: var(--brand-ink, var(--night-accent));
+  }
+
   .data {
     font-family: 'Red Hat Mono', ui-monospace, monospace;
     font-variant-numeric: tabular-nums;

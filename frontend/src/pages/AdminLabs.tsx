@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Play, Plus, RefreshCw, RotateCcw, Square, Timer, Trash2 } from 'lucide-react';
+import { CalendarClock, Loader2, Play, Plus, RefreshCw, RotateCcw, Square, Timer, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, StatusDot } from '@/components/machine';
 import { cn } from '@/lib/utils';
@@ -31,6 +31,22 @@ const machineDot = (status: string) => (status === 'running' ? 'bg-ok' : status 
 
 const CLASS_KINDS = ['start', 'stop', 'rebuild'];
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const DAY = 86_400_000;
+const IDLE_DAYS = 14;
+
+/** A lab ends at the end of the chosen day, local time. */
+const endOfDay = (date: string) => new Date(`${date}T23:59:00`).toISOString();
+const dateInput = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const today = () => dateInput(new Date());
+function shortDate(iso: string) {
+  const d = new Date(iso);
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) });
+}
+function lastUsed(iso: string | null) {
+  if (!iso) return 'never started';
+  const days = Math.floor((Date.now() - Date.parse(iso)) / DAY);
+  return `last started ${days} days ago`;
+}
 
 export default function AdminLabs() {
   const jobs = useQuery({
@@ -49,6 +65,9 @@ export default function AdminLabs() {
   });
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [cohort, setCohort] = useState('');
+  const [idleOnly, setIdleOnly] = useState(false);
+  const idle = useQuery({ queryKey: ['labs-idle', IDLE_DAYS], queryFn: () => proxmoxApi.idleLabs(IDLE_DAYS), enabled: idleOnly, staleTime: 60_000 });
+  const idleById = new Map((idle.data ?? []).map((l) => [l.id, l.last_started]));
 
   if (labs.isError)
     return (
@@ -59,7 +78,7 @@ export default function AdminLabs() {
   if (!labs.data) return <Loading>Loading labs…</Loading>;
 
   const cohorts = [...new Set(labs.data.map((l) => l.cohort).filter((c): c is string => Boolean(c)))].sort();
-  const shown = cohort ? labs.data.filter((l) => l.cohort === cohort) : labs.data;
+  const shown = labs.data.filter((l) => (!cohort || l.cohort === cohort) && (!idleOnly || (idle.data !== undefined && idleById.has(l.id))));
   const ids = shown.filter((l) => selected.has(l.id)).map((l) => l.id);
   const allOn = shown.length > 0 && shown.every((l) => selected.has(l.id));
   const toggle = (id: number) => {
@@ -87,6 +106,16 @@ export default function AdminLabs() {
             </select>
           </label>
         )}
+        {labs.data.length > 0 && (
+          <label className="inline-flex items-center gap-2 text-sm">
+            <span className="text-ink-2">Show</span>
+            <select className="field h-9 w-auto" value={idleOnly ? 'idle' : 'all'} onChange={(e) => setIdleOnly(e.target.value === 'idle')}>
+              <option value="all">All labs</option>
+              <option value="idle">Idle for {IDLE_DAYS}+ days</option>
+            </select>
+          </label>
+        )}
+        {idleOnly && idle.isFetching && <Loader2 className="h-4 w-4 animate-spin text-ink-2" aria-label="Checking when labs were last started" />}
         {ids.length > 0 && <BulkBar ids={ids} onDone={() => setSelected(new Set())} />}
       </div>
 
@@ -109,6 +138,16 @@ export default function AdminLabs() {
         </ul>
       )}
 
+      {idleOnly && idle.isError && <Alert>{explain(idle.error)}</Alert>}
+      {idleOnly && idle.data && shown.length === 0 && (
+        <p className={cn(panel, 'px-5 py-6 text-center text-ink-2')}>Every ready lab{cohort && ` in ${cohort}`} was started in the last {IDLE_DAYS} days.</p>
+      )}
+      {idleOnly && idle.data && shown.length > 0 && (
+        <p className="text-sm text-ink-2">
+          {shown.length} lab{shown.length === 1 ? '' : 's'} nobody started in {IDLE_DAYS} days. Select them to delete or re-provision. Starts come from Proxmox’s task log.
+        </p>
+      )}
+
       {labs.data.length === 0 ? (
         <p className={cn(panel, 'px-5 py-10 text-center text-ink-2')}>No labs yet. Assign a blueprint to some students to create their labs.</p>
       ) : (
@@ -128,6 +167,7 @@ export default function AdminLabs() {
                 <th scope="col" className={th}>Blueprint</th>
                 <th scope="col" className={th}>Machines</th>
                 <th scope="col" className={cn(th, 'whitespace-nowrap')}>Auto-stop</th>
+                <th scope="col" className={th}>Ends</th>
                 <th scope="col" className={cn(th, 'hidden sm:table-cell')}>Network</th>
                 <th scope="col" className={th}>Status</th>
               </tr>
@@ -173,6 +213,16 @@ export default function AdminLabs() {
                       )}
                     </td>
                     <td className={cn(td, 'data whitespace-nowrap text-ink-2')}>{l.autostop_at ? clock(l.autostop_at) : '—'}</td>
+                    <td className={cn(td, 'data whitespace-nowrap', l.ends_at && Date.parse(l.ends_at) <= Date.now() ? 'text-danger' : 'text-ink-2')}>
+                      {l.ends_at ? (
+                        <>
+                          {shortDate(l.ends_at)}
+                          {Date.parse(l.ends_at) <= Date.now() && <span className="block font-sans text-xs">ended</span>}
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
                     <td className={cn(td, 'data hidden text-ink-2 sm:table-cell')}>
                       {l.vnet} on {l.node}
                     </td>
@@ -181,6 +231,7 @@ export default function AdminLabs() {
                         <StatusDot className={st.dot} busy={st.busy} />
                         {st.label}
                       </span>
+                      {idleOnly && idleById.has(l.id) && <span className="block text-xs text-ink-2">{lastUsed(idleById.get(l.id)!)}</span>}
                       {l.status !== 'ready' && l.job_id && (
                         <Link to="/admin/jobs" className="block text-xs text-ink-2 underline hover:text-ink">
                           See job
@@ -210,9 +261,13 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
   const [note, setNote] = useState<string | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
   const [minutes, setMinutes] = useState(210);
+  const [endOpen, setEndOpen] = useState(false);
+  const [endDate, setEndDate] = useState('');
+  const [noEnd, setNoEnd] = useState(false);
   const run = useMutation({
-    mutationFn: ({ action, minutes }: { action: LabAction; minutes?: number }) => proxmoxApi.labAction(ids, action, minutes),
-    onSuccess: (r, { action }) => {
+    mutationFn: ({ action, minutes, endsAt }: { action: LabAction; minutes?: number; endsAt?: string | null }) =>
+      proxmoxApi.labAction(ids, action, { minutes, endsAt }),
+    onSuccess: (r, { action, endsAt }) => {
       qc.invalidateQueries({ queryKey: ['labs'] });
       qc.invalidateQueries({ queryKey: ['jobs'] });
       if (action === 'destroy' || action === 'reprovision') {
@@ -222,6 +277,11 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
       }
       const skipped = r.skipped ? ` ${r.skipped} lab${r.skipped === 1 ? ' isn’t' : 's aren’t'} ready and ${r.skipped === 1 ? 'was' : 'were'} skipped.` : '';
       setStopOpen(false);
+      setEndOpen(false);
+      if (action === 'setEnd') {
+        setNote(endsAt ? `${n} end on ${shortDate(endsAt)}. Their machines shut down that night.` : `${n} no longer have an end date.`);
+        return;
+      }
       setNote(
         action === 'autostop'
           ? `${r.machines} machines will shut down at ${clock(r.stopAt!)}.${skipped}`
@@ -229,9 +289,9 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
       );
     },
   });
-  const act = (action: LabAction, minutes?: number) => {
+  const act = (action: LabAction, opts: { minutes?: number; endsAt?: string | null } = {}) => {
     setNote(null);
-    run.mutate({ action, minutes });
+    run.mutate({ action, ...opts });
   };
   const n = `${ids.length} lab${ids.length === 1 ? '' : 's'}`;
   const dialogs: Record<Confirmable, { title: string; body: string; label: string }> = {
@@ -280,7 +340,7 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            act('autostop', minutes);
+            act('autostop', { minutes });
           }}
         >
           <div>
@@ -316,6 +376,62 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
       <Button size="sm" disabled={run.isPending} onClick={() => setConfirm('stop')}>
         <Square aria-hidden /> Stop
       </Button>
+      <Modal
+        open={endOpen}
+        onOpenChange={(o) => {
+          setEndOpen(o);
+          if (o) {
+            setEndDate('');
+            setNoEnd(false);
+            run.reset();
+          }
+        }}
+        title={`End date for ${n}`}
+        trigger={
+          <Button size="sm" disabled={run.isPending}>
+            <CalendarClock aria-hidden /> End date…
+          </Button>
+        }
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            act('setEnd', { endsAt: noEnd ? null : endOfDay(endDate) });
+          }}
+        >
+          <div>
+            <label htmlFor="end-date" className="field-label">
+              Ends on
+            </label>
+            <input
+              id="end-date"
+              type="date"
+              className="field w-48"
+              min={today()}
+              required={!noEnd}
+              disabled={noEnd}
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+            />
+            <p className="mt-1 text-xs text-ink-2">
+              At the end of that day every machine shuts down. A week later, a job to delete these labs appears under Jobs, and nothing is deleted until you press Resume there.
+            </p>
+          </div>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={noEnd} onChange={(e) => setNoEnd(e.target.checked)} /> No end date (labs stay until you delete them)
+          </label>
+          {run.isError && <Alert>{explain(run.error)}</Alert>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={() => setEndOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={run.isPending}>
+              {noEnd ? 'Remove end date' : 'Set end date'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
       <span className="mx-1 h-5 w-px bg-line" aria-hidden />
       <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => setConfirm('reprovision')}>
         <RefreshCw aria-hidden /> Re-provision
@@ -332,7 +448,7 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
           {note}
         </span>
       )}
-      {run.isError && !stopOpen && <span className="w-full text-sm text-danger">{explain(run.error)}</span>}
+      {run.isError && !stopOpen && !endOpen && <span className="w-full text-sm text-danger">{explain(run.error)}</span>}
       {confirm && (
         <ConfirmDialog
           tone="day"
@@ -358,6 +474,7 @@ function AssignBlueprint({ labs }: { labs: Lab[] }) {
   const [mode, setMode] = useState<'cohort' | 'students'>('cohort');
   const [cohort, setCohort] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [endDate, setEndDate] = useState('');
 
   const blueprints = useQuery({ queryKey: ['blueprints'], queryFn: () => proxmoxApi.blueprints(), enabled: open });
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students(), enabled: open });
@@ -369,7 +486,10 @@ function AssignBlueprint({ labs }: { labs: Lab[] }) {
   const targets = (mode === 'cohort' ? (students.data ?? []).filter((s) => s.cohort === cohort).map((s) => s.userid) : [...picked]).filter((u) => !has.has(u));
 
   const assign = useMutation({
-    mutationFn: () => proxmoxApi.assignLabs(mode === 'cohort' ? { blueprintId: bp!.id, cohort } : { blueprintId: bp!.id, users: targets }),
+    mutationFn: () => {
+      const endsAt = endDate ? endOfDay(endDate) : null;
+      return proxmoxApi.assignLabs(mode === 'cohort' ? { blueprintId: bp!.id, cohort, endsAt } : { blueprintId: bp!.id, users: targets, endsAt });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['labs'] });
       qc.invalidateQueries({ queryKey: ['jobs'] });
@@ -383,6 +503,7 @@ function AssignBlueprint({ labs }: { labs: Lab[] }) {
     if (o) {
       setPicked(new Set());
       setCohort('');
+      setEndDate('');
       assign.reset();
     }
   };
@@ -479,6 +600,14 @@ function AssignBlueprint({ labs }: { labs: Lab[] }) {
               ))}
             </ul>
           )}
+
+          <div>
+            <label htmlFor="assign-end" className="field-label">
+              Ends on <span className="font-normal text-ink-2">(optional)</span>
+            </label>
+            <input id="assign-end" type="date" className="field w-48" min={today()} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            <p className="mt-1 text-xs text-ink-2">Machines shut down at the end of that day. Leave empty to keep the labs until you delete them.</p>
+          </div>
 
           {check.data && (
             <div className="space-y-2 rounded-md bg-surface-2 px-3 py-2 text-sm">

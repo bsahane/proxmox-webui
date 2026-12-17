@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Loader2, SquareTerminal } from 'lucide-react';
+import { ThemeMenu } from '@/components/theme-menu';
 import { useAuthStore } from '@/stores/auth-store';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Button } from '@/components/ui/button';
@@ -68,10 +69,15 @@ export default function Login() {
     <main className="flex min-h-screen flex-col items-center justify-center px-4 py-12">
       <div className="w-full max-w-sm">
         <div className="mb-8">
-          <span className="mb-6 flex items-center gap-2 font-semibold">
-            <SquareTerminal className="h-6 w-6 text-accent" aria-hidden />
-            {APP_NAME}
-          </span>
+          <div className="mb-6 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 font-display font-extrabold tracking-tight">
+              <span className="brand-mark h-8 w-8" aria-hidden>
+                <SquareTerminal className="h-6 w-6" />
+              </span>
+              {APP_NAME}
+            </span>
+            <ThemeMenu tone="day" />
+          </div>
           <h1 className="text-2xl font-semibold tracking-tight">Sign in to your lab</h1>
           <p className="mt-1.5 text-ink-2">Use the lab account your instructor gave you.</p>
         </div>
@@ -191,10 +197,15 @@ function FirstRun({ onDone }: { onDone: () => void }) {
     <main className="flex min-h-screen flex-col items-center justify-center px-4 py-12">
       <div className="w-full max-w-sm">
         <div className="mb-8">
-          <span className="mb-6 flex items-center gap-2 font-semibold">
-            <SquareTerminal className="h-6 w-6 text-accent" aria-hidden />
-            {APP_NAME}
-          </span>
+          <div className="mb-6 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 font-display font-extrabold tracking-tight">
+              <span className="brand-mark h-8 w-8" aria-hidden>
+                <SquareTerminal className="h-6 w-6" />
+              </span>
+              {APP_NAME}
+            </span>
+            <ThemeMenu tone="day" />
+          </div>
           <h1 className="text-2xl font-semibold tracking-tight">Connect your Proxmox server</h1>
           <p className="mt-1.5 text-ink-2">
             One-time setup. Sign in as a Proxmox administrator so we can check the server before students use it.

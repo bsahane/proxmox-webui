@@ -4,9 +4,22 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preload" href="/fonts/red-hat-text-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/red-hat-display-latin.woff2" as="font" type="font/woff2" crossorigin />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="RHCSA / RHCE practice lab on Proxmox VE" />
     <title>Exam Lab</title>
+    <script>
+      // Theme before first paint (no flash); ?theme=<id> picks one too. Keep in sync with src/lib/theme.ts.
+      (function () {
+        var ok = /^(skynet|aesthetic|classic)$/, t;
+        try {
+          t = new URLSearchParams(location.search).get('theme');
+          if (ok.test(t || '')) localStorage.setItem('examlab-theme', t);
+          else t = localStorage.getItem('examlab-theme');
+        } catch (e) {}
+        document.documentElement.dataset.theme = ok.test(t || '') ? t : 'skynet';
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

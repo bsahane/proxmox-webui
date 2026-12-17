@@ -13,6 +13,7 @@ import AdminStudents from '@/pages/AdminStudents';
 import AdminBlueprints, { BlueprintEditor } from '@/pages/AdminBlueprints';
 import AdminLabs from '@/pages/AdminLabs';
 import AdminJobs from '@/pages/AdminJobs';
+import AdminAudit from '@/pages/AdminAudit';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } },
@@ -50,6 +51,7 @@ export default function App() {
             <Route path="blueprints/:id" element={<BlueprintEditor />} />
             <Route path="labs" element={<AdminLabs />} />
             <Route path="jobs" element={<AdminJobs />} />
+            <Route path="audit" element={<AdminAudit />} />
             <Route path="settings" element={<AdminSettings />} />
           </Route>
           <Route path="/console/:node/:type/:vmid" element={<RequireAuth><Console /></RequireAuth>} />

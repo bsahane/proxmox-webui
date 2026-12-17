@@ -26,6 +26,7 @@ export interface Lab {
   status: 'provisioning' | 'ready' | 'failed' | 'destroying';
   job_id: string | null;
   created_at: string;
+  ends_at: string | null;
 }
 
 type LabRow = Lab & { slug: string; spec: BlueprintSpec; version: number };
@@ -129,6 +130,59 @@ export function placeLabs(count: number, spec: BlueprintSpec, templates: Templat
   });
 }
 
+/* ── End dates ────────────────────────────────────────────────────────── */
+
+/** Days between a lab's end date and the app proposing to delete it (env override for testing). */
+const graceEnv = Number(process.env.LAB_END_GRACE_DAYS ?? 7);
+export const END_GRACE_DAYS = Number.isFinite(graceEnv) && graceEnv >= 0 ? graceEnv : 7;
+const DAY = 86_400_000;
+
+export interface Expirable {
+  id: number;
+  status: Lab['status'];
+  ends_at: string | Date | null;
+  job_kind?: string | null;
+  job_status?: string | null;
+  job_created_at?: string | Date | null;
+}
+
+/**
+ * Which labs are past their end date: `toStop` (ready labs, machines should be off) and `toDelete`
+ * (past the grace period, not busy with another job, and not already offered for deletion: a delete
+ * job created after the grace ran out that the admin cancelled or that failed is not offered again;
+ * moving the end date later re-arms it).
+ */
+export function expiredLabs<T extends Expirable>(labs: T[], now: number, graceDays: number): { toStop: T[]; toDelete: T[] } {
+  const toStop: T[] = [];
+  const toDelete: T[] = [];
+  for (const l of labs) {
+    if (!l.ends_at) continue;
+    const end = new Date(l.ends_at).getTime();
+    if (end > now) continue;
+    if (l.status === 'ready') toStop.push(l);
+    const deleteAt = end + graceDays * DAY;
+    if (deleteAt > now) continue;
+    const busy = l.job_status === 'queued' || l.job_status === 'running' || l.job_status === 'waiting_for_admin';
+    const offered = l.job_kind === 'destroy' && l.job_created_at != null && new Date(l.job_created_at).getTime() >= deleteAt;
+    if (!busy && !offered) toDelete.push(l);
+  }
+  return { toStop, toDelete };
+}
+
+/** Labs whose end date has passed, with the job they last belonged to. */
+export async function endedLabs(): Promise<(Expirable & { pool: string })[]> {
+  return (
+    await query(
+      `SELECT l.id, l.pool, l.status, l.ends_at, j.kind AS job_kind, j.status AS job_status, j.created_at AS job_created_at
+       FROM labs l LEFT JOIN jobs j ON j.id = l.job_id WHERE l.ends_at <= NOW() ORDER BY l.id`,
+    )
+  ).rows;
+}
+
+export async function setEndDate(ids: number[], endsAt: Date | null): Promise<void> {
+  await query('UPDATE labs SET ends_at = $2 WHERE id = ANY($1::int[])', [ids, endsAt]);
+}
+
 /* ── Database ─────────────────────────────────────────────────────────── */
 
 export async function listLabs(): Promise<(Lab & { slug: string; blueprint_name: string; latest_version: number; job_status: string | null })[]> {
@@ -160,7 +214,7 @@ export async function plannedMemory(): Promise<Map<string, number>> {
 }
 
 /** Reserve lab rows (pool and VNet names) for the users who don't have this blueprint yet. */
-export async function insertLabs(blueprint: { id: number; slug: string; version: number }, assignments: { userid: string; node: string }[]) {
+export async function insertLabs(blueprint: { id: number; slug: string; version: number }, assignments: { userid: string; node: string }[], endsAt: Date | null = null) {
   const client = await getClient();
   const ids: number[] = [];
   const skipped: string[] = [];
@@ -169,9 +223,9 @@ export async function insertLabs(blueprint: { id: number; slug: string; version:
     for (const a of assignments) {
       const n = Number((await client.query("SELECT nextval('labs_id_seq') AS n")).rows[0].n);
       const r = await client.query(
-        `INSERT INTO labs (id, vnet, username, blueprint_id, blueprint_version, pool, node)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING RETURNING id`,
-        [n, vnetId(n), a.userid, blueprint.id, blueprint.version, poolName(a.userid, blueprint.slug), a.node],
+        `INSERT INTO labs (id, vnet, username, blueprint_id, blueprint_version, pool, node, ends_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING RETURNING id`,
+        [n, vnetId(n), a.userid, blueprint.id, blueprint.version, poolName(a.userid, blueprint.slug), a.node, endsAt],
       );
       if (r.rowCount) ids.push(n);
       else skipped.push(a.userid);
@@ -225,7 +279,7 @@ async function guestsIn(api: Pve, pool: string): Promise<Guest[]> {
   throw new Error(`Proxmox's resource list hasn't caught up with pool ${pool} after a minute. Retry shortly.`);
 }
 const guestPath = (g: Pick<Guest, 'node' | 'type' | 'vmid'>) => `nodes/${g.node}/${g.type}/${g.vmid}`;
-const tagged = (g: Guest) => String(g.tags ?? '').split(/[;,\s]+/).includes(LAB_TAG);
+export const tagged = (g: Guest) => String(g.tags ?? '').split(/[;,\s]+/).includes(LAB_TAG);
 
 async function ensurePool(api: Pve, lab: LabRow) {
   const pools: { poolid: string }[] = (await api.get('pools')).data.data;
@@ -399,6 +453,33 @@ export async function claimLabs(ids: number[], jobId: string): Promise<void> {
 
 export async function labCount(userid: string): Promise<number> {
   return Number((await query('SELECT count(*) AS n FROM labs WHERE username = $1', [userid])).rows[0].n);
+}
+
+/* ── Idle labs ────────────────────────────────────────────────────────── */
+
+/**
+ * When each lab's machines were last started, from Proxmox's own task log (students power machines
+ * straight through the Proxmox API, so the app never sees those starts). Newest start across the
+ * lab's machines, in ms; null = never started (or the start has rotated out of the task log).
+ * Class-wide Start by an admin counts as a start too.
+ */
+// ponytail: one tasks call per machine, 10 at a time. Fine for a few hundred machines; batch with nodes/{node}/tasks?since= if it gets slow.
+export async function lastStarted(api: Pve, pools: string[]): Promise<Map<string, number | null>> {
+  const byPool = await guestsByPool(api);
+  const guests = pools.flatMap((pool) => (byPool.get(pool) ?? []).map((g) => ({ pool, g })));
+  const out = new Map<string, number | null>(pools.map((p) => [p, null]));
+  for (let i = 0; i < guests.length; i += 10) {
+    await Promise.all(
+      guests.slice(i, i + 10).map(async ({ pool, g }) => {
+        const tasks: { starttime: number }[] = (
+          await api.get(`nodes/${g.node}/tasks`, { params: { vmid: g.vmid, typefilter: g.type === 'qemu' ? 'qmstart' : 'vzstart', limit: 1 } })
+        ).data.data;
+        const t = tasks[0]?.starttime ? tasks[0].starttime * 1000 : null;
+        if (t !== null && t > (out.get(pool) ?? 0)) out.set(pool, t);
+      }),
+    );
+  }
+  return out;
 }
 
 /* ── Class operations (exam day): power and rebuild across many labs ─── */

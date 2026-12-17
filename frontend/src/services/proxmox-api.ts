@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type { AdminSettings, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, NewStudent, Student, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
+import type { AdminSettings, AuditEntry, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, NewStudent, Student, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
 const pve = axios.create({ baseURL: '/api2/json/', timeout: 30000 });
@@ -273,13 +273,25 @@ export const proxmoxApi = {
   },
 
   /** Reserve a lab per student and start one provisioning job. Pass users or a cohort. */
-  async assignLabs(a: { blueprintId: number; users?: string[]; cohort?: string }): Promise<{ jobId: string; created: number; skipped: string[] }> {
+  async idleLabs(days: number): Promise<IdleLab[]> {
+    return (await adminApi.get<IdleLab[]>('labs/idle', { params: { days } })).data;
+  },
+
+  async audit(filter: { action?: string; limit?: number }): Promise<AuditEntry[]> {
+    return (await adminApi.get<AuditEntry[]>('audit', { params: { limit: filter.limit ?? 100, action: filter.action || undefined } })).data;
+  },
+
+  async assignLabs(a: { blueprintId: number; users?: string[]; cohort?: string; endsAt?: string | null }): Promise<{ jobId: string; created: number; skipped: string[] }> {
     return (await adminApi.post('labs', a)).data;
   },
 
   /** Jobs for everything but autostop, which applies at once. Class actions skip labs that aren't ready. */
-  async labAction(ids: number[], action: LabAction, minutes?: number): Promise<{ jobId?: string; skipped?: number; machines?: number; stopAt?: string }> {
-    return (await adminApi.post('labs/actions', { ids, action, minutes })).data;
+  async labAction(
+    ids: number[],
+    action: LabAction,
+    opts: { minutes?: number; endsAt?: string | null } = {},
+  ): Promise<{ jobId?: string; skipped?: number; machines?: number; stopAt?: string }> {
+    return (await adminApi.post('labs/actions', { ids, action, ...opts })).data;
   },
 
   async jobs(): Promise<Job[]> {

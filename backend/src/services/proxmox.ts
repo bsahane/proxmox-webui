@@ -65,6 +65,15 @@ export function asAdmin(s: Pick<AdminSession, 'ticket' | 'csrf'>): Pve {
   return api;
 }
 
+/** A Proxmox client acting as the scheduler's API token (no admin signed in). Null when none is set. */
+export function asToken(): Pve | null {
+  const { apiToken } = settings();
+  if (!apiToken) return null;
+  const api = pve();
+  api.defaults.headers.common.Authorization = `PVEAPIToken=${apiToken}`;
+  return api;
+}
+
 /** Swap a ticket for a fresh one (Proxmox accepts the old ticket as the password). Tickets last 2 h. */
 export async function renewSession(s: AdminSession): Promise<AdminSession> {
   const res = await pve().post('access/ticket', new URLSearchParams({ username: s.username, password: s.ticket }));

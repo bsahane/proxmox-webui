@@ -192,15 +192,35 @@ export interface Lab {
   cohort: string | null;
   /** Earliest pending auto-stop among the lab's machines. */
   autostop_at: string | null;
+  /** When the lab ends: machines are shut down then, and deletion is offered a grace period later. */
+  ends_at: string | null;
   machines: { vmid: number; name: string; type: 'qemu' | 'lxc'; status: string; node: string }[];
 }
 
-export type LabAction = 'destroy' | 'reprovision' | 'start' | 'stop' | 'rebuild' | 'autostop';
+export type LabAction = 'destroy' | 'reprovision' | 'start' | 'stop' | 'rebuild' | 'autostop' | 'setEnd';
+
+/** GET /api/admin/labs/idle: a ready lab nobody has started for N days; null = never started. */
+export interface IdleLab {
+  id: number;
+  pool: string;
+  last_started: string | null;
+}
+
+/** GET /api/admin/audit: one admin action, newest first. */
+export interface AuditEntry {
+  id: string;
+  at: string;
+  actor: string;
+  action: string;
+  target: string | null;
+  detail: Record<string, unknown> | null;
+}
 
 export interface Job {
   id: string;
   kind: string;
-  payload: { summary?: string; labIds?: number[] };
+  /** `proposed`: the app created this job on its own (expired labs) and it waits for an admin to confirm with Resume. */
+  payload: { summary?: string; labIds?: number[]; proposed?: boolean; pools?: string[]; graceDays?: number };
   status: JobStatus;
   steps: { label: string; status: 'running' | 'done' | 'failed'; error?: string }[];
   error: string | null;

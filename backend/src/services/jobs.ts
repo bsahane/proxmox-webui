@@ -60,6 +60,16 @@ export async function enqueue(kind: string, payload: object, session: Omit<Admin
   return id;
 }
 
+/**
+ * A job the app proposes on its own (no admin signed in, so no ticket): it starts paused, and an
+ * admin pressing Resume on the Jobs page is both the confirmation and the ticket it runs with.
+ */
+export async function proposeJob(kind: string, payload: object, createdBy: string): Promise<string> {
+  if (!handlers.has(kind)) throw new Error(`Unknown job kind: ${kind}`);
+  const r = await query(`INSERT INTO jobs (kind, payload, created_by, status) VALUES ($1, $2, $3, 'waiting_for_admin') RETURNING id`, [kind, payload, createdBy]);
+  return r.rows[0].id;
+}
+
 /** Restart a paused or failed job with the caller's ticket. Finished steps are skipped. */
 export async function resume(id: string, session: Omit<AdminSession, 'renewedAt'>): Promise<boolean> {
   const r = await query(

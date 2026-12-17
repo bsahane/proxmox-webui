@@ -11,10 +11,19 @@ export default {
           'accent', 'accent-hover', 'accent-soft', 'on-accent',
           'ok', 'warn', 'warn-ink', 'warn-soft', 'danger', 'danger-hover', 'danger-soft', 'idle',
           'night', 'night-2', 'night-3', 'night-line', 'night-ink', 'night-ink-2',
+          'night-accent', 'night-danger', 'night-danger-soft', 'night-danger-ink', 'scrim',
         ].map((n) => [n, v(n)]),
       ),
       fontFamily: {
         mono: ['"Red Hat Mono"', 'ui-monospace', 'monospace'],
+        sans: ['"Red Hat Text"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        display: ['var(--font-display)', '"Red Hat Text"', 'ui-sans-serif', 'sans-serif'],
+      },
+      // Theme tokens (see styles/index.css): radii and shadows change with the theme.
+      borderRadius: {
+        md: 'var(--r-md)',
+        lg: 'var(--r-lg)',
+        control: 'var(--r-control)',
       },
       keyframes: {
         fade: { from: { opacity: '0' } },
@@ -25,8 +34,8 @@ export default {
         rise: 'rise 200ms cubic-bezier(0.16, 1, 0.3, 1)',
       },
       boxShadow: {
-        panel: '0 1px 2px oklch(0.2 0.02 255 / 0.06), 0 2px 8px oklch(0.2 0.02 255 / 0.04)',
-        pop: '0 4px 12px oklch(0.2 0.02 255 / 0.12), 0 12px 32px oklch(0.2 0.02 255 / 0.12)',
+        panel: 'var(--shadow-panel)',
+        pop: 'var(--shadow-pop)',
       },
     },
   },

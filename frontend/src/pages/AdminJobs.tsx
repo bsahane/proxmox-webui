@@ -66,6 +66,8 @@ function JobCard({ j }: { j: Job }) {
   const current = j.steps.find((s) => s.status === 'running');
   const failed = j.steps.filter((s) => s.status === 'failed');
   const canResume = j.status === 'waiting_for_admin' || j.status === 'failed';
+  // Never started: Resume is the admin's confirmation, so it says what it does.
+  const proposed = j.payload.proposed === true && j.steps.length === 0;
   const canCancel = j.status !== 'done' && j.status !== 'cancelled';
   const error = resume.error ?? cancel.error;
 
@@ -91,7 +93,17 @@ function JobCard({ j }: { j: Job }) {
           <Loader2 className="h-4 w-4 animate-spin text-ink-2" aria-hidden /> {current.label}
         </p>
       )}
-      {j.status === 'waiting_for_admin' && (
+      {j.status === 'waiting_for_admin' && proposed && (
+        <div className="mt-3 space-y-1 text-sm">
+          <p>
+            These labs passed their end date over {j.payload.graceDays ?? 7} days ago. Nothing has been deleted yet. <strong>Delete labs</strong> removes
+            students’ access and deletes the machines, their disks, the pools and the lab networks in Proxmox; this can’t be undone. Cancel keeps them (change
+            their end date under Labs).
+          </p>
+          {j.payload.pools && <p className="data text-ink-2">{j.payload.pools.join(', ')}</p>}
+        </div>
+      )}
+      {j.status === 'waiting_for_admin' && !proposed && (
         <p className="mt-3 text-sm">The server restarted while this ran, so it lost the admin session it was using. Resume hands it yours; finished steps are skipped.</p>
       )}
       {failed.length > 0 && (
@@ -122,9 +134,9 @@ function JobCard({ j }: { j: Job }) {
       {(canResume || canCancel) && (
         <div className="mt-4 flex flex-wrap items-center gap-2">
           {canResume && (
-            <Button size="sm" variant="primary" disabled={resume.isPending} onClick={() => resume.mutate()}>
+            <Button size="sm" variant={proposed ? 'danger' : 'primary'} disabled={resume.isPending} onClick={() => resume.mutate()}>
               {resume.isPending ? <Loader2 className="animate-spin" /> : <Play aria-hidden />}
-              {j.status === 'failed' ? 'Retry' : 'Resume'}
+              {j.status === 'failed' ? 'Retry' : proposed ? 'Delete labs' : 'Resume'}
             </Button>
           )}
           {canCancel && (

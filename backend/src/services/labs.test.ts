@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { editNic, machineConfig, placeLabs, poolName, vnetId } from './labs.js';
+import { editNic, expiredLabs, machineConfig, placeLabs, poolName, vnetId } from './labs.js';
 import { normalizeSpec } from './blueprints.js';
 import type { NodeInfo, TemplateInfo } from './readiness.js';
 
@@ -103,4 +103,32 @@ test('class actions skip machines already in place, and rebuild stops before rol
 
   api.get = async () => ({ data: { data: [] } });
   await assert.rejects(CLASS_ACTIONS.rebuild(api, g('stopped')), /no “initial” snapshot/);
+});
+
+test('expiredLabs: stop from the end date on, delete from end + grace on, never twice', () => {
+  const end = Date.parse('2027-01-10T18:00:00Z');
+  const day = 86_400_000;
+  const lab = (o: object = {}) => ({ id: 1, status: 'ready' as const, ends_at: new Date(end).toISOString(), ...o });
+  const run = (labs: ReturnType<typeof lab>[], now: number) => {
+    const r = expiredLabs(labs, now, 7);
+    return { stop: r.toStop.map((l) => l.id), del: r.toDelete.map((l) => l.id) };
+  };
+
+  assert.deepEqual(run([lab()], end - 1), { stop: [], del: [] });
+  assert.deepEqual(run([lab()], end), { stop: [1], del: [] }); // exactly at ends_at
+  assert.deepEqual(run([lab()], end + 7 * day - 1), { stop: [1], del: [] });
+  assert.deepEqual(run([lab()], end + 7 * day), { stop: [1], del: [1] }); // exactly at grace
+  assert.deepEqual(run([lab({ ends_at: null })], end + 30 * day), { stop: [], del: [] });
+
+  // Only ready labs have machines to stop; a failed one can still be deleted.
+  assert.deepEqual(run([lab({ status: 'failed' })], end + 8 * day), { stop: [], del: [1] });
+  // Busy with another job: wait for it.
+  assert.deepEqual(run([lab({ job_kind: 'provision', job_status: 'waiting_for_admin' })], end + 8 * day).del, []);
+  // Already offered after the grace ran out (cancelled or failed): not offered again...
+  const offered = { job_kind: 'destroy', job_status: 'cancelled', job_created_at: new Date(end + 7 * day).toISOString() };
+  assert.deepEqual(run([lab(offered)], end + 9 * day).del, []);
+  // ...but a destroy job from before the (moved) end date doesn't count.
+  assert.deepEqual(run([lab({ ...offered, job_created_at: new Date(end - day).toISOString() })], end + 9 * day).del, [1]);
+  // Grace 0 (testing): delete as soon as it ends.
+  assert.deepEqual(expiredLabs([lab()], end, 0).toDelete.map((l) => l.id), [1]);
 });
