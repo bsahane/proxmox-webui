@@ -370,6 +370,7 @@ Each phase ships on its own and leaves the app working.
 - **Done when:** the exam-day flow in section 8 runs for a whole cohort from one screen.
 
 ### Phase 5: lifecycle and hygiene
+- Step-by-step handoff for this phase and the open checks from Phases 3–4: [NEXT-PLAN.md](NEXT-PLAN.md).
 - `ends_at` per assignment: on expiry stop the lab, then destroy after a grace period (runs as a paused job an admin confirms, keeping the no-stored-admin-token rule).
 - Student account expiry uses Proxmox's native `expire` field; no extra code.
 - Idle-lab report (not started in N days) with one-click reclaim. Audit page.

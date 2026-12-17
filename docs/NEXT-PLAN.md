@@ -1,0 +1,147 @@
+# Next plan (handoff)
+
+Written 2026-12-17 for whichever agent picks this up next. Read it top to bottom before touching code. It is self-contained: you don't need the earlier chat.
+
+**Where things stand:** Phases 0–4 of [ADMIN-PLAN.md](ADMIN-PLAN.md) are built, committed (`6e49160`) and live-tested on a real Proxmox VE host. Next up is **Phase 5: lifecycle and hygiene**, then the leftovers listed below.
+
+---
+
+## 1. Read first
+
+| File | Why |
+|---|---|
+| [PRODUCT.md](../PRODUCT.md) | What the app is, who uses it, design principles. |
+| [ADMIN-PLAN.md](ADMIN-PLAN.md) | The full design. Sections 2–8 explain concepts, networking, permissions, data model, API and UI. Section 9 has an "As built" note per phase; keep that habit. |
+| `backend/src/services/jobs.ts` | The job runner. Every long admin task is a job. Understand `step()`, `resume()`, and why tickets live in memory only. |
+| `backend/src/services/labs.ts` | Provision/destroy/class-action jobs. Pattern to copy for new jobs. |
+| `backend/src/routes/admin.ts` | All `/api/admin/*` routes. Pattern to copy for new routes. |
+| `frontend/src/pages/AdminLabs.tsx` | The Labs grid and bulk bar. Pattern to copy for new admin UI. |
+
+## 2. Run it locally
+
+Postgres runs in Docker as `proxmox-webui-pg` on `localhost:5433` (`docker start proxmox-webui-pg` if it's stopped).
+
+```bash
+# backend (watch mode) on :4001
+cd backend && PORT=4001 NODE_ENV=development POSTGRES_HOST=localhost POSTGRES_PORT=5433 POSTGRES_PASSWORD=change-me npx tsx watch src/index.ts
+
+# frontend on :5175, proxying /api to :4001 and /api2 to Proxmox
+cd frontend && PROXMOX_URL=https://192.168.1.208:8006 BACKEND_URL=http://localhost:4001 npm run dev -- --port 5175 --strictPort
+```
+
+These are also in `.claude/launch.json`. Sign in at `http://localhost:5175` with a Proxmox admin account (the user does this; never type their password).
+
+**Checks to run before every commit:**
+
+```bash
+cd backend && npx tsc --noEmit -p . && POSTGRES_HOST=localhost POSTGRES_PORT=5433 POSTGRES_PASSWORD=change-me npm test
+cd frontend && npx tsc --noEmit -p .
+```
+
+The backend tests need those env vars (config throws without `POSTGRES_PASSWORD`, and `jobs.test.ts` uses the real DB). Currently 20 tests, all passing.
+
+## 3. Ground rules
+
+### Safety: this is a live homelab
+- The Proxmox host (`192.168.1.208`, node `pve`) runs **about 40 real services** (VMIDs 100–137, 200–231). Never stop, change or delete a guest that isn't inside an Exam Lab pool and tagged `examlab`. The existing code enforces this (`guestsIn(pool)`, `tagged()`); keep it that way.
+- **Applying SDN (`PUT /cluster/sdn`) reloads networking on the node.** Any job that creates or deletes VNets does this. Ask the user before running such a job live.
+- Ask the user before any live test that creates VMs, users or tokens. Clean up everything a test creates, and check that nothing is left (guests, disks on `local-hdd`, pools, VNets, `@pve` users, `cohort-*` groups).
+- Never create API tokens or enter passwords yourself. The auto-stop token is the user's to create (Admin → Settings).
+
+### House style (match it)
+- **Smallest working diff.** Reuse what exists before writing anything new. No new dependencies unless unavoidable. No abstractions with one user.
+- Where a shortcut has a known limit, leave a `// ponytail:` comment naming the limit and the upgrade path (see `labs.ts`).
+- **Proxmox stays the source of truth.** Store only what Proxmox can't.
+- **No new permission model.** Admin routes sit behind `requireAdmin` (Sys.Modify on `/`). Every admin write adds an `audit(...)` row.
+- **Validate at the trust boundary** (regexes like `USERID_RE`, `SLUG_RE`, integer and range checks) and answer 400 with a sentence a human can act on.
+- **Jobs:** every step is an idempotent "ensure X", named so a resumed job skips finished steps. One bad lab must not stop the others; rethrow `Cancelled`.
+- **UI copy:** plain sentences, say what is lost before anything destructive (`ConfirmDialog`), no jargon. Reuse `Button`, `Modal` (from `AdminStudents.tsx`), `ConfirmDialog`, `StatusDot`, `Alert`, `Loading`, and the `panel`/`th`/`td` classes.
+- **Tests:** one small `node:test` file per service with pure logic (see `labs.test.ts`). Test logic, not Proxmox.
+- **Schema changes:** `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE … ADD COLUMN IF NOT EXISTS` inside `initDatabase()` (`backend/src/database/index.ts`), mirrored in `backend/database/init.sql`, so existing volumes upgrade on boot.
+- After finishing a phase, add an **"As built"** note under it in `ADMIN-PLAN.md`, in the same style as Phases 0–4.
+
+### Commits
+- Conventional, descriptive subject. No push unless the user asks.
+
+## 4. Gotchas already learned (don't rediscover them)
+
+- **`cluster/resources` lags a finished task by a few seconds.** Jobs wait for it (`guestsIn`), and the Labs grid keeps polling fast for 20 s after class jobs end. Any new UI that shows machine state after an action needs the same care.
+- **Proxmox keeps a VM's `description` across snapshot rollback.** To test Rebuild, change `cores` or `memory`, not the description.
+- **Containers on `dir` storage can't be snapshotted**, so they can't be provisioned (no Rebuild point).
+- **`local` storage is full (0 GB free).** Use `local-hdd` for test templates.
+- **Jobs run one at a time** in creation order. Class actions (start/stop/rebuild) deliberately don't lock labs; lifecycle actions (destroy/reprovision) do (`claimLabs` / `busyLabs`).
+- **A backend restart pauses running jobs** (`waiting_for_admin`) because the admin ticket was in memory. Resume hands over a fresh ticket. This is by design: no admin secret is ever stored.
+- Live testing without real OS images: create a 128 MB, no-OS VM with a 1 GB qcow2 disk on `local-hdd`, convert it to a template (VMID 9900 was used), use it in a throwaway blueprint, then delete it.
+
+---
+
+## 5. Work items, in order
+
+### 5.1 Lab end dates (`ends_at`): Phase 5, part 1
+
+**Goal:** an assignment can have an end date. When it passes, the lab's machines stop. After a grace period an admin confirms deletion with one click.
+
+1. **Schema:** `ALTER TABLE labs ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ` in `initDatabase()` and `init.sql`.
+2. **API:**
+   - `POST /api/admin/labs` accepts optional `endsAt` (ISO date, must be in the future).
+   - `POST /api/admin/labs/actions` gets action `setEnd` with `endsAt` (or `null` to clear), applied directly like `autostop` (no job). Audit it.
+   - `GET /api/admin/labs` already returns `l.*`, so `ends_at` comes for free.
+3. **Expiry (stop):** in `services/scheduler.ts`, on the existing cron tick, find ready labs with `ends_at <= NOW()` whose machines are still running, and shut them down with the **auto-stop token** (reuse `shutdownVm`). The token has `VM.PowerMgmt` on `/vms`, so no admin ticket is needed. If no token is set, skip and let the Overview show a warning.
+4. **Expiry (delete after grace):** this must **not** run unattended, because deleting needs the admin's ticket and the plan forbids storing one.
+   - After `ends_at` + grace (default 7 days; a constant is fine), insert a `destroy` job row with status `waiting_for_admin` and `payload.summary = "Delete N expired labs"`. That needs a small helper in `jobs.ts` that inserts a job without a session; `resume()` already accepts `waiting_for_admin`.
+   - Don't create a second job for labs that already have one: check `busyLabs`, and call `claimLabs` so they show as busy.
+   - The Jobs page already shows **Resume**. Pressing it is the admin's confirmation. Make the job's summary say this clearly.
+5. **UI:**
+   - Assign dialog: optional "Ends on" `<input type="date">`.
+   - Labs grid: an "Ends" column; past dates shown in `text-danger`.
+   - Bulk bar: "End date…" button opening a `Modal` with a date input and a "No end date" option.
+   - Overview: if any labs are expired and the auto-stop token is missing, say so.
+6. **Tests:** a pure function `expiredLabs(labs, now, graceDays)` that returns `{ toStop, toDelete }`, unit-tested on the boundaries (exactly at `ends_at`, exactly at grace).
+7. **Done when:** a lab with `ends_at` a minute in the past gets its machines shut down on the next tick. With the grace temporarily set to 0, a paused "Delete expired labs" job appears in Jobs, and Resume deletes it cleanly.
+
+### 5.2 Idle-lab report: Phase 5, part 2
+
+**Goal:** find labs nobody has started in N days and reclaim them with one click.
+
+1. Students power machines straight through the Proxmox API (the frontend calls `/api2/json`), so the app never sees those starts. Use Proxmox's own task log instead: `GET nodes/{node}/tasks?vmid=<id>&typefilter=qmstart` (and `vzstart` for containers), `limit=1`. The newest start across a lab's machines is the lab's "last used".
+   - `// ponytail:` one call per machine. Fine for a few hundred machines; cache per request or batch with `nodes/{node}/tasks?since=` if it gets slow.
+2. `GET /api/admin/labs/idle?days=14` returns labs with `last_started` (or `null` = never) older than N days.
+3. UI: a filter in the Labs tab ("Idle for 14+ days"). The existing Select all → Delete or Re-provision does the reclaiming, so no new actions are needed.
+4. **Done when:** a lab created and never started shows as "never started", and one started today doesn't.
+
+### 5.3 Audit page: Phase 5, part 3
+
+1. `GET /api/admin/audit?limit=100&actor=&action=` reads `audit_log` newest first. Validate `limit` (1–500) and filter values (short strings). Add paging with `before=<id>` only if needed.
+2. New **Audit** tab (`frontend/src/pages/AdminAudit.tsx`, route `/admin/audit`, add the tab to the admin layout): a table of when, who, action, target, and the details as a short summary. Filter chips by action prefix (`student.`, `lab.`, `blueprint.`, `cohort.`, `job.`, `settings.`).
+3. **Done when:** assigning a lab, running Rebuild and resetting a password all appear there with the right actor.
+
+### 5.4 Small cleanups (do alongside, low risk)
+
+- `init.sql` still creates unused `system_logs` and `user_sessions` tables (plus a function and an insert into `system_logs`). Remove them from `init.sql`. Do **not** add `DROP TABLE` to `initDatabase()` without asking the user.
+- The Auto-stop dialog says "This replaces any earlier auto-stop", but nothing lets an admin **clear** auto-stop for a class. Add a "Cancel auto-stop" bulk action only if the user asks.
+
+### 5.5 Verification still owed by Phases 3–4 (needs the user)
+
+These need real RHEL templates or a token, which only the user can provide. Ask; don't fake them.
+
+- [ ] **Auto-stop with a real token:** the user adds a token under Settings. Set auto-stop to 2 min on a test lab and confirm the machines shut down, and that the grid's Auto-stop column shows the time.
+- [ ] **Student sign-in:** a test student signs in and sees exactly their own lab's machines on the Lab page and in exam mode (the lab picker shows only their pools).
+- [ ] **Isolation:** with real OS templates, `servera` in one lab can't ping another lab's `servera` (same IP, different VNet), nor the internet in `isolated` mode. Later this can be automated with `qemu-guest-agent` `agent/exec`.
+
+### 5.6 E2E tests (README roadmap item 10)
+
+Playwright isn't installed yet; ask before adding it as a dev dependency. Scope: sign in → Lab page → exam mode, with the Proxmox API mocked through `page.route('/api2/json/**')`. Keep it to one spec file at first.
+
+---
+
+## 6. Not in this plan (don't start without the user)
+
+Graded exams via the guest agent, server-side exam sessions with power lock, console extras, HttpOnly sessions, an instructor tier narrower than admin, LDAP sync. See README "Roadmap" and ADMIN-PLAN section 9 "Later".
+
+## 7. Handoff checklist when you stop
+
+1. Both typechecks and the backend tests pass.
+2. The "As built" note is updated in `ADMIN-PLAN.md` for whatever you finished, including what was and wasn't verified live.
+3. Anything you created on the Proxmox host is deleted (or listed for the user).
+4. Work committed with a clear message, not pushed.
+5. Tick off or update the items in section 5 of this file so the next agent knows where you stopped.
