@@ -1,0 +1,41 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "frontend-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd frontend && PROXMOX_URL=${PROXMOX_URL:-http://localhost:8006} BACKEND_URL=${BACKEND_URL:-http://localhost:8006} npm run dev"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "frontend-dev-local-backend",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd frontend && PROXMOX_URL=${PROXMOX_URL:-https://192.168.1.208:8006} BACKEND_URL=${BACKEND_URL:-http://localhost:3999} npm run dev -- --port 5174"
+      ],
+      "port": 5174
+    },
+    {
+      "name": "backend-dev-4001",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd backend && PORT=4001 NODE_ENV=development POSTGRES_HOST=localhost POSTGRES_PORT=5433 POSTGRES_PASSWORD=change-me npx tsx watch src/index.ts"
+      ],
+      "port": 4001
+    },
+    {
+      "name": "frontend-dev-backend-4001",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd frontend && PROXMOX_URL=https://192.168.1.208:8006 BACKEND_URL=http://localhost:4001 npm run dev -- --port 5175 --strictPort"
+      ],
+      "port": 5175
+    }
+  ]
+}
