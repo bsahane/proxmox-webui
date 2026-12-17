@@ -1,42 +1,61 @@
-import { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { useEffect, type ReactElement } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth-store';
+import { proxmoxApi } from '@/services/proxmox-api';
 import Login from '@/pages/Login';
 import Dashboard from '@/pages/Dashboard';
+import Exam from '@/pages/Exam';
 import Console from '@/pages/Console';
+import AdminLayout, { AdminSettings } from '@/pages/Admin';
+import AdminOverview from '@/pages/AdminOverview';
+import AdminStudents from '@/pages/AdminStudents';
+import AdminBlueprints, { BlueprintEditor } from '@/pages/AdminBlueprints';
+import AdminLabs from '@/pages/AdminLabs';
+import AdminJobs from '@/pages/AdminJobs';
 
-// Create QueryClient instance
 const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
+  defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } },
 });
 
-function App() {
-  const { checkSession } = useAuthStore();
+function RequireAuth({ children }: { children: ReactElement }) {
+  const signedIn = useAuthStore((s) => s.username !== null);
+  const location = useLocation();
+  if (!signedIn) return <Navigate to="/" replace state={{ from: location.pathname + location.search }} />;
+  return children;
+}
 
-  // Check for existing session on mount
+export default function App() {
+  const signedIn = useAuthStore((s) => s.username !== null);
+
+  // Proxmox tickets expire after 2 h; exams run longer. Renew every 15 min while signed in.
   useEffect(() => {
-    checkSession();
-  }, [checkSession]);
+    if (!signedIn) return;
+    const id = setInterval(() => proxmoxApi.renew().catch(() => {}), 15 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [signedIn]);
 
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Login />} />
-          <Route path="/dashboard" element={<Dashboard />} />
-          <Route path="/console/:node/:type/:vmid" element={<Console />} />
+          <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
+          <Route path="/exam" element={<RequireAuth><Exam /></RequireAuth>} />
+          <Route path="/admin" element={<RequireAuth><AdminLayout /></RequireAuth>}>
+            <Route index element={<AdminOverview />} />
+            <Route path="students" element={<AdminStudents />} />
+            <Route path="blueprints" element={<AdminBlueprints />} />
+            <Route path="blueprints/new" element={<BlueprintEditor />} />
+            <Route path="blueprints/:id" element={<BlueprintEditor />} />
+            <Route path="labs" element={<AdminLabs />} />
+            <Route path="jobs" element={<AdminJobs />} />
+            <Route path="settings" element={<AdminSettings />} />
+          </Route>
+          <Route path="/console/:node/:type/:vmid" element={<RequireAuth><Console /></RequireAuth>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
     </QueryClientProvider>
   );
 }
-
-export default App;
-

@@ -21,13 +21,15 @@ export const config = {
 
   // Proxmox configuration
   proxmox: {
-    host: process.env.PROXMOX_HOST || 'localhost',
+    // Defaults only: the admin panel overrides these (stored in app_settings).
+    host: process.env.PROXMOX_HOST || '',
     port: parseInt(process.env.PROXMOX_PORT || '8006', 10),
+    // user@realm!tokenid=secret — used only by the auto-stop scheduler
+    apiToken: process.env.PROXMOX_API_TOKEN || '',
   },
 
-  // Security
-  sessionSecret: process.env.SESSION_SECRET || 'change-this-secret',
-  jwtSecret: process.env.JWT_SECRET || 'change-this-jwt-secret',
+  // Snapshot that "Rebuild" rolls back to
+  labSnapshot: process.env.LAB_SNAPSHOT || 'initial',
 
   // Logging
   logLevel: process.env.LOG_LEVEL || 'info',

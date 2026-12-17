@@ -39,8 +39,6 @@ if [ ! -f ".env" ]; then
         echo -e "${YELLOW}Please edit .env file with your configuration before continuing${NC}"
         echo ""
         echo "Required settings:"
-        echo "  - PROXMOX_HOST"
-        echo "  - PROXMOX_PORT"
         echo "  - POSTGRES_PASSWORD"
         echo ""
         read -p "Press Enter when ready to continue..."
@@ -54,7 +52,7 @@ fi
 source .env
 
 echo -e "${BLUE}Configuration:${NC}"
-echo "  Proxmox: ${PROXMOX_HOST}:${PROXMOX_PORT}"
+echo "  Proxmox: ${PROXMOX_HOST:-not set, finish setup on the sign-in page}"
 echo "  HTTP Port: ${APP_HTTP_PORT:-80}"
 echo "  HTTPS Port: ${APP_PORT:-443}"
 echo "  Certificate Method: ${CERT_METHOD:-selfsigned}"
@@ -163,7 +161,7 @@ fi
 
 # Check backend
 echo -n "  Backend: "
-if curl -sf http://localhost:${BACKEND_PORT:-3000}/health > /dev/null 2>&1; then
+if docker compose exec -T backend node /app/healthcheck.js > /dev/null 2>&1; then
     echo -e "${GREEN}✓ Healthy${NC}"
 else
     echo -e "${RED}✗ Unhealthy (may still be starting)${NC}"
@@ -191,7 +189,7 @@ echo -e "${GREEN}=========================================${NC}"
 echo ""
 echo -e "${BLUE}Access the application:${NC}"
 echo "  HTTPS: https://${DOMAIN_NAME:-localhost}"
-echo "  HTTP:  http://${DOMAIN_NAME:-localhost}:${HTTP_PORT:-8080} (redirects to HTTPS)"
+echo "  HTTP:  http://${DOMAIN_NAME:-localhost}:${APP_HTTP_PORT:-80} (redirects to HTTPS)"
 echo ""
 
 # Certificate-specific instructions
@@ -213,7 +211,7 @@ else
     echo "     3. Set CERT_METHOD=mkcert in .env"
     echo "     4. Redeploy: ./deploy.sh"
     echo ""
-    echo "  See CERTIFICATE-QUICK-START.md for details."
+    echo "  See "Certificates" in README.md for details."
     echo ""
 fi
 echo -e "${BLUE}Useful commands:${NC}"

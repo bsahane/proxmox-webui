@@ -93,11 +93,21 @@ server {
         proxy_request_buffering off;
     }
 
+    # Where Proxmox lives is an admin setting held by the backend, so nginx asks it
+    # on every request (no reload needed when the admin changes the host).
+    location = /__pve_upstream {
+        internal;
+        proxy_pass http://backend/internal/upstream;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+    }
+
     # Proxmox API Proxy
     location ~ ^/(api2|pve2|pwt|novnc|xtermjs) {
-        set $proxmox_host "${PROXMOX_HOST}";
-        set $proxmox_port "${PROXMOX_PORT}";
-        
+        auth_request /__pve_upstream;
+        auth_request_set $proxmox_host $upstream_http_x_pve_host;
+        auth_request_set $proxmox_port $upstream_http_x_pve_port;
+
         proxy_pass https://$proxmox_host:$proxmox_port;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
@@ -124,8 +134,9 @@ server {
     # Console Proxy
     location ~ ^/__console__(.*)$ {
         set $console_path $1$is_args$args;
-        set $proxmox_host "${PROXMOX_HOST}";
-        set $proxmox_port "${PROXMOX_PORT}";
+        auth_request /__pve_upstream;
+        auth_request_set $proxmox_host $upstream_http_x_pve_host;
+        auth_request_set $proxmox_port $upstream_http_x_pve_port;
 
         proxy_pass https://$proxmox_host:$proxmox_port/$console_path;
         proxy_http_version 1.1;

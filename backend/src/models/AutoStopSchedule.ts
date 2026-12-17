@@ -31,8 +31,7 @@ export class AutoStopScheduleModel {
       INSERT INTO autostop_schedules 
       (vmid, node_name, vm_name, vm_type, stop_at, created_by, status)
       VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-      ON CONFLICT (vmid, node_name, status)
-      WHERE status = 'pending'
+      ON CONFLICT (vmid, node_name) WHERE status = 'pending'
       DO UPDATE SET 
         stop_at = EXCLUDED.stop_at,
         vm_name = EXCLUDED.vm_name,
@@ -73,6 +72,16 @@ export class AutoStopScheduleModel {
       logger.error('Failed to get pending schedules', error);
       throw error;
     }
+  }
+
+  // Pending schedules for a set of VMs
+  static async getPendingFor(vmids: number[]): Promise<AutoStopSchedule[]> {
+    if (vmids.length === 0) return [];
+    const result = await query(
+      `SELECT * FROM autostop_schedules WHERE status = 'pending' AND vmid = ANY($1::int[])`,
+      [vmids]
+    );
+    return result.rows;
   }
 
   // Get schedule by VM ID

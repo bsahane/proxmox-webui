@@ -1,84 +1,27 @@
 import { create } from 'zustand';
 import { proxmoxApi } from '@/services/proxmox-api';
-import type { DataTicket, ServerInfo } from '@/types/proxmox';
 
 interface AuthState {
-  isAuthenticated: boolean;
-  ticket: DataTicket | null;
-  serverInfo: ServerInfo | null;
-  isLoading: boolean;
-  error: string | null;
-  
-  // Actions
-  login: (server: string, port: string, username: string, password: string, realm: string, skipSSL: boolean, otp?: string) => Promise<void>;
+  username: string | null;
+  login: (username: string, password: string, realm: string, otp?: string) => Promise<void>;
   logout: () => void;
-  checkSession: () => boolean;
-  clearError: () => void;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
-  isAuthenticated: false,
-  ticket: null,
-  serverInfo: null,
-  isLoading: false,
-  error: null,
+// Restore synchronously so deep links (/exam, console pop-ups) don't bounce through the sign-in page.
+const restored = proxmoxApi.loadSession();
 
-  login: async (server, port, username, password, realm, skipSSL, otp) => {
-    set({ isLoading: true, error: null });
-    
-    try {
-      // Initialize API client
-      proxmoxApi.initialize(server, port, skipSSL);
-      
-      // Attempt login
-      await proxmoxApi.login(username, password, realm, otp);
-      
-      // Get session data
-      const ticket = proxmoxApi.getTicket();
-      const serverInfo = proxmoxApi.getServerInfo();
-      
-      set({
-        isAuthenticated: true,
-        ticket,
-        serverInfo,
-        isLoading: false,
-        error: null,
-      });
-    } catch (error: any) {
-      set({
-        isAuthenticated: false,
-        ticket: null,
-        isLoading: false,
-        error: error.message || 'Login failed',
-      });
-      throw error;
-    }
+export const useAuthStore = create<AuthState>((set) => ({
+  username: restored?.username ?? null,
+
+  login: async (username, password, realm, otp) => {
+    const t = await proxmoxApi.login(username, password, realm, otp);
+    set({ username: t.username });
   },
 
   logout: () => {
     proxmoxApi.clearSession();
-    set({
-      isAuthenticated: false,
-      ticket: null,
-      serverInfo: null,
-      error: null,
-    });
+    set({ username: null });
   },
-
-  checkSession: () => {
-    const hasSession = proxmoxApi.loadSession();
-    if (hasSession) {
-      const ticket = proxmoxApi.getTicket();
-      const serverInfo = proxmoxApi.getServerInfo();
-      set({
-        isAuthenticated: true,
-        ticket,
-        serverInfo,
-      });
-    }
-    return hasSession;
-  },
-
-  clearError: () => set({ error: null }),
 }));
 
+proxmoxApi.setUnauthorizedHandler(() => useAuthStore.getState().logout());

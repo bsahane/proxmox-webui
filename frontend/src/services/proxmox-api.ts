@@ -1,479 +1,315 @@
-import axios, { AxiosInstance } from 'axios';
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type {
-  RealmData,
-  DataTicket,
-  ServerInfo,
-  NodeData,
-  MachineData,
-  ProxmoxApiResponse,
-  LoginRequest,
-  TotpChallengeRequest,
-} from '@/types/proxmox';
+import type { AdminSettings, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, NewStudent, Student, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
-class ProxmoxApiClient {
-  private httpClient: AxiosInstance | null = null;
-  private ticket: DataTicket | null = null;
-  private serverInfo: ServerInfo | null = null;
+// Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
+const pve = axios.create({ baseURL: '/api2/json/', timeout: 30000 });
+const backend = axios.create({ baseURL: '/api/autostop/', timeout: 15000 });
+const settingsApi = axios.create({ baseURL: '/api/settings/', timeout: 20000 });
+// Admin work runs as the admin against Proxmox, so it needs their CSRF token too. Applying SDN can take minutes.
+const adminApi = axios.create({ baseURL: '/api/admin/', timeout: 6 * 60_000 });
+const SESSION_KEY = 'proxmox_session';
+const TICKET_LIFETIME = 2 * 60 * 60 * 1000; // Proxmox tickets expire after 2 h
 
-  /**
-   * Initialize the API client with server connection details
-   */
-  initialize(server: string, port: string, skipSSL: boolean = false) {
-    this.serverInfo = {
-      server,
-      port,
-      skipSSL,
-    };
+let ticket: Ticket | null = null;
+let onUnauthorized: () => void = () => {};
 
-    // Always use relative URLs to leverage the proxy (Vite proxy in dev, Nginx proxy in production)
-    // This avoids CORS issues and SSL certificate problems
-    const baseURL = '/api2/json/';
+const withCsrf = (config: InternalAxiosRequestConfig) => {
+  if (ticket && config.method !== 'get') config.headers.CSRFPreventionToken = ticket.CSRFPreventionToken;
+  return config;
+};
+pve.interceptors.request.use(withCsrf);
+adminApi.interceptors.request.use(withCsrf);
+pve.interceptors.response.use(undefined, (err: AxiosError) => {
+  if (err.response?.status === 401 && ticket && !err.config?.url?.startsWith('access/ticket')) onUnauthorized();
+  return Promise.reject(err);
+});
 
-    console.log('API Client initialized:', { baseURL, server, port });
-
-    this.httpClient = axios.create({
-      baseURL,
-      timeout: 30000,
-      withCredentials: true, // Allow sending cookies automatically
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    });
-
-    // Request interceptor to add authentication
-    this.httpClient.interceptors.request.use(
-      (config) => {
-        if (this.ticket) {
-          // Set auth cookie using js-cookie (browser will send it automatically)
-          Cookies.set('PVEAuthCookie', this.ticket.ticket, { 
-            path: '/',
-            sameSite: 'lax'
-          });
-          // CSRF token for non-GET requests
-          if (config.method !== 'get') {
-            config.headers['CSRFPreventionToken'] = this.ticket.CSRFPreventionToken;
-          }
-        }
-        return config;
-      },
-      (error) => Promise.reject(error)
-    );
-
-    // Response interceptor for error handling
-    this.httpClient.interceptors.response.use(
-      (response) => response,
-      (error) => {
-        if (error.response?.status === 401) {
-          // Token expired - clear session
-          this.clearSession();
-        }
-        return Promise.reject(error);
-      }
-    );
+/** Turn axios failures into sentences a student can act on. */
+export function explain(err: unknown, fallback = 'Something went wrong.'): string {
+  if (err instanceof AxiosError) {
+    if (!err.response) return 'Can’t reach the lab server. Check your connection and try again.';
+    const s = err.response.status;
+    const data = err.response.data as { message?: string; error?: { message?: string } } | undefined;
+    if (s === 401) return 'Your session has ended. Sign in again.';
+    if (s === 403) return data?.message ?? 'Your account isn’t allowed to do that on this machine.';
+    if (data?.message) return data.message;
+    if (data?.error?.message) return data.error.message;
+    // Proxmox puts the reason in the status text, e.g. "VM 101 not running"
+    if (err.response.statusText) return err.response.statusText;
   }
-
-  /**
-   * Get available authentication realms
-   */
-  async getRealms(): Promise<RealmData[]> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    try {
-      const response = await this.httpClient.get<ProxmoxApiResponse<RealmData[]>>(
-        'access/domains'
-      );
-      return response.data.data;
-    } catch (error) {
-      console.error('Failed to fetch realms:', error);
-      throw new Error('Unable to connect to Proxmox server. Please check your settings.');
-    }
-  }
-
-  /**
-   * Login to Proxmox with username/password
-   */
-  async login(username: string, password: string, realm: string, otp?: string): Promise<boolean> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    try {
-      const loginData: LoginRequest = {
-        username,
-        password,
-        realm,
-      };
-
-      const response = await this.httpClient.post<ProxmoxApiResponse<DataTicket>>(
-        'access/ticket',
-        loginData
-      );
-
-      const ticketData = response.data.data;
-
-      // Check if TOTP is required
-      if (ticketData.ticket.includes('PVE:!tfa!')) {
-        if (!otp) {
-          throw new Error('TOTP_REQUIRED');
-        }
-        // Perform TOTP challenge
-        return await this.totpChallenge(ticketData.username, otp, ticketData.ticket);
-      }
-
-      // Store ticket
-      this.ticket = ticketData;
-      this.saveSession();
-      return true;
-    } catch (error: any) {
-      if (error.message === 'TOTP_REQUIRED') {
-        throw error;
-      }
-      console.error('Login failed:', error);
-      throw new Error('Login failed. Please check your credentials.');
-    }
-  }
-
-  /**
-   * Handle TOTP challenge for 2FA
-   */
-  private async totpChallenge(username: string, otpCode: string, tfaChallenge: string): Promise<boolean> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    try {
-      const otpData: TotpChallengeRequest = {
-        username,
-        password: `totp:${otpCode}`,
-        'tfa-challenge': tfaChallenge,
-      };
-
-      const response = await this.httpClient.post<ProxmoxApiResponse<DataTicket>>(
-        'access/ticket',
-        otpData
-      );
-
-      this.ticket = response.data.data;
-      this.saveSession();
-      return true;
-    } catch (error) {
-      console.error('TOTP challenge failed:', error);
-      throw new Error('Invalid TOTP code. Please try again.');
-    }
-  }
-
-  /**
-   * Renew authentication ticket
-   */
-  async renewTicket(): Promise<void> {
-    if (!this.ticket || !this.httpClient) {
-      throw new Error('No active session');
-    }
-
-    try {
-      const response = await this.httpClient.post<ProxmoxApiResponse<DataTicket>>(
-        'access/ticket',
-        {
-          username: this.ticket.username,
-          password: this.ticket.ticket,
-        }
-      );
-
-      this.ticket = response.data.data;
-      this.saveSession();
-    } catch (error) {
-      console.error('Failed to renew ticket:', error);
-      this.clearSession();
-      throw error;
-    }
-  }
-
-  /**
-   * Get all nodes in the cluster
-   */
-  async getNodes(): Promise<NodeData[]> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    const response = await this.httpClient.get<ProxmoxApiResponse<NodeData[]>>('nodes');
-    return response.data.data;
-  }
-
-  /**
-   * Get all VMs and LXC containers for a specific node
-   */
-  async getMachines(node: string, type: 'qemu' | 'lxc'): Promise<MachineData[]> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    try {
-      const response = await this.httpClient.get<ProxmoxApiResponse<MachineData[]>>(
-        `nodes/${node}/${type}`
-      );
-      return response.data.data.map(machine => ({
-        ...machine,
-        nodename: node,
-        type,
-      }));
-    } catch (error: any) {
-      if (error.response?.status === 403) {
-        return []; // No permission to access this type
-      }
-      throw error;
-    }
-  }
-
-  /**
-   * Get all VMs and LXC containers across all nodes
-   */
-  async getAllMachines(): Promise<MachineData[]> {
-    const nodes = await this.getNodes();
-    const allMachines: MachineData[] = [];
-
-    for (const node of nodes) {
-      try {
-        const [qemuVMs, lxcContainers] = await Promise.all([
-          this.getMachines(node.node, 'qemu'),
-          this.getMachines(node.node, 'lxc'),
-        ]);
-        allMachines.push(...qemuVMs, ...lxcContainers);
-      } catch (error) {
-        console.error(`Failed to fetch machines for node ${node.node}:`, error);
-      }
-    }
-
-    return allMachines;
-  }
-
-  /**
-   * Perform power action on a VM/Container
-   */
-  async powerAction(
-    node: string,
-    vmid: number,
-    type: 'qemu' | 'lxc',
-    action: 'start' | 'stop' | 'shutdown' | 'reboot' | 'suspend' | 'resume'
-  ): Promise<void> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    try {
-      await this.httpClient.post(`nodes/${node}/${type}/${vmid}/status/${action}`);
-    } catch (error: any) {
-      if (error.response?.status === 403) {
-        throw new Error('You do not have permission to perform this action');
-      }
-      throw new Error(`Failed to ${action} VM/Container`);
-    }
-  }
-
-  /**
-   * Get VNC proxy ticket for console access
-   */
-  async getVncProxyTicket(node: string, vmid: number, type: 'qemu' | 'lxc'): Promise<{
-    user: string;
-    ticket: string;
-    cert: string;
-    port: number;
-    upid: string;
-  }> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    try {
-      const endpoint = type === 'qemu' ? 'vncproxy' : 'vncproxy';
-      const response = await this.httpClient.post<ProxmoxApiResponse<any>>(
-        `nodes/${node}/${type}/${vmid}/${endpoint}`,
-        {}
-      );
-      return response.data.data;
-    } catch (error: any) {
-      console.error('Failed to get VNC proxy ticket:', error);
-      throw new Error('Failed to get console ticket. Please try again.');
-    }
-  }
-
-  /**
-   * Get terminal proxy ticket for LXC
-   */
-  async getTermProxyTicket(node: string, vmid: number): Promise<{
-    user: string;
-    ticket: string;
-    port: number;
-    upid: string;
-  }> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    try {
-      const response = await this.httpClient.post<ProxmoxApiResponse<any>>(
-        `nodes/${node}/lxc/${vmid}/termproxy`,
-        {}
-      );
-      return response.data.data;
-    } catch (error: any) {
-      console.error('Failed to get terminal proxy ticket:', error);
-      throw new Error('Failed to get terminal ticket. Please try again.');
-    }
-  }
-
-  /**
-   * Get all resource pools
-   */
-  async getPools(): Promise<import('@/types/proxmox').PoolData[]> {
-    if (!this.httpClient) {
-      throw new Error('API client not initialized');
-    }
-
-    try {
-      const response = await this.httpClient.get<ProxmoxApiResponse<import('@/types/proxmox').PoolData[]>>('pools');
-      return response.data.data;
-    } catch (error) {
-      console.error('Failed to fetch pools:', error);
-      return [];
-    }
-  }
-
-  /**
-   * Check if current user is admin/root
-   */
-  isAdmin(): boolean {
-    if (!this.ticket) {
-      return false;
-    }
-    // Check if username is root@pam or has admin privileges
-    const username = this.ticket.username.toLowerCase();
-    return username.includes('root@') || username.includes('admin@');
-  }
-
-  /**
-   * Build console URL with authentication ticket
-   */
-  async getConsoleUrl(
-    node: string,
-    vmid: number,
-    type: 'qemu' | 'lxc',
-    name: string,
-    consoleType: 'novnc' | 'xtermjs'
-  ): Promise<string> {
-    if (!this.serverInfo || !this.ticket) {
-      throw new Error('API client not initialized or not authenticated');
-    }
-
-    const { server, port } = this.serverInfo;
-    
-    // Get console-specific ticket
-    let vncTicket: string;
-    let vncPort: number;
-    
-    if (consoleType === 'novnc') {
-      const proxyData = await this.getVncProxyTicket(node, vmid, type);
-      vncTicket = proxyData.ticket;
-      vncPort = proxyData.port;
-    } else {
-      const proxyData = await this.getTermProxyTicket(node, vmid);
-      vncTicket = proxyData.ticket;
-      vncPort = proxyData.port;
-    }
-
-    const machineType = type === 'qemu' ? 'kvm' : type;
-    const consoleParam = consoleType === 'novnc' ? 'novnc' : 'xtermjs';
-    
-    // Build URL with embedded ticket
-    const url = `https://${server}:${port}/?console=${machineType}&${consoleParam}=1&vmid=${vmid}&vmname=${encodeURIComponent(name)}&node=${node}&resize=scale&cmd=&port=${vncPort}&path=api2/json/nodes/${node}/${type}/${vmid}/${consoleParam}&ticket=${encodeURIComponent(vncTicket)}`;
-    
-    console.log('Console URL with ticket:', url);
-    return url;
-  }
-
-  /**
-   * Save session to localStorage
-   */
-  private saveSession(): void {
-    if (this.ticket && this.serverInfo) {
-      const session = {
-        ticket: this.ticket,
-        serverInfo: this.serverInfo,
-        timestamp: Date.now(),
-      };
-      localStorage.setItem('proxmox_session', JSON.stringify(session));
-      Cookies.set('PVEAuthCookie', this.ticket.ticket, { 
-        secure: true, 
-        sameSite: 'Lax' 
-      });
-    }
-  }
-
-  /**
-   * Load session from localStorage
-   */
-  loadSession(): boolean {
-    try {
-      const sessionData = localStorage.getItem('proxmox_session');
-      if (sessionData) {
-        const session = JSON.parse(sessionData);
-        
-        // Check if session is less than 2 hours old
-        const twoHours = 2 * 60 * 60 * 1000;
-        if (Date.now() - session.timestamp < twoHours) {
-          this.ticket = session.ticket;
-          this.serverInfo = session.serverInfo;
-          this.initialize(
-            session.serverInfo.server,
-            session.serverInfo.port,
-            session.serverInfo.skipSSL
-          );
-          return true;
-        } else {
-          this.clearSession();
-        }
-      }
-    } catch (error) {
-      console.error('Failed to load session:', error);
-      this.clearSession();
-    }
-    return false;
-  }
-
-  /**
-   * Clear session and logout
-   */
-  clearSession(): void {
-    this.ticket = null;
-    localStorage.removeItem('proxmox_session');
-    Cookies.remove('PVEAuthCookie');
-  }
-
-  /**
-   * Check if user is authenticated
-   */
-  isAuthenticated(): boolean {
-    return this.ticket !== null;
-  }
-
-  /**
-   * Get current server info
-   */
-  getServerInfo(): ServerInfo | null {
-    return this.serverInfo;
-  }
-
-  /**
-   * Get current ticket
-   */
-  getTicket(): DataTicket | null {
-    return this.ticket;
-  }
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
 }
 
-// Export singleton instance
-export const proxmoxApi = new ProxmoxApiClient();
+function store(t: Ticket) {
+  ticket = t;
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ ticket: t, timestamp: Date.now() }));
+  // The console iframe and the auto-stop backend both authenticate with this cookie.
+  Cookies.set('PVEAuthCookie', t.ticket, { path: '/', sameSite: 'Strict', secure: location.protocol === 'https:' });
+}
 
+export const proxmoxApi = {
+  setUnauthorizedHandler(fn: () => void) {
+    onUnauthorized = fn;
+  },
+
+  /** Restore a saved session if its ticket is still valid. */
+  loadSession(): Ticket | null {
+    try {
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      const s = JSON.parse(raw) as { ticket: Ticket; timestamp: number };
+      if (Date.now() - s.timestamp < TICKET_LIFETIME) {
+        store(s.ticket);
+        return s.ticket;
+      }
+    } catch {
+      /* corrupt entry: fall through and clear it */
+    }
+    this.clearSession();
+    return null;
+  },
+
+  clearSession() {
+    ticket = null;
+    localStorage.removeItem(SESSION_KEY);
+    Cookies.remove('PVEAuthCookie', { path: '/' });
+  },
+
+  async realms(): Promise<Realm[]> {
+    const res = await pve.get<{ data: Realm[] }>('access/domains');
+    return res.data.data;
+  },
+
+  /** Throws Error('TOTP_REQUIRED') when the account has two-factor auth and no code was given. */
+  async login(username: string, password: string, realm: string, otp?: string): Promise<Ticket> {
+    // "student1@pve" already names its realm
+    const body = username.includes('@') ? { username, password } : { username, password, realm };
+    let t: Ticket;
+    try {
+      t = (await pve.post<{ data: Ticket }>('access/ticket', body)).data.data;
+    } catch (err) {
+      if (err instanceof AxiosError && err.response?.status === 401) {
+        throw new Error('Wrong username or password.');
+      }
+      throw new Error(explain(err));
+    }
+
+    if (t.ticket.startsWith('PVE:!tfa!')) {
+      if (!otp) throw new Error('TOTP_REQUIRED');
+      try {
+        t = (
+          await pve.post<{ data: Ticket }>('access/ticket', {
+            username: t.username,
+            'tfa-challenge': t.ticket,
+            password: `totp:${otp}`,
+          })
+        ).data.data;
+      } catch {
+        throw new Error('That code didn’t work. Use the current 6-digit code from your authenticator.');
+      }
+    }
+    store(t);
+    return t;
+  },
+
+  /** Swap the current ticket for a fresh one so long exam sessions don't expire. */
+  async renew(): Promise<void> {
+    if (!ticket) return;
+    const res = await pve.post<{ data: Ticket }>('access/ticket', {
+      username: ticket.username,
+      password: ticket.ticket,
+    });
+    store(res.data.data);
+  },
+
+  /** All VMs and containers this account can see (Proxmox applies pool ACLs), minus templates. */
+  async machines(): Promise<Machine[]> {
+    const res = await pve.get<{ data: (Machine & { template?: number })[] }>('cluster/resources', {
+      params: { type: 'vm' },
+    });
+    return res.data.data
+      .filter((m) => !m.template)
+      .map((m) => ({ ...m, name: m.name || `${m.type}-${m.vmid}` }))
+      .sort((a, b) => (a.pool ?? '').localeCompare(b.pool ?? '') || a.name.localeCompare(b.name));
+  },
+
+  /** Fire a power action and wait until Proxmox reports the task finished. */
+  async power(m: Machine, action: PowerAction): Promise<void> {
+    const res = await pve.post<{ data: string }>(`nodes/${m.node}/${m.type}/${m.vmid}/status/${action}`, {});
+    await waitForTask(m.node, res.data.data);
+  },
+
+  /** Roll the machine back to the lab snapshot (an admin setting). */
+  async rebuild(m: Machine): Promise<void> {
+    const { labSnapshot: LAB_SNAPSHOT } = await this.publicSettings();
+    const snaps = (await pve.get<{ data: { name: string }[] }>(`nodes/${m.node}/${m.type}/${m.vmid}/snapshot`)).data.data;
+    if (!snaps.some((s) => s.name === LAB_SNAPSHOT)) {
+      throw new Error(`${m.name} has no “${LAB_SNAPSHOT}” snapshot to rebuild from. Ask your instructor to create one.`);
+    }
+    const res = await pve.post<{ data: string }>(
+      `nodes/${m.node}/${m.type}/${m.vmid}/snapshot/${encodeURIComponent(LAB_SNAPSHOT)}/rollback`,
+      {},
+    );
+    await waitForTask(m.node, res.data.data);
+  },
+
+  /** Proxmox's own noVNC / xterm.js page, served through the /__console__ proxy. */
+  consoleUrl(m: Pick<Machine, 'node' | 'type' | 'vmid' | 'name'>): string {
+    const params = new URLSearchParams({
+      console: m.type === 'qemu' ? 'kvm' : 'lxc',
+      [m.type === 'qemu' ? 'novnc' : 'xtermjs']: '1',
+      vmid: String(m.vmid),
+      vmname: m.name,
+      node: m.node,
+      resize: 'scale',
+    });
+    return `/__console__?${params}`;
+  },
+
+  async schedules(vmids: number[]): Promise<Schedules> {
+    if (vmids.length === 0) return { enabled: false, schedules: [] };
+    return (await backend.get<Schedules>('schedules', { params: { vmids: vmids.join(',') } })).data;
+  },
+
+  async setAutoStop(m: Machine, minutes: number): Promise<void> {
+    await backend.post('schedule', { vmid: m.vmid, node: m.node, name: m.name, type: m.type, minutes });
+  },
+
+  async cancelAutoStop(m: Machine): Promise<void> {
+    await backend.delete(`schedule/${m.vmid}/${encodeURIComponent(m.node)}`);
+  },
+
+  async publicSettings(): Promise<PublicSettings> {
+    return (await settingsApi.get<PublicSettings>('public')).data;
+  },
+
+  /** Same rule the backend enforces: Sys.Modify on / in Proxmox. */
+  async isAdmin(): Promise<boolean> {
+    const res = await pve.get<{ data: Record<string, Record<string, number>> }>('access/permissions', { params: { path: '/' } });
+    return Boolean(res.data.data['/']?.['Sys.Modify']);
+  },
+
+  async adminSettings(): Promise<AdminSettings> {
+    return (await settingsApi.get<AdminSettings>('')).data;
+  },
+
+  /** apiToken: undefined keeps the current one, '' removes it. */
+  async saveSettings(patch: { labSnapshot?: string; apiToken?: string }): Promise<AdminSettings> {
+    return (await settingsApi.put<AdminSettings>('', patch)).data;
+  },
+
+  /** Point the app at a Proxmox host; the backend first checks the admin login on that host. */
+  async setHost(change: HostChange): Promise<AdminSettings> {
+    return (await settingsApi.post<AdminSettings>('host', change)).data;
+  },
+
+  async readiness(): Promise<Readiness> {
+    return (await adminApi.get<Readiness>('readiness')).data;
+  },
+
+  async fixReadiness(id: ReadinessCheck['id']): Promise<void> {
+    await adminApi.post(`readiness/${id}/fix`);
+  },
+
+  async cohorts(): Promise<Cohort[]> {
+    return (await adminApi.get<Cohort[]>('cohorts')).data;
+  },
+
+  async createCohort(id: string, comment: string): Promise<void> {
+    await adminApi.post('cohorts', { id, comment });
+  },
+
+  async deleteCohort(id: string): Promise<void> {
+    await adminApi.delete(`cohorts/${encodeURIComponent(id)}`);
+  },
+
+  async students(): Promise<Student[]> {
+    return (await adminApi.get<Student[]>('students')).data;
+  },
+
+  /** expire: epoch seconds, 0 = never. Passwords come back once and are never stored. */
+  async createStudents(cohort: string, expire: number, users: NewStudent[]): Promise<CreateStudentsResult> {
+    return (await adminApi.post<CreateStudentsResult>('students', { cohort, expire, users })).data;
+  },
+
+  async updateStudents(userids: string[], change: { enable?: boolean; expire?: number; cohort?: string }): Promise<BulkResult> {
+    return (await adminApi.patch<BulkResult>('students', { userids, ...change })).data;
+  },
+
+  /** Throws an error whose response has needsConfirmation when Proxmox wants the admin's own password. */
+  async resetPassword(userid: string, confirmationPassword?: string): Promise<Credential> {
+    return (await adminApi.post<Credential>(`students/${encodeURIComponent(userid)}/password`, { confirmationPassword })).data;
+  },
+
+  async deleteStudent(userid: string): Promise<void> {
+    await adminApi.delete(`students/${encodeURIComponent(userid)}`);
+  },
+
+  async blueprints(): Promise<Blueprint[]> {
+    return (await adminApi.get<Blueprint[]>('blueprints')).data;
+  },
+
+  /** Dry run: errors, live template warnings and capacity. Saves nothing. */
+  async checkBlueprint(spec: BlueprintSpec): Promise<BlueprintCheck> {
+    return (await adminApi.post<BlueprintCheck>('blueprints/check', { spec })).data;
+  },
+
+  async createBlueprint(b: { slug: string; name: string; spec: BlueprintSpec }): Promise<Blueprint> {
+    return (await adminApi.post<Blueprint>('blueprints', b)).data;
+  },
+
+  async updateBlueprint(id: number, b: { name: string; spec: BlueprintSpec }): Promise<Blueprint> {
+    return (await adminApi.put<Blueprint>(`blueprints/${id}`, b)).data;
+  },
+
+  async deleteBlueprint(id: number): Promise<void> {
+    await adminApi.delete(`blueprints/${id}`);
+  },
+
+  async labs(): Promise<Lab[]> {
+    return (await adminApi.get<Lab[]>('labs')).data;
+  },
+
+  /** Reserve a lab per student and start one provisioning job. Pass users or a cohort. */
+  async assignLabs(a: { blueprintId: number; users?: string[]; cohort?: string }): Promise<{ jobId: string; created: number; skipped: string[] }> {
+    return (await adminApi.post('labs', a)).data;
+  },
+
+  /** Jobs for everything but autostop, which applies at once. Class actions skip labs that aren't ready. */
+  async labAction(ids: number[], action: LabAction, minutes?: number): Promise<{ jobId?: string; skipped?: number; machines?: number; stopAt?: string }> {
+    return (await adminApi.post('labs/actions', { ids, action, minutes })).data;
+  },
+
+  async jobs(): Promise<Job[]> {
+    return (await adminApi.get<Job[]>('jobs')).data;
+  },
+
+  /** Hands the job the caller's current ticket; finished steps are skipped. */
+  async resumeJob(id: string): Promise<void> {
+    await adminApi.post(`jobs/${id}/resume`);
+  },
+
+  async cancelJob(id: string): Promise<void> {
+    await adminApi.post(`jobs/${id}/cancel`);
+  },
+};
+
+async function waitForTask(node: string, upid: string, timeoutMs = 180_000): Promise<void> {
+  if (!upid || !upid.startsWith('UPID:')) return;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const s = (
+      await pve.get<{ data: { status: string; exitstatus?: string } }>(
+        `nodes/${node}/tasks/${encodeURIComponent(upid)}/status`,
+      )
+    ).data.data;
+    if (s.status === 'stopped') {
+      if (s.exitstatus && s.exitstatus !== 'OK' && !s.exitstatus.startsWith('WARNINGS')) throw new Error(s.exitstatus);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  // ponytail: give up silently after 3 min; the 15 s list refresh shows the real state.
+}

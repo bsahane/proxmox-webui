@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
+import { isAxiosError } from 'axios';
 import { logger } from '../utils/logger.js';
+import { pveError } from '../services/proxmox.js';
 
 export interface CustomError extends Error {
   statusCode?: number;
@@ -25,8 +27,10 @@ export function errorHandler(
     }
   });
 
-  const statusCode = err.statusCode || 500;
-  const message = err.message || 'Internal Server Error';
+  // A Proxmox call that Proxmox refused: pass its reason on instead of a bare 500.
+  const fromProxmox = isAxiosError(err) && err.response;
+  const statusCode = fromProxmox ? 502 : err.statusCode || 500;
+  const message = fromProxmox ? `Proxmox refused: ${pveError(err)}` : err.message || 'Internal Server Error';
 
   res.status(statusCode).json({
     error: {

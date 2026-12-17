@@ -19,7 +19,62 @@ export const pool = new Pool({
 export async function initDatabase(): Promise<void> {
   try {
     const client = await pool.connect();
-    await client.query('SELECT NOW()');
+    // Older volumes had UNIQUE(vmid, node_name, status), which broke the second
+    // executed/cancelled row for the same VM. Only one *pending* row must be unique.
+    await client.query(`
+      ALTER TABLE autostop_schedules DROP CONSTRAINT IF EXISTS unique_active_schedule;
+      CREATE UNIQUE INDEX IF NOT EXISTS uniq_pending_schedule
+        ON autostop_schedules (vmid, node_name) WHERE status = 'pending';
+      CREATE TABLE IF NOT EXISTS app_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        value JSONB NOT NULL,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS jobs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        kind TEXT NOT NULL,
+        payload JSONB NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'queued'
+          CHECK (status IN ('queued','running','waiting_for_admin','done','failed','cancelled')),
+        steps JSONB NOT NULL DEFAULT '[]',
+        error TEXT,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        finished_at TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs (status);
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id BIGSERIAL PRIMARY KEY,
+        at TIMESTAMPTZ DEFAULT NOW(),
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT,
+        detail JSONB
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log (at DESC);
+      CREATE TABLE IF NOT EXISTS blueprints (
+        id SERIAL PRIMARY KEY,
+        slug TEXT UNIQUE NOT NULL CHECK (slug ~ '^[a-z][a-z0-9-]{1,23}$'),
+        name TEXT NOT NULL,
+        spec JSONB NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS labs (
+        id SERIAL PRIMARY KEY,
+        username TEXT NOT NULL,
+        blueprint_id INTEGER NOT NULL REFERENCES blueprints(id),
+        blueprint_version INTEGER NOT NULL,
+        pool TEXT UNIQUE NOT NULL,
+        vnet TEXT UNIQUE NOT NULL,
+        node TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'provisioning'
+          CHECK (status IN ('provisioning','ready','failed','destroying')),
+        job_id UUID,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (username, blueprint_id)
+      );
+    `);
     client.release();
     logger.info('Database connection established successfully');
   } catch (error) {

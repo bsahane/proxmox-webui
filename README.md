@@ -1,238 +1,161 @@
-# Proxmox Web Client - Automated Docker Deployment
+# Exam Lab: RHCSA / RHCE practice labs on Proxmox VE
 
-A fully automated, production-ready Docker-based Proxmox VE management interface with NoVNC console support, auto-stop scheduling, and automatic SSL certificate management.
+A student-facing web app that recreates the lab and exam environment Red Hat Learning provides, running on your own Proxmox VE host.
 
-## Features
+- **Lab page** (modelled on the Red Hat Online Learning "Lab Environment" page): each student sees only their own machines, with Start / Shut down, Reboot, Reset (power-cycle), Power off, **Rebuild** (roll back to the `initial` snapshot), a console button, and a lab-wide **auto-stop** timer (−1 h / +1 h).
+- **Exam mode**: a timed practice exam. Pick a time limit (2:00–4:00 presets or any length), and one screen gives you the countdown, a tab per machine, and that machine's console and power controls. Consoles stay connected while you switch tabs.
+- **Console window**: Proxmox's own noVNC (VMs) or xterm.js (containers), proxied same-origin, with power controls in the title bar.
 
-- ✅ **Fully Automated Setup** - One command deployment
-- ✅ **Auto SSL/TLS** - Automatic certificate generation and renewal
-- ✅ **NoVNC Console** - Integrated VM/LXC console access
-- ✅ **Auto-Stop Scheduling** - Schedule VM shutdowns with database persistence
-- ✅ **Multi-Architecture** - Supports amd64, arm64, arm/v7
-- ✅ **Zero Dependencies** - Everything runs in containers
-- ✅ **Health Monitoring** - Built-in health checks for all services
-- ✅ **Production Ready** - Optimized for production use
+Students never see or need the Proxmox UI. Proxmox stays the source of truth for permissions, consoles and snapshots. See [PRODUCT.md](PRODUCT.md) for the product brief.
 
-## Architecture
+---
+
+## How it works
 
 ```
-┌─────────────────────────────────────────────────┐
-│  Nginx (SSL/TLS + Reverse Proxy)                │
-│  - Auto SSL certificate management              │
-│  - Proxmox API proxy                            │
-│  - Static file serving                          │
-└──────────────┬──────────────────────────────────┘
-               │
-    ┌──────────┴──────────┐
-    │                     │
-┌───▼─────────┐    ┌─────▼──────────┐
-│  Frontend   │    │  Backend API   │
-│  React +    │    │  Node.js       │
-│  TypeScript │    │  Express       │
-│  NoVNC      │    │  Auto-stop     │
-└─────────────┘    └────────┬───────┘
-                            │
-                    ┌───────▼────────┐
-                    │  PostgreSQL    │
-                    │  Database      │
-                    └────────────────┘
+Browser ──HTTPS──▶ nginx ─┬─ /                     ─▶ frontend (React SPA, static)
+                          ├─ /api/autostop/*       ─▶ backend  (Express + node-cron) ─▶ PostgreSQL
+                          ├─ /api/settings/*       ─▶ backend  (Admin page, first-run setup)
+                          ├─ /api2/* /novnc/* …    ─▶ Proxmox VE API      (student's own ticket)
+                          └─ /__console__?…        ─▶ Proxmox console page (noVNC / xterm.js)
+
+nginx asks the backend (auth_request) which Proxmox host to use on every Proxmox request,
+so changing it on the Admin page takes effect at once, with no restart.
+backend scheduler ── every minute ──▶ Proxmox API (auto-stop token) ── shutdown when a timer expires
 ```
 
-## Quick Start
+| Piece | Where | What it does |
+|---|---|---|
+| Frontend | `frontend/src` | React + Vite + Tailwind. Pages: `Login` (plus first-run setup), `Dashboard` (lab page), `Exam`, `Console`, `Admin`. Shared machine controls in `components/machine.tsx`, data hooks in `lib/lab.ts`, Proxmox client in `services/proxmox-api.ts`. |
+| Backend | `backend/src` | `/api/autostop` routes (schedule, list, cancel), `/api/settings` (admin settings) and the scheduler. Every request is authorised by asking Proxmox whether the caller's ticket has `VM.PowerMgmt` / `VM.Audit` on that VM. |
+| Database | `backend/database/init.sql` | `autostop_schedules` (one *pending* row per VM, history kept 7 days) and `app_settings` (one row: host, port, token, snapshot; created on boot). |
+| nginx | `nginx/nginx.conf.template` | TLS, reverse proxy, WebSocket upgrade for consoles. |
+| Certificates | `certbot/`, `mkcert/` | `selfsigned`, `mkcert` or `letsencrypt` via `CERT_METHOD`. |
 
-### Prerequisites
+**Sign-in:** the browser posts to Proxmox `/access/ticket` (two-factor TOTP supported) and stores the ticket as the `PVEAuthCookie` cookie on this origin. The console iframe and the auto-stop backend both authenticate with it. Tickets are renewed every 15 minutes, so exams longer than Proxmox's 2-hour ticket lifetime don't drop.
 
-- Docker 20.10+ and Docker Compose v2+
-- Internet connection (for initial setup)
+**Auto-stop:** starting a machine sets a 2-hour timer unless the lab already has one, in which case it joins the lab's deadline. Starting exam mode pushes the timer to the exam length plus 30 minutes. When it expires, the backend sends a graceful shutdown that becomes a hard stop after 2 minutes.
 
-### Deployment
+---
 
-1. **Clone and enter directory:**
-```bash
-cd proxmox-web-docker
-```
+## Prepare Proxmox (once per class)
 
-2. **Configure environment:**
-```bash
-cp .env.example .env
-# Edit .env with your settings
-nano .env
-```
-
-3. **Deploy (automated):**
-```bash
-./deploy.sh
-```
-
-That's it! The script will:
-- Build all Docker images from scratch
-- Generate SSL certificates
-- Setup database
-- Start all services
-- Run health checks
-- Display access URLs
-
-## Configuration
-
-Edit `.env` file:
-
-```env
-# Proxmox Server
-PROXMOX_HOST=pveh.tech247.in
-PROXMOX_PORT=443
-
-# Application
-APP_PORT=443
-APP_HTTP_PORT=80
-
-# Database
-POSTGRES_PASSWORD=your-secure-password
-
-# SSL/TLS
-SSL_MODE=selfsigned  # or 'letsencrypt'
-SSL_EMAIL=your@email.com
-SSL_DOMAIN=localhost
-```
-
-## Usage
-
-### Access the Application
-
-- **HTTPS**: `https://localhost` (or your domain)
-- **HTTP**: `http://localhost` (redirects to HTTPS)
-
-### Login Credentials
-
-Use your Proxmox credentials:
-- Server: (configured in .env)
-- Username: root
-- Password: your-proxmox-password
-- Realm: PAM
-
-### Auto-Stop Scheduling
-
-1. Navigate to a running VM
-2. Click "Auto-stop in" dropdown
-3. Select time period (15m, 30m, 1h, 2h, 4h)
-4. VM will automatically shutdown after the specified time
-
-## Management Commands
+Run these on a Proxmox node. Swap in your own names, IDs and template.
 
 ```bash
-# View logs
-./logs.sh [service]
+# 1. Role for students: see, console, power and roll back their own machines
+pveum role add LabStudent --privs "VM.Audit,VM.Console,VM.PowerMgmt,VM.Snapshot.Rollback"
 
-# Rebuild from scratch
-./rebuild.sh
+# 2. One pool + one user per student
+pveum pool add student1 --comment "Student 1 lab"
+pveum user add student1@pve --password 'choose-a-password'
+pveum acl modify /pool/student1 --users student1@pve --roles LabStudent
 
-# Stop all services
-./stop.sh
+# 3. Clone the lab machines into the pool from your RHEL templates
+qm clone 9000 1101 --name servera     --pool student1 --full
+qm clone 9000 1102 --name serverb     --pool student1 --full
+qm clone 9001 1103 --name workstation --pool student1 --full
 
-# Start all services
-./start.sh
+# 4. The clean state that "Rebuild" returns to (name is set on the Admin page; default "initial")
+for id in 1101 1102 1103; do qm snapshot $id initial; done
 
-# View service status
-./status.sh
-
-# Access database
-./db-shell.sh
+# 5. API token for the auto-stop scheduler
+pveum user add autostop@pve
+pveum acl modify /vms --users autostop@pve --roles PVEVMUser
+pveum user token add autostop@pve scheduler --privsep 0
+#   → paste "autostop@pve!scheduler=<secret>" on the Admin page (Auto-stop API token)
 ```
 
-## Testing
+Students sign in with the **Proxmox VE** realm (`student1` plus their password). Accounts with root or a broad role see every pool, grouped by pool on the lab page.
 
-Run automated tests:
-```bash
-./test.sh
-```
+---
 
-Tests include:
-- Frontend build verification
-- Backend API endpoints
-- Database connectivity
-- SSL certificate validation
-- Nginx configuration
-- NoVNC integration
+## Deploy
 
-## Troubleshooting
-
-### Services won't start
+Requirements: Docker 20.10+ with Compose v2, and network access from this host to Proxmox on port 8006.
 
 ```bash
-# Check logs
-docker compose logs
-
-# Rebuild without cache
-docker compose build --no-cache
-docker compose up -d
+cp .env.example .env      # set POSTGRES_PASSWORD, CERT_METHOD, DOMAIN_NAME
+./deploy.sh               # builds images, creates the certificate, starts everything, runs health checks
 ```
 
-### SSL certificate issues
+Then open `https://<DOMAIN_NAME>`. On first launch the sign-in page asks for the Proxmox server
+(for example `192.168.1.208`, port `8006`) and a Proxmox administrator login such as `root@pam`. The backend signs in
+to that server and checks the account has `Sys.Modify` on `/` before saving anything.
+
+### Admin page
+
+Any Proxmox user with `Sys.Modify` on `/` (root, or `Administrator` on `/`) sees an **Admin** tab with:
+
+- **Proxmox server**: switch host or port. You must sign in as an admin on the *new* server, so a typo can't lock everyone out. Everyone signs in again afterwards.
+- **Auto-stop API token**: checked against Proxmox before it's saved; the secret is never sent back to the browser.
+- **Rebuild snapshot**: the snapshot name **Rebuild** rolls back to.
+
+Settings live in PostgreSQL and win over the env values below, which are only starting values.
+If the Proxmox server moves and nobody can sign in, clear the saved host and set it again on the sign-in page:
+`./db-shell.sh` → `UPDATE app_settings SET value = value - 'host';` → `./restart.sh`.
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `PROXMOX_HOST` / `PROXMOX_PORT` | no / `8006` | Starting Proxmox host; empty means "set it on the sign-in page" |
+| `PROXMOX_API_TOKEN` | no | Starting auto-stop token (`user@realm!tokenid=secret`); empty switches auto-stop off |
+| `LAB_SNAPSHOT` | `initial` | Starting snapshot name for **Rebuild** |
+| `POSTGRES_PASSWORD` | yes | Database password |
+| `CERT_METHOD` | `selfsigned` | `selfsigned`, `mkcert` (trusted on your machine) or `letsencrypt` (public domain only) |
+| `DOMAIN_NAME`, `ADDITIONAL_DOMAINS`, `LETSENCRYPT_EMAIL` | | Certificate names |
+| `APP_PORT` / `APP_HTTP_PORT` | `443` / `80` | Published ports |
+
+### Certificates
+
+- **`selfsigned`** (default): works anywhere; browsers warn once, then you continue past it.
+- **`mkcert`**: no warnings on machines that trust your local CA. Install mkcert on the host (`brew install mkcert`, then `mkcert -install`) and set `CERT_METHOD=mkcert`. To skip installing mkcert, run `docker compose --profile setup run --rm mkcert-setup`. It creates a CA in a container and exports it to `ca-export/mkcert-ca.pem` so you can import it into each student machine's trust store.
+- **`letsencrypt`**: publicly trusted. It needs a public DNS name pointing at this host with port 80 reachable, and doesn't work for `localhost` or private IPs.
+
+After changing the method, run `./deploy.sh` again.
+
+Day-to-day: `./start.sh`, `./stop.sh`, `./restart.sh`, `./status.sh`, `./logs.sh [service]`, `./rebuild.sh`, `./db-shell.sh`.
+
+---
+
+## Develop locally
 
 ```bash
-# Regenerate certificates
-./scripts/generate-ssl.sh
-docker compose restart nginx
+# frontend: Vite proxies /api2, /__console__ and /api the same way nginx does
+cd frontend && npm install
+PROXMOX_URL=https://your-proxmox:8006 BACKEND_URL=http://localhost:3000 npm run dev   # → http://localhost:5173
+
+# backend (needs PostgreSQL)
+cd backend && npm install
+POSTGRES_PASSWORD=… npm run dev    # host, token and snapshot are set in the app
 ```
 
-### Database connection errors
+Checks: `npm run type-check`, `npm run lint` and `npm run build` in `frontend/`; `npx tsc --noEmit` in `backend/`.
 
-```bash
-# Reset database
-docker compose down -v
-docker compose up -d
-```
+---
 
-## Architecture Details
+## Security notes
 
-### Services
+- The app adds no permissions of its own. Students see and act on exactly what their Proxmox ACLs allow.
+- Settings changes require `Sys.Modify` on `/`, checked against Proxmox with the caller's ticket. Before the first setup, anyone who can reach the app can run setup, but only with an admin login on the server they name. Set `PROXMOX_HOST` in `.env` if the app is reachable by others before you finish setup.
+- The auto-stop token is stored in PostgreSQL in plain text, as it was in `.env`.
+- Auto-stop endpoints check `VM.PowerMgmt` (write) or `VM.Audit` (read) against Proxmox for the caller's ticket. Node names are validated before they reach a URL.
+- No CORS: everything is same-origin through nginx. Rate limiting is per client IP (`trust proxy` is set for nginx).
+- The Proxmox ticket lives in `localStorage` and a JS-readable cookie, as the Proxmox UI itself does. See the roadmap item on HttpOnly sessions.
+- nginx talks to Proxmox with `proxy_ssl_verify off` (Proxmox ships a self-signed certificate). Pin the Proxmox CA if it sits on an untrusted network.
 
-1. **nginx** - Reverse proxy with SSL termination
-2. **frontend** - React SPA with NoVNC
-3. **backend** - Express API for auto-stop scheduling
-4. **postgres** - Database for persistent storage
+---
 
-### Ports
+## Roadmap: suggested improvements
 
-- 443 - HTTPS (main application)
-- 80 - HTTP (redirects to HTTPS)
-- 5432 - PostgreSQL (internal only)
-- 3000 - Backend API (internal only)
+Ordered by how much closer each one gets you to the real Red Hat environment. Items 1–3 and 6 are planned in detail in [docs/ADMIN-PLAN.md](docs/ADMIN-PLAN.md).
 
-### Volumes
-
-- `postgres-data` - Database persistence
-- `ssl-certs` - SSL certificates
-- `nginx-logs` - Access and error logs
-
-## Security
-
-- All services run as non-root users
-- SSL/TLS encryption enforced
-- CORS properly configured
-- CSP headers enabled
-- Database credentials from environment
-- No exposed internal ports
-
-## Development
-
-### Local development mode
-
-```bash
-# Start in development mode
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up
-```
-
-### Hot reload enabled for:
-- Frontend (Vite HMR)
-- Backend (nodemon)
-
-## License
-
-MIT License - see LICENSE file
-
-## Support
-
-For issues and questions:
-- GitHub Issues: [repository]/issues
-- Documentation: [repository]/wiki
-
+1. **Instructor provisioning screen.** Create a student (user, pool, ACL), clone a lab blueprint, take the `initial` snapshots, and reset or delete a whole class, all from the UI instead of the CLI steps above.
+2. **Lab blueprints that mirror the classroom layout.** A YAML file per course describing machines (`servera`, `serverb`, `workstation`, plus a `classroom`/utility server that hosts BaseOS/AppStream repos, DNS and NTP), so labs match what RHCSA/RHCE tasks expect.
+3. **Isolated, offline networks per student.** A Proxmox SDN VNet per pool, with no internet and only the content server reachable, like the real exam. This also stops students reaching each other's machines.
+4. **Graded practice exams.** Task sheets per objective, and an Ansible or SSH grader that runs when the timer ends and reports pass/fail per task.
+5. **Server-side exam sessions.** Keep the timer in the backend, optionally rebuild every machine from `initial` when an exam starts, and lock power actions when time is up.
+6. **Auto-destroy (like ROL).** Rebuild or delete labs that sit idle for N days, to reclaim disk.
+7. **Console extras.** Send Ctrl+Alt+Del, a keyboard-layout picker, and a "type this text" helper for long commands.
+8. **HttpOnly sessions.** Have the backend proxy `/access/ticket` and keep the ticket in an HttpOnly, SameSite=Strict cookie.
+9. **Audit log.** Record every power action and rebuild per student (the unused `system_logs` table is a starting point).
+10. **Tests.** Unit tests for the auto-stop permission check, and a Playwright run of sign-in → start → console → exam against a mocked Proxmox API.

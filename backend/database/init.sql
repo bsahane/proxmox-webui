@@ -16,9 +16,12 @@ CREATE TABLE IF NOT EXISTS autostop_schedules (
     created_by VARCHAR(255),
     status VARCHAR(20) DEFAULT 'pending' CHECK (status IN ('pending', 'executed', 'cancelled', 'failed')),
     executed_at TIMESTAMP WITH TIME ZONE,
-    error_message TEXT,
-    CONSTRAINT unique_active_schedule UNIQUE (vmid, node_name, status)
+    error_message TEXT
 );
+
+-- Only one pending schedule per machine; history rows may repeat.
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_pending_schedule
+    ON autostop_schedules (vmid, node_name) WHERE status = 'pending';
 
 -- Index for faster queries
 CREATE INDEX IF NOT EXISTS idx_autostop_status ON autostop_schedules(status);
@@ -67,7 +70,7 @@ GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO proxmox;
 
 -- Insert initial log entry
 INSERT INTO system_logs (level, message, context) 
-VALUES ('info', 'Database initialized successfully', '{"version": "3.0.0", "timestamp": "' || NOW() || '"}');
+VALUES ('info', 'Database initialized successfully', jsonb_build_object('version', '3.0.0', 'timestamp', NOW()));
 
 -- Success message
 DO $$

@@ -24,13 +24,11 @@ fi
 echo "SSL certificate validation passed."
 
 # Set default values if not provided
-export PROXMOX_HOST=${PROXMOX_HOST:-localhost}
-export PROXMOX_PORT=${PROXMOX_PORT:-8006}
 export BACKEND_HOST=${BACKEND_HOST:-backend}
 export BACKEND_PORT=${BACKEND_PORT:-3000}
 
 echo "Configuration:"
-echo "  Proxmox: ${PROXMOX_HOST}:${PROXMOX_PORT}"
+echo "  Proxmox: set in the app (Admin page), asked from the backend per request"
 echo "  Backend: ${BACKEND_HOST}:${BACKEND_PORT}"
 
 # Test nginx configuration

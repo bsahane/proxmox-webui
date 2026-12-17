@@ -1,298 +1,210 @@
-import { useState, useEffect, FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Server, User, Lock, Shield, AlertCircle } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertCircle, Loader2, SquareTerminal } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth-store';
-import { proxmoxApi } from '@/services/proxmox-api';
-import type { RealmData } from '@/types/proxmox';
+import { explain, proxmoxApi } from '@/services/proxmox-api';
+import { Button } from '@/components/ui/button';
+import { APP_NAME } from '@/lib/utils';
+import { usePublicSettings } from '@/lib/lab';
+import { HostForm } from '@/pages/Admin';
+
+const REMEMBER_KEY = 'remembered_username';
 
 export default function Login() {
   const navigate = useNavigate();
-  const { login, isAuthenticated, isLoading, error, clearError } = useAuthStore();
+  const location = useLocation();
+  const { username: signedInAs, login } = useAuthStore();
 
-  // Form state
-  const [server, setServer] = useState('');
-  const [port, setPort] = useState('8006');
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(() => localStorage.getItem(REMEMBER_KEY) ?? '');
+  const [remember, setRemember] = useState(() => localStorage.getItem(REMEMBER_KEY) !== null);
   const [password, setPassword] = useState('');
   const [realm, setRealm] = useState('');
   const [otp, setOtp] = useState('');
-  const [skipSSL, setSkipSSL] = useState(false);
-  const [rememberCredentials, setRememberCredentials] = useState(false);
-  const [showOTP, setShowOTP] = useState(false);
+  const [needsOtp, setNeedsOtp] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  // Realms state
-  const [realms, setRealms] = useState<RealmData[]>([]);
-  const [realmsLoading, setRealmsLoading] = useState(false);
-  const [serverValid, setServerValid] = useState(false);
+  const qc = useQueryClient();
+  const setup = usePublicSettings();
+  const configured = setup.data?.configured ?? true;
+  const realms = useQuery({
+    queryKey: ['realms'],
+    queryFn: () => proxmoxApi.realms(),
+    retry: 1,
+    staleTime: Infinity,
+    enabled: configured,
+  });
 
-  // Load saved credentials
+  // Pick the realm Proxmox marks as default, else the Proxmox VE realm (where student accounts usually live).
   useEffect(() => {
-    const saved = localStorage.getItem('proxmox_credentials');
-    if (saved) {
-      try {
-        const creds = JSON.parse(saved);
-        setServer(creds.server || '');
-        setPort(creds.port || '8006');
-        setUsername(creds.username || '');
-        setSkipSSL(creds.skipSSL || false);
-        setRememberCredentials(true);
-      } catch (e) {
-        console.error('Failed to load credentials:', e);
-      }
-    }
-  }, []);
+    if (realm || !realms.data?.length) return;
+    const r = realms.data.find((x) => x.default) ?? realms.data.find((x) => x.realm === 'pve') ?? realms.data[0];
+    setRealm(r.realm);
+  }, [realms.data, realm]);
 
-  // Redirect if already authenticated
-  useEffect(() => {
-    if (isAuthenticated) {
-      navigate('/dashboard');
-    }
-  }, [isAuthenticated, navigate]);
+  const from = (location.state as { from?: string } | null)?.from ?? '/dashboard';
+  if (signedInAs) return <Navigate to={from} replace />;
+  if (!configured) return <FirstRun onDone={() => qc.invalidateQueries()} />;
 
-  // Check server and fetch realms
-  const handleCheckServer = async () => {
-    if (!server || !port) {
-      return;
-    }
-
-    setRealmsLoading(true);
-    clearError();
-
-    try {
-      proxmoxApi.initialize(server, port, skipSSL);
-      const fetchedRealms = await proxmoxApi.getRealms();
-      setRealms(fetchedRealms);
-      setServerValid(true);
-      
-      // Auto-select first realm if available
-      if (fetchedRealms.length > 0 && !realm) {
-        setRealm(fetchedRealms[0].realm);
-      }
-    } catch (err: any) {
-      setServerValid(false);
-      setRealms([]);
-    } finally {
-      setRealmsLoading(false);
-    }
-  };
-
-  // Handle login
-  const handleLogin = async (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
-    clearError();
-
-    if (!serverValid) {
-      return;
-    }
-
+    setError(null);
+    setSubmitting(true);
     try {
-      await login(server, port, username, password, realm, skipSSL, otp || undefined);
-      
-      // Save credentials if remember is checked
-      if (rememberCredentials) {
-        localStorage.setItem('proxmox_credentials', JSON.stringify({
-          server,
-          port,
-          username,
-          skipSSL,
-        }));
-      } else {
-        localStorage.removeItem('proxmox_credentials');
-      }
-
-      navigate('/dashboard');
-    } catch (err: any) {
-      if (err.message === 'TOTP_REQUIRED') {
-        setShowOTP(true);
-      }
+      await login(username.trim(), password, realm || 'pve', needsOtp ? otp.trim() : undefined);
+      if (remember) localStorage.setItem(REMEMBER_KEY, username.trim());
+      else localStorage.removeItem(REMEMBER_KEY);
+      navigate(from, { replace: true });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'TOTP_REQUIRED') setNeedsOtp(true);
+      else setError(explain(err));
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-proxmox-500 to-proxmox-700 px-4">
-      <div className="max-w-md w-full">
-        {/* Logo/Header */}
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-20 h-20 bg-white rounded-full shadow-lg mb-4">
-            <Server className="w-10 h-10 text-proxmox-600" />
-          </div>
-          <h1 className="text-3xl font-bold text-white mb-2">Proxmox Web Client</h1>
-          <p className="text-proxmox-100">Manage your virtual infrastructure</p>
+    <main className="flex min-h-screen flex-col items-center justify-center px-4 py-12">
+      <div className="w-full max-w-sm">
+        <div className="mb-8">
+          <span className="mb-6 flex items-center gap-2 font-semibold">
+            <SquareTerminal className="h-6 w-6 text-accent" aria-hidden />
+            {APP_NAME}
+          </span>
+          <h1 className="text-2xl font-semibold tracking-tight">Sign in to your lab</h1>
+          <p className="mt-1.5 text-ink-2">Use the lab account your instructor gave you.</p>
         </div>
 
-        {/* Login Form */}
-        <div className="card p-8">
-          <form onSubmit={handleLogin} className="space-y-6">
-            {/* Server Configuration */}
-            <div className="space-y-4 pb-4 border-b border-gray-200 dark:border-gray-700">
-              <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Server Connection</h2>
-              
-              <div>
-                <label className="label">
-                  <Server className="w-4 h-4 inline mr-1" />
-                  Server Address
-                </label>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="proxmox.example.com"
-                  value={server}
-                  onChange={(e) => {
-                    setServer(e.target.value);
-                    setServerValid(false);
-                  }}
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="label">Port</label>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="8006"
-                  value={port}
-                  onChange={(e) => {
-                    setPort(e.target.value);
-                    setServerValid(false);
-                  }}
-                  required
-                />
-              </div>
-
-              <div className="flex items-center">
-                <input
-                  type="checkbox"
-                  id="skipSSL"
-                  className="w-4 h-4 text-proxmox-600 border-gray-300 rounded focus:ring-proxmox-500"
-                  checked={skipSSL}
-                  onChange={(e) => {
-                    setSkipSSL(e.target.checked);
-                    setServerValid(false);
-                  }}
-                />
-                <label htmlFor="skipSSL" className="ml-2 text-sm text-gray-700 dark:text-gray-300">
-                  Skip SSL Verification (Self-signed certs)
-                </label>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleCheckServer}
-                disabled={realmsLoading || !server || !port}
-                className="btn btn-secondary w-full"
-              >
-                {realmsLoading ? 'Checking...' : serverValid ? 'Server Connected ✓' : 'Check Server Connection'}
+        <form onSubmit={submit} className="space-y-5 rounded-lg border border-line bg-surface p-6 shadow-panel">
+          {realms.isError && (
+            <div role="alert" className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2.5 text-sm text-danger">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="flex-1">{explain(realms.error)}</span>
+              <button type="button" onClick={() => realms.refetch()} className="font-medium underline underline-offset-2">
+                Retry
               </button>
             </div>
+          )}
 
-            {/* Credentials */}
-            {serverValid && realms.length > 0 && (
-              <div className="space-y-4">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Credentials</h2>
+          <div>
+            <label htmlFor="username" className="field-label">
+              Username
+            </label>
+            <input
+              id="username"
+              className="field"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              autoFocus={!username}
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              required
+            />
+          </div>
 
-                <div>
-                  <label className="label">Realm</label>
-                  <select
-                    className="input"
-                    value={realm}
-                    onChange={(e) => setRealm(e.target.value)}
-                    required
-                  >
-                    {realms.map((r) => (
-                      <option key={r.realm} value={r.realm}>
-                        {r.realm} {r.comment ? `- ${r.comment}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+          <div>
+            <label htmlFor="password" className="field-label">
+              Password
+            </label>
+            <input
+              id="password"
+              type="password"
+              className="field"
+              autoComplete="current-password"
+              autoFocus={!!username}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
 
-                <div>
-                  <label className="label">
-                    <User className="w-4 h-4 inline mr-1" />
-                    Username
-                  </label>
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="root"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    required
-                  />
-                </div>
+          {(realms.data?.length ?? 0) > 1 && !username.includes('@') && (
+            <div>
+              <label htmlFor="realm" className="field-label">
+                Sign-in realm
+              </label>
+              <select id="realm" className="field" value={realm} onChange={(e) => setRealm(e.target.value)}>
+                {realms.data!.map((r) => (
+                  <option key={r.realm} value={r.realm}>
+                    {r.comment || r.realm}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-                <div>
-                  <label className="label">
-                    <Lock className="w-4 h-4 inline mr-1" />
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    className="input"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                  />
-                </div>
+          {needsOtp && (
+            <div>
+              <label htmlFor="otp" className="field-label">
+                Authenticator code
+              </label>
+              <input
+                id="otp"
+                className="field data tracking-[0.3em]"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                autoFocus
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                required
+              />
+              <p className="mt-1.5 text-sm text-ink-2">This account uses two-factor sign-in.</p>
+            </div>
+          )}
 
-                {showOTP && (
-                  <div>
-                    <label className="label">
-                      <Shield className="w-4 h-4 inline mr-1" />
-                      Two-Factor Code (TOTP)
-                    </label>
-                    <input
-                      type="text"
-                      className="input"
-                      placeholder="123456"
-                      value={otp}
-                      onChange={(e) => setOtp(e.target.value)}
-                      maxLength={6}
-                      autoFocus
-                    />
-                  </div>
-                )}
+          <label className="flex items-center gap-2 text-sm text-ink-2">
+            <input
+              type="checkbox"
+              className="h-4 w-4 rounded accent-[var(--accent)]"
+              checked={remember}
+              onChange={(e) => setRemember(e.target.checked)}
+            />
+            Remember my username on this computer
+          </label>
 
-                <div className="flex items-center">
-                  <input
-                    type="checkbox"
-                    id="remember"
-                    className="w-4 h-4 text-proxmox-600 border-gray-300 rounded focus:ring-proxmox-500"
-                    checked={rememberCredentials}
-                    onChange={(e) => setRememberCredentials(e.target.checked)}
-                  />
-                  <label htmlFor="remember" className="ml-2 text-sm text-gray-700 dark:text-gray-300">
-                    Remember credentials (not password)
-                  </label>
-                </div>
+          {error && (
+            <div role="alert" className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2.5 text-sm text-danger">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              {error}
+            </div>
+          )}
 
-                {error && (
-                  <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 rounded-lg">
-                    <AlertCircle className="w-5 h-5 flex-shrink-0" />
-                    <span className="text-sm">{error}</span>
-                  </div>
-                )}
+          <Button type="submit" variant="primary" size="lg" className="w-full" disabled={submitting}>
+            {submitting && <Loader2 className="animate-spin" />}
+            {submitting ? 'Signing in…' : 'Sign in'}
+          </Button>
+        </form>
 
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="btn btn-primary w-full text-lg py-3"
-                >
-                  {isLoading ? 'Logging in...' : 'Login'}
-                </button>
-              </div>
-            )}
-          </form>
-        </div>
-
-        {/* Footer */}
-        <div className="mt-6 text-center text-proxmox-100 text-sm">
-          <p>Proxmox Web Client v2.0.0</p>
-          <p className="mt-1">Built with React + TypeScript</p>
-        </div>
+        <p className="mt-6 text-center text-sm text-ink-2">RHCSA and RHCE practice environment on Proxmox VE</p>
       </div>
-    </div>
+    </main>
   );
 }
 
+/** First launch: no Proxmox host yet. An admin on the target server connects it. */
+function FirstRun({ onDone }: { onDone: () => void }) {
+  return (
+    <main className="flex min-h-screen flex-col items-center justify-center px-4 py-12">
+      <div className="w-full max-w-sm">
+        <div className="mb-8">
+          <span className="mb-6 flex items-center gap-2 font-semibold">
+            <SquareTerminal className="h-6 w-6 text-accent" aria-hidden />
+            {APP_NAME}
+          </span>
+          <h1 className="text-2xl font-semibold tracking-tight">Connect your Proxmox server</h1>
+          <p className="mt-1.5 text-ink-2">
+            One-time setup. Sign in as a Proxmox administrator so we can check the server before students use it.
+          </p>
+        </div>
+        <div className="rounded-lg border border-line bg-surface p-6 shadow-panel">
+          <HostForm submitLabel="Connect" onDone={onDone} />
+        </div>
+        <p className="mt-6 text-center text-sm text-ink-2">You can change this later on the Admin page.</p>
+      </div>
+    </main>
+  );
+}

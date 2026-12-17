@@ -20,15 +20,9 @@ COPY . .
 
 # Build arguments
 ARG NODE_ENV=production
-ARG VITE_API_URL=/api
-ARG VITE_PROXMOX_HOST
-ARG VITE_PROXMOX_PORT
 
 # Set environment variables for build
 ENV NODE_ENV=${NODE_ENV}
-ENV VITE_API_URL=${VITE_API_URL}
-ENV VITE_PROXMOX_HOST=${VITE_PROXMOX_HOST}
-ENV VITE_PROXMOX_PORT=${VITE_PROXMOX_PORT}
 
 # Build the application
 RUN npm run build

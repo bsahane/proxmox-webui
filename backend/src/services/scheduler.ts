@@ -1,50 +1,26 @@
 import cron from 'node-cron';
-import axios from 'axios';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
+import { shutdownVm } from './proxmox.js';
 import { logger } from '../utils/logger.js';
 import { config } from '../config/index.js';
+import { settings } from './settings.js';
 
 let schedulerTask: cron.ScheduledTask | null = null;
 
-// Proxmox API helper
 async function stopVM(node: string, vmid: number, type: 'qemu' | 'lxc'): Promise<boolean> {
   try {
-    const endpoint = type === 'qemu' ? 'qemu' : 'lxc';
-    const url = `https://${config.proxmox.host}:${config.proxmox.port}/api2/json/nodes/${node}/${endpoint}/${vmid}/status/shutdown`;
-
-    logger.info(`Sending shutdown command to ${type} VM ${vmid} on node ${node}`);
-
-    // Note: This requires authentication. In production, you'd need to:
-    // 1. Store Proxmox credentials securely
-    // 2. Get auth ticket from Proxmox
-    // 3. Include PVEAuthCookie in request
-
-    // For now, this is a placeholder that shows the structure
-    // The actual implementation would need proper authentication
-    await axios.post(
-      url,
-      {},
-      {
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        httpsAgent: new (await import('https')).Agent({
-          rejectUnauthorized: false // For self-signed certificates
-        }),
-        timeout: 10000
-      }
-    );
-
-    logger.info(`VM ${vmid} shutdown command sent successfully`);
+    await shutdownVm(node, type, vmid);
+    logger.info(`Shutdown sent to ${type} ${vmid} on ${node}`);
     return true;
   } catch (error: any) {
-    logger.error(`Failed to stop VM ${vmid}`, error);
+    logger.error(`Failed to stop VM ${vmid}: ${error.response?.status ?? ''} ${error.message}`);
     return false;
   }
 }
 
 // Process pending schedules
 async function processPendingSchedules() {
+  if (!settings().apiToken) return; // admin hasn't set a token yet; keep schedules pending
   try {
     const pendingSchedules = await AutoStopScheduleModel.getPendingSchedules();
 

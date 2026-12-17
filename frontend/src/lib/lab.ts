@@ -1,0 +1,155 @@
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { explain, proxmoxApi } from '@/services/proxmox-api';
+import { useAuthStore } from '@/stores/auth-store';
+import type { Machine, PowerAction, Schedules } from '@/types/proxmox';
+
+export type LabAction = PowerAction | 'rebuild';
+
+/** Default auto-stop applied when a machine is started and no lab timer exists yet. */
+export const DEFAULT_AUTOSTOP_MIN = 120;
+export const MAX_AUTOSTOP_MIN = 24 * 60;
+
+export const ACTIONS: Record<LabAction, { label: string; busy: string }> = {
+  start: { label: 'Start', busy: 'Starting…' },
+  shutdown: { label: 'Shut down', busy: 'Shutting down…' },
+  reboot: { label: 'Reboot', busy: 'Rebooting…' },
+  reset: { label: 'Reset', busy: 'Resetting…' },
+  stop: { label: 'Power off', busy: 'Powering off…' },
+  rebuild: { label: 'Rebuild', busy: 'Rebuilding…' },
+};
+
+/** Label + dot colour for a machine, accounting for an in-flight action. */
+export function statusOf(m: Machine, pending: LabAction | null) {
+  if (pending) return { label: ACTIONS[pending].busy, dot: 'bg-warn', busy: true };
+  if (m.lock) return { label: `Locked (${m.lock})`, dot: 'bg-warn', busy: true };
+  if (m.status === 'running') return { label: 'Running', dot: 'bg-ok', busy: false };
+  if (m.status === 'paused') return { label: 'Paused', dot: 'bg-warn', busy: false };
+  if (m.status === 'stopped') return { label: 'Stopped', dot: 'bg-idle', busy: false };
+  return { label: m.status || 'Unknown', dot: 'bg-idle', busy: false };
+}
+
+export function useMachines() {
+  return useQuery({
+    queryKey: ['machines'],
+    queryFn: () => proxmoxApi.machines(),
+    refetchInterval: 15_000,
+  });
+}
+
+export function usePublicSettings() {
+  return useQuery({ queryKey: ['publicSettings'], queryFn: () => proxmoxApi.publicSettings(), staleTime: 60_000 });
+}
+
+/** Keyed by user so signing out and in as a student never shows a cached "admin". */
+export function useIsAdmin() {
+  const username = useAuthStore((s) => s.username);
+  return useQuery({ queryKey: ['isAdmin', username], enabled: username !== null, queryFn: () => proxmoxApi.isAdmin(), staleTime: Infinity, retry: false });
+}
+
+export function useSchedules(machines: Machine[] | undefined) {
+  const ids = (machines ?? []).map((m) => m.vmid);
+  return useQuery({
+    queryKey: ['schedules', ids.join(',')],
+    queryFn: () => proxmoxApi.schedules(ids),
+    enabled: ids.length > 0,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+}
+
+/** The lab's auto-stop deadline: the latest pending stop time across its machines. */
+export function labDeadline(s: Schedules | undefined): Date | null {
+  if (!s?.schedules.length) return null;
+  return new Date(Math.max(...s.schedules.map((x) => new Date(x.stop_at).getTime())));
+}
+
+function cachedSchedules(qc: QueryClient): Schedules | undefined {
+  return qc.getQueriesData<Schedules>({ queryKey: ['schedules'] }).find(([, d]) => d)?.[1];
+}
+
+/** Run a power action / rebuild on one machine and keep auto-stop in step with it. */
+export function useMachineAction(m: Machine) {
+  const qc = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+
+  const mutation = useMutation({
+    mutationFn: async (action: LabAction) => {
+      setError(null);
+      if (action === 'rebuild') await proxmoxApi.rebuild(m);
+      else await proxmoxApi.power(m, action);
+
+      // Auto-stop is best effort: never fail the power action because the scheduler is down.
+      const sched = cachedSchedules(qc);
+      if (sched?.enabled) {
+        try {
+          if (action === 'start') {
+            const deadline = labDeadline(sched);
+            const mins = deadline
+              ? Math.max(15, Math.round((deadline.getTime() - Date.now()) / 60_000))
+              : DEFAULT_AUTOSTOP_MIN;
+            await proxmoxApi.setAutoStop(m, mins);
+          } else if (action === 'shutdown' || action === 'stop') {
+            await proxmoxApi.cancelAutoStop(m);
+          }
+        } catch {
+          /* shown by the auto-stop panel on its next refresh */
+        }
+      }
+    },
+    onError: (err) => setError(explain(err)),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['machines'] });
+      qc.invalidateQueries({ queryKey: ['schedules'] });
+    },
+  });
+
+  return {
+    run: (action: LabAction) => mutation.mutate(action),
+    pending: mutation.isPending ? (mutation.variables as LabAction) : null,
+    error,
+    clearError: () => setError(null),
+  };
+}
+
+/** Current time, re-rendering every `ms`. */
+export function useNow(ms = 1000): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(id);
+  }, [ms]);
+  return now;
+}
+
+export function formatBytes(bytes = 0): string {
+  if (bytes < 1024 ** 3) return `${Math.round(bytes / 1024 ** 2)} MiB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+}
+
+export function formatDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d} d ${h} h`;
+  if (h > 0) return `${h} h ${String(m).padStart(2, '0')} m`;
+  return `${m} m`;
+}
+
+/** h:mm:ss for countdowns */
+export function formatClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export function openConsoleWindow(m: Pick<Machine, 'node' | 'type' | 'vmid' | 'name'>) {
+  const q = new URLSearchParams({ name: m.name });
+  window.open(
+    `/console/${encodeURIComponent(m.node)}/${m.type}/${m.vmid}?${q}`,
+    `console-${m.vmid}`,
+    'width=1280,height=860,resizable=yes',
+  );
+}

@@ -1,979 +1,358 @@
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { 
-  LogOut, 
-  RefreshCw, 
-  Play, 
-  Square, 
-  RotateCw, 
-  Power,
-  Monitor,
-  Terminal,
-  Server,
-  MonitorPlay,
-  Grid3x3,
-  List,
-  Plus,
-  Minus,
-  Clock,
-  Loader2,
-  Shield
-} from 'lucide-react';
-import { useAuthStore } from '@/stores/auth-store';
-import { proxmoxApi } from '@/services/proxmox-api';
-import type { MachineData, PoolData, AutoStopSettings } from '@/types/proxmox';
+import { useMemo, useState, type ReactNode } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { AlertCircle, Clock, Loader2, Minus, MonitorPlay, Play, Plus, Power, Search, Server } from 'lucide-react';
+import { Masthead } from '@/components/masthead';
+import { ActionError, ConfirmDialog, MachineActions, MachineStatus } from '@/components/machine';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { Switch } from '@/components/ui/switch';
+import {
+  DEFAULT_AUTOSTOP_MIN,
+  MAX_AUTOSTOP_MIN,
+  formatBytes,
+  formatDuration,
+  labDeadline,
+  openConsoleWindow,
+  useMachineAction,
+  useMachines,
+  useNow,
+  useSchedules,
+} from '@/lib/lab';
+import { explain, proxmoxApi } from '@/services/proxmox-api';
+import type { Machine } from '@/types/proxmox';
 
-type ViewMode = 'grid' | 'list';
+const isUp = (m: Machine) => m.status === 'running' || m.status === 'paused';
 
 export default function Dashboard() {
-  const navigate = useNavigate();
-  const { isAuthenticated, logout, serverInfo } = useAuthStore();
-  const [filterText, setFilterText] = useState('');
-  const [selectedStatus, setSelectedStatus] = useState<string>('all');
-  const [selectedPool, setSelectedPool] = useState<string>('all');
-  const [showAdminSettings, setShowAdminSettings] = useState(false);
-  const [selectedVmids, setSelectedVmids] = useState<number[]>([]);
-  const [viewMode, setViewMode] = useState<ViewMode>(() => {
-    const saved = localStorage.getItem('dashboard-view-mode');
-    return (saved as ViewMode) || 'grid';
-  });
-  const [autoStopSettings, setAutoStopSettings] = useState<AutoStopSettings>(() => {
-    const saved = localStorage.getItem('auto-stop-settings');
-    return saved ? JSON.parse(saved) : {
-      enabled: true,
-      allowedVmids: [],
-      requireAdmin: false
-    };
-  });
-  const isAdmin = proxmoxApi.isAdmin();
+  const machines = useMachines();
+  const schedules = useSchedules(machines.data);
+  const [filter, setFilter] = useState('');
+  const list = useMemo(() => machines.data ?? [], [machines.data]);
 
-  // Select all / deselect all
-  const handleSelectAll = () => {
-    if (selectedVmids.length === filteredMachines.length) {
-      setSelectedVmids([]);
-    } else {
-      setSelectedVmids(filteredMachines.map(m => m.vmid));
-    }
-  };
+  const shown = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((m) => m.name.toLowerCase().includes(q) || String(m.vmid).includes(q) || m.pool?.includes(q));
+  }, [list, filter]);
 
-  // Toggle individual VM selection
-  const toggleVmSelection = (vmid: number) => {
-    setSelectedVmids(prev => 
-      prev.includes(vmid) 
-        ? prev.filter(id => id !== vmid)
-        : [...prev, vmid]
-    );
-  };
+  const groups = useMemo(() => {
+    const byPool = new Map<string, Machine[]>();
+    for (const m of shown) byPool.set(m.pool ?? '', [...(byPool.get(m.pool ?? '') ?? []), m]);
+    return [...byPool.entries()];
+  }, [shown]);
 
-  // Apply auto-stop settings to selected VMs
-  const applyToSelected = (enable: boolean) => {
-    if (selectedVmids.length === 0) {
-      alert('Please select at least one VM/LXC');
-      return;
-    }
-    
-    setAutoStopSettings(prev => {
-      if (enable) {
-        // Add selected VMs to allowed list (remove duplicates)
-        const newAllowed = [...new Set([...prev.allowedVmids, ...selectedVmids])];
-        return { ...prev, allowedVmids: newAllowed };
-      } else {
-        // Remove selected VMs from allowed list
-        const newAllowed = prev.allowedVmids.filter(id => !selectedVmids.includes(id));
-        return { ...prev, allowedVmids: newAllowed };
-      }
-    });
-    
-    setSelectedVmids([]);
-  };
-
-  // Clear selected VMs when admin panel closes
-  useEffect(() => {
-    if (!showAdminSettings) {
-      setSelectedVmids([]);
-    }
-  }, [showAdminSettings]);
-
-  // Redirect if not authenticated
-  useEffect(() => {
-    if (!isAuthenticated) {
-      navigate('/');
-    }
-  }, [isAuthenticated, navigate]);
-
-  // Save view mode preference
-  useEffect(() => {
-    localStorage.setItem('dashboard-view-mode', viewMode);
-  }, [viewMode]);
-
-  // Save auto-stop settings
-  useEffect(() => {
-    localStorage.setItem('auto-stop-settings', JSON.stringify(autoStopSettings));
-  }, [autoStopSettings]);
-
-  // Fetch machines with auto-refresh
-  const { data: machines = [], isLoading, refetch } = useQuery({
-    queryKey: ['machines'],
-    queryFn: () => proxmoxApi.getAllMachines(),
-    refetchInterval: 60000, // Refresh every 60 seconds
-    enabled: isAuthenticated,
-  });
-
-  // Fetch resource pools
-  const { data: pools = [] } = useQuery<PoolData[]>({
-    queryKey: ['pools'],
-    queryFn: () => proxmoxApi.getPools(),
-    enabled: isAuthenticated,
-  });
-
-  // Filter machines
-  const filteredMachines = machines.filter((machine) => {
-    const matchesText = machine.name.toLowerCase().includes(filterText.toLowerCase()) ||
-                       machine.vmid.toString().includes(filterText);
-    const matchesStatus = selectedStatus === 'all' || machine.status === selectedStatus;
-    const matchesPool = selectedPool === 'all' || machine.pool === selectedPool || (!machine.pool && selectedPool === 'none');
-    return matchesText && matchesStatus && matchesPool;
-  });
-
-  // Toggle auto-stop for a VM
-  const toggleAutoStop = (vmid: number) => {
-    setAutoStopSettings(prev => {
-      const allowed = prev.allowedVmids.includes(vmid)
-        ? prev.allowedVmids.filter(id => id !== vmid)
-        : [...prev.allowedVmids, vmid];
-      return { ...prev, allowedVmids: allowed };
-    });
-  };
-
-  // Check if auto-stop is allowed for a VM
-  const isAutoStopAllowed = (vmid: number): boolean => {
-    if (!autoStopSettings.enabled) return false;
-    if (autoStopSettings.requireAdmin && !isAdmin) return false;
-    if (autoStopSettings.allowedVmids.length === 0) return true; // All allowed if list is empty
-    return autoStopSettings.allowedVmids.includes(vmid);
-  };
-
-  // Handle logout
-  const handleLogout = () => {
-    logout();
-    navigate('/');
-  };
+  const running = list.filter(isUp).length;
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Header */}
-      <header className="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
-            <div className="flex items-center space-x-3">
-              <Server className="w-8 h-8 text-proxmox-600" />
-              <div>
-                <h1 className="text-xl font-bold text-gray-900 dark:text-white">
-                  Proxmox Web Client
-                </h1>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {serverInfo?.server}:{serverInfo?.port}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center space-x-4">
-              {isAdmin && (
-                <Button
-                  onClick={() => setShowAdminSettings(!showAdminSettings)}
-                  variant="outline"
-                  size="sm"
-                  className="flex items-center gap-2"
-                  title="Admin Settings"
-                >
-                  <Shield className="w-4 h-4" />
-                  <span className="hidden sm:inline">Admin</span>
-                </Button>
-              )}
-
-              <button
-                onClick={() => refetch()}
-                className="btn btn-secondary flex items-center space-x-2"
-                title="Refresh"
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span className="hidden sm:inline">Refresh</span>
-              </button>
-
-              <button
-                onClick={handleLogout}
-                className="btn btn-secondary flex items-center space-x-2"
-              >
-                <LogOut className="w-4 h-4" />
-                <span className="hidden sm:inline">Logout</span>
-              </button>
-            </div>
+    <div className="min-h-screen">
+      <Masthead />
+      <main className="mx-auto max-w-6xl px-4 pb-16 pt-8 sm:px-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Lab environment</h1>
+            <p className="mt-1 text-ink-2">
+              {machines.isLoading
+                ? 'Loading your machines…'
+                : `${list.length} ${list.length === 1 ? 'machine' : 'machines'} · ${running} running`}
+            </p>
           </div>
+          {list.length > 0 && <LabControls machines={list} />}
         </div>
-      </header>
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Admin Settings Panel */}
-        {showAdminSettings && isAdmin && (
-          <Card className="mb-6 border-proxmox-200 dark:border-proxmox-800 shadow-lg">
-            <CardHeader className="pb-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Shield className="w-5 h-5 text-proxmox-600" />
-                  <h2 className="text-lg font-semibold">Auto-Stop Admin Settings</h2>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowAdminSettings(false)}
-                >
-                  ✕
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-800">
-                <div>
-                  <p className="font-medium">Enable Auto-Stop Feature</p>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Allow users to set auto-stop timers</p>
-                </div>
-                <Switch
-                  checked={autoStopSettings.enabled}
-                  onCheckedChange={(checked) => setAutoStopSettings(prev => ({ ...prev, enabled: checked }))}
-                />
-              </div>
+        {list.length > 0 && <AutoStop machines={list} schedules={schedules} />}
 
-              <div className="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-800">
-                <div>
-                  <p className="font-medium">Require Admin for Auto-Stop</p>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Only admins can set auto-stop timers</p>
-                </div>
-                <Switch
-                  checked={autoStopSettings.requireAdmin}
-                  onCheckedChange={(checked) => setAutoStopSettings(prev => ({ ...prev, requireAdmin: checked }))}
-                />
-              </div>
-
-              <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
-                <p className="text-sm font-medium mb-2">Managed VMs ({autoStopSettings.allowedVmids.length})</p>
-                <p className="text-xs text-gray-600 dark:text-gray-400 mb-3">
-                  {autoStopSettings.allowedVmids.length === 0 
-                    ? 'All VMs have auto-stop enabled by default'
-                    : 'Click on VM cards below to toggle auto-stop permission'}
-                </p>
-                {autoStopSettings.allowedVmids.length > 0 && (
-                  <div className="flex flex-wrap gap-2">
-                    {autoStopSettings.allowedVmids.map(vmid => {
-                      const vm = machines.find(m => m.vmid === vmid);
-                      return (
-                        <Badge key={vmid} variant="secondary" className="cursor-pointer" onClick={() => toggleAutoStop(vmid)}>
-                          {vm?.name || `VM ${vmid}`} ✕
-                        </Badge>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="p-3 rounded-lg bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="select-all"
-                      checked={selectedVmids.length === filteredMachines.length && filteredMachines.length > 0}
-                      onChange={handleSelectAll}
-                      className="w-4 h-4 text-proxmox-600 rounded border-gray-300 focus:ring-proxmox-500"
-                    />
-                    <label htmlFor="select-all" className="text-sm font-medium text-gray-900 dark:text-white cursor-pointer">
-                      Select All ({selectedVmids.length} of {filteredMachines.length} selected)
-                    </label>
-                  </div>
-                </div>
-
-                {selectedVmids.length > 0 && (
-                  <div className="flex gap-2">
-                    <Button
-                      onClick={() => applyToSelected(true)}
-                      size="sm"
-                      className="flex-1 bg-green-600 hover:bg-green-700"
-                    >
-                      ✓ Enable Auto-Stop for Selected
-                    </Button>
-                    <Button
-                      onClick={() => applyToSelected(false)}
-                      size="sm"
-                      variant="destructive"
-                      className="flex-1"
-                    >
-                      ✕ Disable Auto-Stop for Selected
-                    </Button>
-                  </div>
-                )}
-              </div>
-
-              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
-                <p className="text-xs text-amber-800 dark:text-amber-200">
-                  💡 <strong>Tip:</strong> Use checkboxes to select multiple VMs, or click on any VM card to toggle auto-stop permission individually. 
-                  Empty "Managed VMs" list means all VMs are allowed.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
+        {list.length > 8 && (
+          <div className="relative mt-6 max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
+            <input
+              type="search"
+              className="field pl-9"
+              placeholder="Filter by name, ID or pool"
+              aria-label="Filter machines"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          </div>
         )}
 
-        {/* Filters */}
-        <div className="mb-6 flex flex-col sm:flex-row gap-4 items-stretch sm:items-center">
-          <input
-            type="text"
-            placeholder="Search by name or VMID..."
-            className="input flex-1"
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-          />
-
-          <select
-            className="input sm:w-48"
-            value={selectedStatus}
-            onChange={(e) => setSelectedStatus(e.target.value)}
-          >
-            <option value="all">All Status</option>
-            <option value="running">Running</option>
-            <option value="stopped">Stopped</option>
-            <option value="paused">Paused</option>
-          </select>
-
-          <select
-            className="input sm:w-48"
-            value={selectedPool}
-            onChange={(e) => setSelectedPool(e.target.value)}
-          >
-            <option value="all">All Pools</option>
-            <option value="none">No Pool</option>
-            {pools.map(pool => (
-              <option key={pool.poolid} value={pool.poolid}>
-                {pool.poolid} {pool.comment ? `(${pool.comment})` : ''}
-              </option>
-            ))}
-          </select>
-
-          <ToggleGroup 
-            type="single" 
-            value={viewMode}
-            onValueChange={(value) => value && setViewMode(value as ViewMode)}
-            className="border rounded-lg bg-white dark:bg-gray-800"
-          >
-            <ToggleGroupItem value="grid" aria-label="Grid view" className="data-[state=on]:bg-proxmox-100 dark:data-[state=on]:bg-proxmox-900">
-              <Grid3x3 className="h-4 w-4" />
-            </ToggleGroupItem>
-            <ToggleGroupItem value="list" aria-label="List view" className="data-[state=on]:bg-proxmox-100 dark:data-[state=on]:bg-proxmox-900">
-              <List className="h-4 w-4" />
-            </ToggleGroupItem>
-          </ToggleGroup>
-        </div>
-
-        {/* Stats */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <div className="card p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400">Total Machines</p>
-                <p className="text-2xl font-bold text-gray-900 dark:text-white">{machines.length}</p>
-              </div>
-              <Server className="w-8 h-8 text-gray-400" />
-            </div>
-          </div>
-
-          <div className="card p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400">Running</p>
-                <p className="text-2xl font-bold text-green-600">{machines.filter(m => m.status === 'running').length}</p>
-              </div>
-              <Play className="w-8 h-8 text-green-400" />
-            </div>
-          </div>
-
-          <div className="card p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400">Stopped</p>
-                <p className="text-2xl font-bold text-gray-600">{machines.filter(m => m.status === 'stopped').length}</p>
-              </div>
-              <Square className="w-8 h-8 text-gray-400" />
-            </div>
-          </div>
-        </div>
-
-        {/* Machine List */}
-        {isLoading ? (
-          <div className="text-center py-12">
-            <RefreshCw className="w-8 h-8 animate-spin mx-auto text-proxmox-600 mb-4" />
-            <p className="text-gray-600 dark:text-gray-400">Loading machines...</p>
-          </div>
-        ) : filteredMachines.length === 0 ? (
-          <div className="card p-12 text-center">
-            <Server className="w-16 h-16 mx-auto text-gray-400 mb-4" />
-            <p className="text-gray-600 dark:text-gray-400">No machines found</p>
-          </div>
-        ) : (
-          <div className={viewMode === 'grid' 
-            ? 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4' 
-            : 'flex flex-col gap-3'
-          }>
-            {filteredMachines.map((machine) => (
-              <MachineCard 
-                key={`${machine.nodename}-${machine.vmid}`} 
-                machine={machine} 
-                onAction={refetch}
-                viewMode={viewMode}
-                isAutoStopAllowed={isAutoStopAllowed(machine.vmid)}
-                isAdmin={isAdmin}
-                showAdminSettings={showAdminSettings}
-                onToggleAutoStop={toggleAutoStop}
-                isSelected={selectedVmids.includes(machine.vmid)}
-                onToggleSelection={toggleVmSelection}
-              />
-            ))}
-          </div>
-        )}
+        <section className="mt-6 overflow-hidden rounded-lg border border-line bg-surface shadow-panel" aria-label="Machines">
+          {machines.isLoading ? (
+            <SkeletonRows />
+          ) : machines.isError ? (
+            <Notice
+              icon={<AlertCircle className="h-5 w-5 text-danger" />}
+              title="Couldn’t load your machines"
+              body={explain(machines.error)}
+              action={<Button onClick={() => machines.refetch()}>Try again</Button>}
+            />
+          ) : list.length === 0 ? (
+            <Notice
+              icon={<Server className="h-5 w-5 text-ink-2" />}
+              title="No lab machines yet"
+              body="Your account can’t see any machines. Ask your instructor to add you to a lab pool, then refresh this page."
+            />
+          ) : shown.length === 0 ? (
+            <Notice
+              title="No machines match"
+              body={`Nothing matches “${filter}”.`}
+              action={<Button onClick={() => setFilter('')}>Clear filter</Button>}
+            />
+          ) : (
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2">
+                <tr>
+                  <th scope="col" className="px-4 py-2.5 font-medium sm:px-5">Machine</th>
+                  <th scope="col" className="hidden px-4 py-2.5 font-medium sm:table-cell">Status</th>
+                  <th scope="col" className="hidden px-4 py-2.5 font-medium lg:table-cell">Usage</th>
+                  <th scope="col" className="px-4 py-2.5 sm:px-5">
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              {groups.map(([pool, ms]) => (
+                <tbody key={pool} className="divide-y divide-line border-b border-line last:border-b-0">
+                  {groups.length > 1 && (
+                    <tr className="bg-canvas">
+                      <th colSpan={4} scope="rowgroup" className="px-4 py-2 text-sm font-semibold sm:px-5">
+                        {pool || 'No pool'} <span className="font-normal text-ink-2">· {ms.length}</span>
+                      </th>
+                    </tr>
+                  )}
+                  {ms.map((m) => (
+                    <MachineRow key={m.id} m={m} />
+                  ))}
+                </tbody>
+              ))}
+            </table>
+          )}
+        </section>
       </main>
     </div>
   );
 }
 
-// Machine Card Component
-function MachineCard({ 
-  machine, 
-  onAction, 
-  viewMode,
-  isAutoStopAllowed,
-  isAdmin,
-  showAdminSettings,
-  onToggleAutoStop,
-  isSelected,
-  onToggleSelection
-}: { 
-  machine: MachineData; 
-  onAction: () => void;
-  viewMode: ViewMode;
-  isAutoStopAllowed: boolean;
-  isAdmin: boolean;
-  showAdminSettings: boolean;
-  onToggleAutoStop: (vmid: number) => void;
-  isSelected: boolean;
-  onToggleSelection: (vmid: number) => void;
-}) {
-  const [actionLoading, setActionLoading] = useState(false);
-  const [shutdownTimer, setShutdownTimer] = useState<number>(() => {
-    const saved = localStorage.getItem(`machine-${machine.vmid}-shutdown-timer`);
-    return saved ? parseInt(saved, 10) : 0;
-  });
-  const [isStartingForConsole, setIsStartingForConsole] = useState(false);
-
-  // Handle admin click to toggle auto-stop permission
-  const handleCardClick = (e: React.MouseEvent) => {
-    if (isAdmin && showAdminSettings) {
-      // Don't trigger on button clicks or checkboxes
-      if ((e.target as HTMLElement).closest('button') || 
-          (e.target as HTMLElement).closest('input[type="checkbox"]')) {
-        return;
-      }
-      onToggleAutoStop(machine.vmid);
-    }
-  };
-
-  // Handle checkbox click
-  const handleCheckboxChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    e.stopPropagation();
-    onToggleSelection(machine.vmid);
-  };
-
-  const handlePowerAction = async (action: 'start' | 'stop' | 'shutdown' | 'reboot') => {
-    if (!machine.nodename) return;
-
-    const confirmMessage = action === 'stop' || action === 'shutdown' || action === 'reboot'
-      ? `Are you sure you want to ${action} ${machine.name}?`
-      : null;
-
-    if (confirmMessage && !window.confirm(confirmMessage)) {
-      return;
-    }
-
-    setActionLoading(true);
-    try {
-      await proxmoxApi.powerAction(machine.nodename, machine.vmid, machine.type, action);
-      // Wait a bit then refresh
-      setTimeout(() => {
-        onAction();
-        setActionLoading(false);
-      }, 2000);
-    } catch (error: any) {
-      alert(error.message || `Failed to ${action} machine`);
-      setActionLoading(false);
-    }
-  };
-
-  // Handle console access for stopped VMs
-  const handleConsoleClick = async () => {
-    if (!machine.nodename) {
-      alert('Machine node information is missing');
-      return;
-    }
-
-    if (machine.status === 'stopped') {
-      if (!window.confirm(`${machine.name} is stopped. Start it now and open console?`)) {
-        return;
-      }
-      
-      setIsStartingForConsole(true);
-      try {
-        await proxmoxApi.powerAction(machine.nodename, machine.vmid, machine.type, 'start');
-        // Wait for VM to start
-        await new Promise(resolve => setTimeout(resolve, 5000));
-        openConsole();
-        setIsStartingForConsole(false);
-        onAction();
-      } catch (error: any) {
-        alert(error.message || 'Failed to start machine');
-        setIsStartingForConsole(false);
-      }
-    } else {
-      openConsole();
-    }
-  };
-
-  const openConsole = () => {
-    const consoleType = machine.type === 'qemu' ? 'novnc' : 'xtermjs';
-    window.open(
-      `/console/${machine.nodename}/${machine.type}/${machine.vmid}?name=${encodeURIComponent(machine.name)}&console=${consoleType}`,
-      '_blank',
-      'width=1200,height=800,toolbar=no,menubar=no,resizable=yes'
-    );
-  };
-
-  // Shutdown timer controls
-  const increaseTimer = () => {
-    if (shutdownTimer < 6) {
-      const newTimer = shutdownTimer + 1;
-      setShutdownTimer(newTimer);
-      localStorage.setItem(`machine-${machine.vmid}-shutdown-timer`, newTimer.toString());
-    }
-  };
-
-  const decreaseTimer = () => {
-    if (shutdownTimer > 0) {
-      const newTimer = shutdownTimer - 1;
-      setShutdownTimer(newTimer);
-      localStorage.setItem(`machine-${machine.vmid}-shutdown-timer`, newTimer.toString());
-    }
-  };
-
-  const formatBytes = (bytes: number): string => {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
-  };
-
-  const formatUptime = (seconds: number): string => {
-    const days = Math.floor(seconds / 86400);
-    const hours = Math.floor((seconds % 86400) / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    
-    if (days > 0) return `${days}d ${hours}h`;
-    if (hours > 0) return `${hours}h ${minutes}m`;
-    return `${minutes}m`;
-  };
-
-  const statusVariant = {
-    running: 'default' as const,
-    stopped: 'secondary' as const,
-    paused: 'outline' as const,
-  }[machine.status] || 'secondary' as const;
-
-  // Grid view card
-  if (viewMode === 'grid') {
-    return (
-      <Card 
-        className={`group hover:shadow-xl transition-all duration-300 hover:-translate-y-1 bg-gradient-to-br from-white to-gray-50 dark:from-gray-800 dark:to-gray-900 border-gray-200 dark:border-gray-700 shadow-md ${
-          isAdmin && showAdminSettings ? 'cursor-pointer ring-2 ring-proxmox-200 dark:ring-proxmox-800' : ''
-        } ${isAutoStopAllowed ? '' : 'opacity-75'} ${isSelected ? 'ring-4 ring-green-400 dark:ring-green-600' : ''}`}
-        onClick={handleCardClick}
-      >
-        <CardHeader className="pb-3">
-          <div className="flex items-start justify-between">
-            {isAdmin && showAdminSettings && (
-              <div className="mr-2 mt-1">
-                <input
-                  type="checkbox"
-                  checked={isSelected}
-                  onChange={handleCheckboxChange}
-                  className="w-5 h-5 text-proxmox-600 rounded border-gray-300 focus:ring-proxmox-500 cursor-pointer"
-                  onClick={(e) => e.stopPropagation()}
-                />
-              </div>
-            )}
-            <div className="flex-1">
-              <div className="flex items-center gap-2 mb-1">
-                {machine.type === 'qemu' ? (
-                  <div className="p-2 rounded-lg bg-proxmox-100 dark:bg-proxmox-900/30 shadow-sm">
-                    <Monitor className="w-4 h-4 text-proxmox-600 dark:text-proxmox-400" />
-                  </div>
-                ) : (
-                  <div className="p-2 rounded-lg bg-proxmox-100 dark:bg-proxmox-900/30 shadow-sm">
-                    <Terminal className="w-4 h-4 text-proxmox-600 dark:text-proxmox-400" />
-                  </div>
-                )}
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-semibold text-gray-900 dark:text-white leading-tight">{machine.name}</h3>
-                    {isAdmin && showAdminSettings && (
-                      <Badge variant={isAutoStopAllowed ? "default" : "secondary"} className="text-xs px-1 py-0">
-                        {isAutoStopAllowed ? '✓' : '✕'}
-                      </Badge>
-                    )}
-                  </div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    {machine.type.toUpperCase()} #{machine.vmid} • {machine.nodename}
-                    {machine.pool && ` • ${machine.pool}`}
-                  </p>
-                </div>
-              </div>
-            </div>
-            <Badge variant={statusVariant} className="shadow-sm">
-              {machine.status}
-            </Badge>
-          </div>
-        </CardHeader>
-
-        <CardContent className="space-y-4">
-          {/* Stats */}
-          {machine.status === 'running' && (
-            <div className="space-y-2 p-3 rounded-lg bg-gray-50 dark:bg-gray-800/50 shadow-inner">
-              <div className="flex justify-between text-sm">
-                <span className="text-gray-600 dark:text-gray-400">CPU</span>
-                <span className="font-medium text-gray-900 dark:text-white">
-                  {(machine.cpu * 100).toFixed(1)}% ({machine.cpus} cores)
-                </span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-gray-600 dark:text-gray-400">Memory</span>
-                <span className="font-medium text-gray-900 dark:text-white">
-                  {formatBytes(machine.mem)} / {formatBytes(machine.maxmem)}
-                </span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-gray-600 dark:text-gray-400">Uptime</span>
-                <span className="font-medium text-gray-900 dark:text-white">
-                  {formatUptime(machine.uptime)}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* Auto-Shutdown Timer */}
-          {machine.status === 'running' && isAutoStopAllowed && (
-            <div className="flex items-center gap-2 p-3 rounded-lg bg-gradient-to-r from-orange-50 to-red-50 dark:from-orange-950/30 dark:to-red-950/30 border border-orange-200 dark:border-orange-800 shadow-sm">
-              <Clock className="w-4 h-4 text-orange-600 dark:text-orange-400" />
-              <span className="text-sm text-gray-700 dark:text-gray-300 flex-1">Auto-stop in</span>
-              <div className="flex items-center gap-1">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={decreaseTimer}
-                  disabled={shutdownTimer === 0}
-                  className="h-6 w-6 p-0"
-                >
-                  <Minus className="w-3 h-3" />
-                </Button>
-                <span className="text-sm font-bold text-gray-900 dark:text-white min-w-[2rem] text-center">
-                  {shutdownTimer}h
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={increaseTimer}
-                  disabled={shutdownTimer === 6}
-                  className="h-6 w-6 p-0"
-                >
-                  <Plus className="w-3 h-3" />
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {/* Auto-Stop Disabled Message */}
-          {machine.status === 'running' && !isAutoStopAllowed && isAdmin && (
-            <div className="flex items-center gap-2 p-3 rounded-lg bg-gray-100 dark:bg-gray-800 border border-gray-300 dark:border-gray-700">
-              <Clock className="w-4 h-4 text-gray-400" />
-              <span className="text-xs text-gray-500 dark:text-gray-400">Auto-stop disabled</span>
-            </div>
-          )}
-
-          {/* Console Button */}
-          <Button
-            onClick={handleConsoleClick}
-            disabled={isStartingForConsole}
-            className="w-full shadow-md hover:shadow-lg transition-all"
-            variant={machine.status === 'stopped' ? 'outline' : 'default'}
-          >
-            {isStartingForConsole ? (
-              <>
-                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                Starting...
-              </>
-            ) : (
-              <>
-                <MonitorPlay className="w-4 h-4 mr-2" />
-                {machine.status === 'stopped' ? 'Start & Open Console' : 
-                 machine.type === 'qemu' ? 'Open Console (NoVNC)' : 'Open Terminal'}
-              </>
-            )}
-          </Button>
-
-          {/* Actions */}
-          <div className="flex items-center gap-2">
-            {machine.status === 'stopped' ? (
-              <Button
-                onClick={() => handlePowerAction('start')}
-                disabled={actionLoading}
-                className="flex-1 shadow-md"
-                variant="default"
-              >
-                <Play className="w-4 h-4 mr-2" />
-                Start
-              </Button>
-            ) : (
-              <>
-                <Button
-                  onClick={() => handlePowerAction('shutdown')}
-                  disabled={actionLoading}
-                  className="flex-1 shadow-sm"
-                  variant="secondary"
-                  title="Shutdown"
-                >
-                  <Power className="w-4 h-4" />
-                </Button>
-                <Button
-                  onClick={() => handlePowerAction('reboot')}
-                  disabled={actionLoading}
-                  className="flex-1 shadow-sm"
-                  variant="secondary"
-                  title="Reboot"
-                >
-                  <RotateCw className="w-4 h-4" />
-                </Button>
-                <Button
-                  onClick={() => handlePowerAction('stop')}
-                  disabled={actionLoading}
-                  className="flex-1 shadow-sm"
-                  variant="destructive"
-                  title="Force Stop"
-                >
-                  <Square className="w-4 h-4" />
-                </Button>
-              </>
-            )}
-          </div>
-
-          {actionLoading && (
-            <div className="text-center text-sm text-gray-500 dark:text-gray-400 flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Processing...
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    );
-  }
-
-  // List view card
+function MachineRow({ m }: { m: Machine }) {
+  const act = useMachineAction(m);
+  const up = isUp(m);
   return (
-    <Card 
-      className={`group hover:shadow-lg transition-all duration-200 bg-gradient-to-r from-white to-gray-50 dark:from-gray-800 dark:to-gray-900 border-gray-200 dark:border-gray-700 shadow ${
-        isAdmin && showAdminSettings ? 'cursor-pointer ring-2 ring-proxmox-200 dark:ring-proxmox-800' : ''
-      } ${isAutoStopAllowed ? '' : 'opacity-75'} ${isSelected ? 'ring-4 ring-green-400 dark:ring-green-600' : ''}`}
-      onClick={handleCardClick}
-    >
-      <CardContent className="p-4">
-        <div className="flex items-center gap-4">
-          {/* Checkbox */}
-          {isAdmin && showAdminSettings && (
-            <div className="flex-shrink-0">
-              <input
-                type="checkbox"
-                checked={isSelected}
-                onChange={handleCheckboxChange}
-                className="w-5 h-5 text-proxmox-600 rounded border-gray-300 focus:ring-proxmox-500 cursor-pointer"
-                onClick={(e) => e.stopPropagation()}
-              />
-            </div>
-          )}
-
-          {/* Icon and Info */}
-          <div className="flex items-center gap-3 flex-1 min-w-0">
-            {machine.type === 'qemu' ? (
-              <div className="p-2 rounded-lg bg-proxmox-100 dark:bg-proxmox-900/30 shadow-sm flex-shrink-0">
-                <Monitor className="w-5 h-5 text-proxmox-600 dark:text-proxmox-400" />
-              </div>
-            ) : (
-              <div className="p-2 rounded-lg bg-proxmox-100 dark:bg-proxmox-900/30 shadow-sm flex-shrink-0">
-                <Terminal className="w-5 h-5 text-proxmox-600 dark:text-proxmox-400" />
-              </div>
-            )}
-            
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <h3 className="font-semibold text-gray-900 dark:text-white truncate">{machine.name}</h3>
-                {isAdmin && showAdminSettings && (
-                  <Badge variant={isAutoStopAllowed ? "default" : "secondary"} className="text-xs px-1 py-0 flex-shrink-0">
-                    {isAutoStopAllowed ? '✓' : '✕'}
-                  </Badge>
-                )}
-              </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                {machine.type.toUpperCase()} #{machine.vmid} • {machine.nodename}
-                {machine.pool && ` • ${machine.pool}`}
-              </p>
-            </div>
-
-            <Badge variant={statusVariant} className="shadow-sm flex-shrink-0">
-              {machine.status}
-            </Badge>
+    <>
+      <tr className="align-middle">
+        <td className="px-4 py-3 sm:px-5">
+          <div className="font-medium">{m.name}</div>
+          <div className="data mt-0.5 text-xs text-ink-2">
+            {m.type === 'qemu' ? 'VM' : 'CT'} {m.vmid} · {m.node}
           </div>
-
-          {/* Stats (running only) */}
-          {machine.status === 'running' && (
-            <div className="hidden lg:flex items-center gap-4 px-4 border-l border-gray-200 dark:border-gray-700">
-              <div className="text-center">
-                <p className="text-xs text-gray-500 dark:text-gray-400">CPU</p>
-                <p className="text-sm font-medium text-gray-900 dark:text-white">
-                  {(machine.cpu * 100).toFixed(1)}%
-                </p>
-              </div>
-              <div className="text-center">
-                <p className="text-xs text-gray-500 dark:text-gray-400">Memory</p>
-                <p className="text-sm font-medium text-gray-900 dark:text-white">
-                  {formatBytes(machine.mem)}
-                </p>
-              </div>
-              <div className="text-center">
-                <p className="text-xs text-gray-500 dark:text-gray-400">Uptime</p>
-                <p className="text-sm font-medium text-gray-900 dark:text-white">
-                  {formatUptime(machine.uptime)}
-                </p>
-              </div>
-            </div>
+          <MachineStatus m={m} pending={act.pending} className="mt-1 text-xs text-ink-2 sm:hidden" />
+        </td>
+        <td className="hidden px-4 py-3 sm:table-cell">
+          <MachineStatus m={m} pending={act.pending} />
+        </td>
+        <td className="data hidden px-4 py-3 text-xs text-ink-2 lg:table-cell">
+          {up ? (
+            <>
+              CPU {Math.round((m.cpu ?? 0) * 100)}% of {m.maxcpu} · {formatBytes(m.mem)} / {formatBytes(m.maxmem)}
+              <br />
+              Up {formatDuration(m.uptime ?? 0)}
+            </>
+          ) : (
+            '—'
           )}
-
-          {/* Timer (running only) */}
-          {machine.status === 'running' && isAutoStopAllowed && (
-            <div className="hidden md:flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gradient-to-r from-orange-50 to-red-50 dark:from-orange-950/30 dark:to-red-950/30 border border-orange-200 dark:border-orange-800">
-              <Clock className="w-3 h-3 text-orange-600 dark:text-orange-400" />
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={decreaseTimer}
-                disabled={shutdownTimer === 0}
-                className="h-5 w-5 p-0"
-              >
-                <Minus className="w-3 h-3" />
-              </Button>
-              <span className="text-xs font-bold text-gray-900 dark:text-white min-w-[1.5rem] text-center">
-                {shutdownTimer}h
-              </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={increaseTimer}
-                disabled={shutdownTimer === 6}
-                className="h-5 w-5 p-0"
-              >
-                <Plus className="w-3 h-3" />
-              </Button>
-            </div>
-          )}
-
-          {/* Auto-Stop Disabled Indicator */}
-          {machine.status === 'running' && !isAutoStopAllowed && isAdmin && (
-            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 border border-gray-300 dark:border-gray-700">
-              <Clock className="w-3 h-3 text-gray-400" />
-              <span className="text-xs text-gray-500 dark:text-gray-400">Disabled</span>
-            </div>
-          )}
-
-          {/* Actions */}
-          <div className="flex items-center gap-2 flex-shrink-0">
+        </td>
+        <td className="px-4 py-3 sm:px-5">
+          <div className="flex items-center justify-end gap-1.5">
             <Button
-              onClick={handleConsoleClick}
-              disabled={isStartingForConsole}
-              className="shadow-sm"
-              variant={machine.status === 'stopped' ? 'outline' : 'default'}
               size="sm"
+              variant="primary"
+              disabled={!up}
+              title={up ? undefined : 'Start the machine to open its console'}
+              onClick={() => openConsoleWindow(m)}
             >
-              {isStartingForConsole ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <MonitorPlay className="w-4 h-4" />
-              )}
+              <MonitorPlay />
+              <span className="sr-only sm:not-sr-only">Console</span>
             </Button>
-
-            {machine.status === 'stopped' ? (
-              <Button
-                onClick={() => handlePowerAction('start')}
-                disabled={actionLoading}
-                size="sm"
-                className="shadow-sm"
-              >
-                <Play className="w-4 h-4" />
-              </Button>
-            ) : (
-              <>
-                <Button
-                  onClick={() => handlePowerAction('shutdown')}
-                  disabled={actionLoading}
-                  size="sm"
-                  variant="secondary"
-                  className="shadow-sm"
-                  title="Shutdown"
-                >
-                  <Power className="w-4 h-4" />
-                </Button>
-                <Button
-                  onClick={() => handlePowerAction('reboot')}
-                  disabled={actionLoading}
-                  size="sm"
-                  variant="secondary"
-                  className="shadow-sm"
-                  title="Reboot"
-                >
-                  <RotateCw className="w-4 h-4" />
-                </Button>
-                <Button
-                  onClick={() => handlePowerAction('stop')}
-                  disabled={actionLoading}
-                  size="sm"
-                  variant="destructive"
-                  className="shadow-sm"
-                  title="Force Stop"
-                >
-                  <Square className="w-4 h-4" />
-                </Button>
-              </>
-            )}
+            <MachineActions m={m} act={act} compact />
           </div>
-        </div>
-      </CardContent>
-    </Card>
+        </td>
+      </tr>
+      {act.error && (
+        <tr>
+          <td colSpan={4} className="px-4 pb-3 sm:px-5">
+            <ActionError act={act} />
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
 
+/** Start or shut down the whole lab at once. */
+function LabControls({ machines }: { machines: Machine[] }) {
+  const qc = useQueryClient();
+  const [confirmStop, setConfirmStop] = useState(false);
+  const stopped = machines.filter((m) => m.status === 'stopped');
+  const up = machines.filter(isUp);
+
+  const bulk = useMutation({
+    mutationFn: async (action: 'start' | 'shutdown') => {
+      const targets = action === 'start' ? stopped : up;
+      const sched = await proxmoxApi.schedules(machines.map((m) => m.vmid)).catch(() => null);
+      const deadline = labDeadline(sched ?? undefined);
+      const mins = deadline
+        ? Math.max(15, Math.round((deadline.getTime() - Date.now()) / 60_000))
+        : DEFAULT_AUTOSTOP_MIN;
+      const results = await Promise.allSettled(
+        targets.map(async (m) => {
+          await proxmoxApi.power(m, action);
+          if (!sched?.enabled) return;
+          await (action === 'start' ? proxmoxApi.setAutoStop(m, mins) : proxmoxApi.cancelAutoStop(m)).catch(() => {});
+        }),
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      if (failed) throw new Error(`${failed} of ${targets.length} machines didn’t respond. Check them in the list.`);
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['machines'] });
+      qc.invalidateQueries({ queryKey: ['schedules'] });
+    },
+  });
+
+  return (
+    <div className="flex flex-col items-end gap-2">
+      <div className="flex gap-2">
+        <Button disabled={bulk.isPending || stopped.length === 0} onClick={() => bulk.mutate('start')}>
+          {bulk.isPending && bulk.variables === 'start' ? <Loader2 className="animate-spin" /> : <Play />}
+          Start all
+        </Button>
+        <Button disabled={bulk.isPending || up.length === 0} onClick={() => setConfirmStop(true)}>
+          {bulk.isPending && bulk.variables === 'shutdown' ? <Loader2 className="animate-spin" /> : <Power />}
+          Shut down all
+        </Button>
+      </div>
+      {bulk.isError && (
+        <p className="text-sm text-danger" role="alert">
+          {explain(bulk.error)}
+        </p>
+      )}
+      {confirmStop && (
+        <ConfirmDialog
+          tone="day"
+          open
+          onOpenChange={setConfirmStop}
+          title={`Shut down ${up.length} running ${up.length === 1 ? 'machine' : 'machines'}?`}
+          body="Each machine gets a clean shutdown. Save your work in every console first."
+          confirmLabel="Shut down all"
+          onConfirm={() => bulk.mutate('shutdown')}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Lab-wide auto-stop timer, modelled on the Red Hat Online Learning lab page. */
+function AutoStop({ machines, schedules }: { machines: Machine[]; schedules: ReturnType<typeof useSchedules> }) {
+  const qc = useQueryClient();
+  const now = useNow(15_000);
+  const running = machines.filter(isUp);
+  const deadline = labDeadline(schedules.data);
+  const remainingMin = deadline ? Math.max(0, Math.round((deadline.getTime() - now) / 60_000)) : 0;
+
+  const set = useMutation({
+    mutationFn: async (minutes: number) => {
+      await Promise.all(running.map((m) => proxmoxApi.setAutoStop(m, minutes)));
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['schedules'] }),
+  });
+
+  const clamp = (n: number) => Math.min(MAX_AUTOSTOP_MIN, Math.max(15, n));
+  const unavailable = schedules.isError || (schedules.data && !schedules.data.enabled);
+
+  let body: ReactNode;
+  if (unavailable) {
+    body = <span className="text-ink-2">Off on this server. Machines keep running until you shut them down.</span>;
+  } else if (running.length === 0) {
+    body = (
+      <span className="text-ink-2">
+        Starting a machine sets a {DEFAULT_AUTOSTOP_MIN / 60}-hour timer so the lab doesn’t run all night.
+      </span>
+    );
+  } else if (!deadline) {
+    body = (
+      <>
+        <span className="flex-1">Running machines won’t stop on their own.</span>
+        <Button size="sm" disabled={set.isPending} onClick={() => set.mutate(DEFAULT_AUTOSTOP_MIN)}>
+          Stop after {DEFAULT_AUTOSTOP_MIN / 60} h
+        </Button>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        <span className="flex-1">
+          Running machines shut down in <strong className="font-semibold tabular-nums">{formatDuration(remainingMin * 60)}</strong>
+          <span className="text-ink-2"> · at {deadline.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+        </span>
+        <div className="flex items-center gap-1" role="group" aria-label="Adjust auto-stop">
+          <Button size="sm" disabled={set.isPending || remainingMin <= 15} onClick={() => set.mutate(clamp(remainingMin - 60))}>
+            <Minus /> 1 h
+          </Button>
+          <Button
+            size="sm"
+            disabled={set.isPending || remainingMin >= MAX_AUTOSTOP_MIN}
+            onClick={() => set.mutate(clamp(remainingMin + 60))}
+          >
+            <Plus /> 1 h
+          </Button>
+        </div>
+      </>
+    );
+  }
+
+  const soon = deadline && running.length > 0 && remainingMin <= 15;
+  return (
+    <div
+      className={`mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-4 py-3 text-sm sm:px-5 ${
+        soon ? 'border-warn bg-warn-soft' : 'border-line bg-surface'
+      }`}
+    >
+      <span className="flex items-center gap-2 font-medium">
+        <Clock className={`h-4 w-4 ${soon ? 'text-warn-ink' : 'text-ink-2'}`} aria-hidden />
+        Auto-stop
+      </span>
+      {body}
+      {set.isError && (
+        <span className="w-full text-danger" role="alert">
+          {explain(set.error)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function SkeletonRows() {
+  return (
+    <div aria-busy="true" aria-label="Loading machines" className="divide-y divide-line">
+      <div className="h-10 bg-surface-2" />
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="flex items-center gap-6 px-5 py-4">
+          <div className="flex-1 space-y-2">
+            <div className="h-3.5 w-32 animate-pulse rounded bg-surface-2" />
+            <div className="h-3 w-20 animate-pulse rounded bg-surface-2" />
+          </div>
+          <div className="hidden h-3.5 w-20 animate-pulse rounded bg-surface-2 sm:block" />
+          <div className="h-8 w-40 animate-pulse rounded bg-surface-2" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Notice({ icon, title, body, action }: { icon?: ReactNode; title: string; body: string; action?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-start gap-3 px-5 py-10 sm:px-8">
+      {icon}
+      <div>
+        <h2 className="font-semibold">{title}</h2>
+        <p className="mt-1 max-w-prose text-ink-2">{body}</p>
+      </div>
+      {action}
+    </div>
+  );
+}

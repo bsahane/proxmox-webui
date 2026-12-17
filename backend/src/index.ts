@@ -1,5 +1,4 @@
 import express, { Request, Response } from 'express';
-import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
 import morgan from 'morgan';
@@ -9,10 +8,17 @@ import { logger } from './utils/logger.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { autoStopRouter } from './routes/autoStop.js';
 import { healthRouter } from './routes/health.js';
+import { settingsRouter, upstream } from './routes/settings.js';
+import { adminRouter } from './routes/admin.js';
+import { loadSettings, settings } from './services/settings.js';
 import { initDatabase } from './database/index.js';
 import { startAutoStopScheduler } from './services/scheduler.js';
+import { recoverJobs } from './services/jobs.js';
 
 const app = express();
+
+// Behind nginx: use X-Forwarded-For so rate limiting is per student, not per proxy.
+app.set('trust proxy', 1);
 
 // Security middleware
 app.use(helmet({
@@ -20,13 +26,7 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
-// CORS configuration
-app.use(cors({
-  origin: true,
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-}));
+// No CORS: the UI is served from the same origin through nginx.
 
 // Compression
 app.use(compression());
@@ -47,7 +47,7 @@ if (config.nodeEnv !== 'test') {
 // Rate limiting
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per windowMs
+  max: 600, // the lab page polls schedules every 15s
   message: 'Too many requests from this IP, please try again later.',
   standardHeaders: true,
   legacyHeaders: false,
@@ -57,6 +57,10 @@ app.use('/api/', limiter);
 // Routes
 app.use('/health', healthRouter);
 app.use('/api/autostop', autoStopRouter);
+app.use('/api/settings', settingsRouter);
+app.use('/api/admin', adminRouter);
+// nginx asks this on every Proxmox request; nginx only exposes /api/, so it stays internal.
+app.get('/internal/upstream', upstream);
 
 // Root endpoint
 app.get('/', (_req: Request, res: Response) => {
@@ -66,7 +70,9 @@ app.get('/', (_req: Request, res: Response) => {
     status: 'running',
     endpoints: {
       health: '/health',
-      autoStop: '/api/autostop'
+      autoStop: '/api/autostop',
+      settings: '/api/settings',
+      admin: '/api/admin'
     }
   });
 });
@@ -89,6 +95,8 @@ async function start() {
     // Initialize database
     logger.info('Initializing database connection...');
     await initDatabase();
+    await loadSettings();
+    await recoverJobs();
     logger.info('Database initialized successfully');
 
     // Start auto-stop scheduler
@@ -100,7 +108,8 @@ async function start() {
     const server = app.listen(config.port, () => {
       logger.info(`Backend API server running on port ${config.port}`);
       logger.info(`Environment: ${config.nodeEnv}`);
-      logger.info(`Proxmox Host: ${config.proxmox.host}:${config.proxmox.port}`);
+      const { host, port } = settings();
+      logger.info(host ? `Proxmox Host: ${host}:${port}` : 'No Proxmox host yet: finish setup on the sign-in page');
     });
 
     // Graceful shutdown

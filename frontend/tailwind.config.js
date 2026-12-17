@@ -1,33 +1,34 @@
 /** @type {import('tailwindcss').Config} */
+const v = (name) => `var(--${name})`;
+
 export default {
-  darkMode: ['class'],
-  content: [
-    './index.html',
-    './src/**/*.{js,ts,jsx,tsx}',
-  ],
+  content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
-      colors: {
-        proxmox: {
-          50: '#f0f9ff',
-          100: '#e0f2fe',
-          200: '#bae6fd',
-          300: '#7dd3fc',
-          400: '#38bdf8',
-          500: '#0ea5e9',
-          600: '#0284c7',
-          700: '#0369a1',
-          800: '#075985',
-          900: '#0c4a6e',
-        },
+      colors: Object.fromEntries(
+        [
+          'canvas', 'surface', 'surface-2', 'line', 'ink', 'ink-2',
+          'accent', 'accent-hover', 'accent-soft', 'on-accent',
+          'ok', 'warn', 'warn-ink', 'warn-soft', 'danger', 'danger-hover', 'danger-soft', 'idle',
+          'night', 'night-2', 'night-3', 'night-line', 'night-ink', 'night-ink-2',
+        ].map((n) => [n, v(n)]),
+      ),
+      fontFamily: {
+        mono: ['"Red Hat Mono"', 'ui-monospace', 'monospace'],
       },
-      borderRadius: {
-        lg: 'var(--radius)',
-        md: 'calc(var(--radius) - 2px)',
-        sm: 'calc(var(--radius) - 4px)',
+      keyframes: {
+        fade: { from: { opacity: '0' } },
+        rise: { from: { opacity: '0', transform: 'translate(-50%, calc(-50% + 6px))' } },
+      },
+      animation: {
+        fade: 'fade 150ms cubic-bezier(0.16, 1, 0.3, 1)',
+        rise: 'rise 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+      },
+      boxShadow: {
+        panel: '0 1px 2px oklch(0.2 0.02 255 / 0.06), 0 2px 8px oklch(0.2 0.02 255 / 0.04)',
+        pop: '0 4px 12px oklch(0.2 0.02 255 / 0.12), 0 12px 32px oklch(0.2 0.02 255 / 0.12)',
       },
     },
   },
-  plugins: [require('tailwindcss-animate')],
-}
-
+  plugins: [],
+};

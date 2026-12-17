@@ -43,10 +43,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-proxmox_web}
       POSTGRES_USER: ${POSTGRES_USER:-proxmox}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
-      PROXMOX_HOST: ${PROXMOX_HOST}
-      PROXMOX_PORT: ${PROXMOX_PORT}
+      # Optional starting values; admins change them in the app afterwards.
+      PROXMOX_HOST: ${PROXMOX_HOST:-}
+      PROXMOX_PORT: ${PROXMOX_PORT:-8006}
+      PROXMOX_API_TOKEN: ${PROXMOX_API_TOKEN:-}
+      LAB_SNAPSHOT: ${LAB_SNAPSHOT:-initial}
       TZ: ${TZ:-UTC}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     networks:
@@ -67,9 +68,6 @@ services:
       dockerfile: Dockerfile
       args:
         - NODE_ENV=production
-        - VITE_API_URL=/api
-        - VITE_PROXMOX_HOST=${PROXMOX_HOST}
-        - VITE_PROXMOX_PORT=${PROXMOX_PORT}
     image: proxmox-frontend:latest
     container_name: proxmox-frontend
     restart: unless-stopped
@@ -93,13 +91,8 @@ services:
       - "${APP_HTTP_PORT:-80}:80"
       - "${APP_PORT:-443}:443"
     environment:
-      PROXMOX_HOST: ${PROXMOX_HOST}
-      PROXMOX_PORT: ${PROXMOX_PORT}
       BACKEND_HOST: ${BACKEND_HOST:-backend}
       BACKEND_PORT: ${BACKEND_PORT:-3000}
-      SSL_MODE: ${SSL_MODE:-selfsigned}
-      SSL_DOMAIN: ${SSL_DOMAIN:-localhost}
-      SSL_EMAIL: ${SSL_EMAIL}
     volumes:
       - ssl-certs:/etc/nginx/ssl:ro
       - nginx-logs:/var/log/nginx

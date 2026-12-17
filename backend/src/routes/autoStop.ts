@@ -1,169 +1,89 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
+import { authCookie, userCan, NODE_RE } from '../services/proxmox.js';
+import { settings } from '../services/settings.js';
 import { logger } from '../utils/logger.js';
 
 export const autoStopRouter = Router();
 
-// Create or update an auto-stop schedule
-autoStopRouter.post('/schedule', async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { vmid, node_name, vm_name, vm_type, minutes } = req.body;
+const MAX_MINUTES = 24 * 60;
 
-    // Validation
-    if (!vmid || !node_name || !vm_name || !vm_type || !minutes) {
-      res.status(400).json({
-        error: 'Missing required fields',
-        required: ['vmid', 'node_name', 'vm_name', 'vm_type', 'minutes']
-      });
-      return;
-    }
+// Express 4 does not forward rejected promises to the error handler on its own.
+type Handler = (req: Request, res: Response) => Promise<void>;
+const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
 
-    if (!['qemu', 'lxc'].includes(vm_type)) {
-      res.status(400).json({
-        error: 'Invalid vm_type',
-        message: 'vm_type must be either "qemu" or "lxc"'
-      });
-      return;
-    }
-
-    const minutesNum = parseInt(minutes, 10);
-    if (isNaN(minutesNum) || minutesNum < 1 || minutesNum > 1440) {
-      res.status(400).json({
-        error: 'Invalid minutes value',
-        message: 'minutes must be between 1 and 1440 (24 hours)'
-      });
-      return;
-    }
-
-    // Calculate stop time
-    const stopAt = new Date(Date.now() + minutesNum * 60 * 1000);
-
-    // Create schedule
-    const schedule = await AutoStopScheduleModel.create({
-      vmid: parseInt(vmid, 10),
-      node_name,
-      vm_name,
-      vm_type,
-      stop_at: stopAt,
-      created_by: req.ip || 'unknown'
-    });
-
-    logger.info(`Auto-stop scheduled for VM ${vmid} in ${minutes} minutes`);
-
-    res.status(201).json({
-      message: 'Auto-stop scheduled successfully',
-      schedule: {
-        id: schedule.id,
-        vmid: schedule.vmid,
-        stop_at: schedule.stop_at,
-        minutes: minutesNum
-      }
-    });
-  } catch (error: any) {
-    logger.error('Failed to create auto-stop schedule:', error);
-    res.status(500).json({
-      error: 'Failed to create schedule',
-      message: error.message
-    });
+// Every route needs a Proxmox login; per-VM rights are checked against Proxmox itself.
+autoStopRouter.use((req: Request, res: Response, next: NextFunction) => {
+  const ticket = authCookie(req.headers.cookie);
+  if (!ticket) {
+    res.status(401).json({ message: 'Sign in to Proxmox first.' });
+    return;
   }
+  res.locals.ticket = ticket;
+  next();
 });
 
-// Get schedule for a specific VM
-autoStopRouter.get('/schedule/:vmid/:node', async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { vmid, node } = req.params;
+// Pending schedules for the given VMs (only those the caller can see).
+autoStopRouter.get('/schedules', wrap(async (req: Request, res: Response) => {
+  const vmids = String(req.query.vmids ?? '')
+    .split(',')
+    .map((v) => parseInt(v, 10))
+    .filter((v) => Number.isInteger(v) && v > 0)
+    .slice(0, 200);
 
-    const schedule = await AutoStopScheduleModel.getByVmId(
-      parseInt(vmid, 10),
-      node
-    );
+  const visible = (
+    await Promise.all(vmids.map(async (id) => ((await userCan(res.locals.ticket, `/vms/${id}`, 'VM.Audit')) ? id : null)))
+  ).filter((id): id is number => id !== null);
 
-    if (!schedule) {
-      res.status(404).json({
-        message: 'No active schedule found for this VM'
-      });
-      return;
-    }
+  const schedules = await AutoStopScheduleModel.getPendingFor(visible);
+  res.json({
+    enabled: Boolean(settings().apiToken),
+    schedules: schedules.map((s) => ({ vmid: s.vmid, node: s.node_name, stop_at: s.stop_at })),
+  });
+}));
 
-    const minutesRemaining = Math.max(
-      0,
-      Math.ceil((new Date(schedule.stop_at).getTime() - Date.now()) / 60000)
-    );
-
-    res.json({
-      schedule: {
-        id: schedule.id,
-        vmid: schedule.vmid,
-        stop_at: schedule.stop_at,
-        minutes_remaining: minutesRemaining,
-        status: schedule.status
-      }
-    });
-  } catch (error: any) {
-    logger.error('Failed to get schedule:', error);
-    res.status(500).json({
-      error: 'Failed to get schedule',
-      message: error.message
-    });
+// Create or replace the schedule for one VM.
+autoStopRouter.post('/schedule', wrap(async (req: Request, res: Response) => {
+  if (!settings().apiToken) {
+    res.status(503).json({ message: 'Auto-stop is not configured on this server (no API token; an admin can add one under Admin).' });
+    return;
   }
-});
-
-// Cancel an auto-stop schedule
-autoStopRouter.delete('/schedule/:vmid/:node', async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { vmid, node } = req.params;
-
-    const cancelled = await AutoStopScheduleModel.cancel(
-      parseInt(vmid, 10),
-      node
-    );
-
-    if (!cancelled) {
-      res.status(404).json({
-        message: 'No active schedule found to cancel'
-      });
-      return;
-    }
-
-    logger.info(`Auto-stop cancelled for VM ${vmid}`);
-
-    res.json({
-      message: 'Auto-stop cancelled successfully',
-      vmid: parseInt(vmid, 10)
-    });
-  } catch (error: any) {
-    logger.error('Failed to cancel schedule:', error);
-    res.status(500).json({
-      error: 'Failed to cancel schedule',
-      message: error.message
-    });
+  const { vmid, node, name, type, minutes } = req.body ?? {};
+  const id = Number(vmid);
+  const mins = Number(minutes);
+  if (!Number.isInteger(id) || id < 1 || typeof node !== 'string' || !NODE_RE.test(node) ||
+      !['qemu', 'lxc'].includes(type) || !Number.isInteger(mins) || mins < 1 || mins > MAX_MINUTES) {
+    res.status(400).json({ message: `Expected vmid, node, type (qemu|lxc) and minutes (1–${MAX_MINUTES}).` });
+    return;
   }
-});
-
-// Get all schedules (admin endpoint)
-autoStopRouter.get('/schedules', async (req: Request, res: Response) => {
-  try {
-    const limit = parseInt(req.query.limit as string, 10) || 100;
-    const schedules = await AutoStopScheduleModel.getAll(limit);
-
-    res.json({
-      count: schedules.length,
-      schedules: schedules.map(s => ({
-        id: s.id,
-        vmid: s.vmid,
-        node_name: s.node_name,
-        vm_name: s.vm_name,
-        stop_at: s.stop_at,
-        status: s.status,
-        created_at: s.created_at
-      }))
-    });
-  } catch (error: any) {
-    logger.error('Failed to get schedules:', error);
-    res.status(500).json({
-      error: 'Failed to get schedules',
-      message: error.message
-    });
+  if (!(await userCan(res.locals.ticket, `/vms/${id}`, 'VM.PowerMgmt'))) {
+    res.status(403).json({ message: `You don't have power rights on machine ${id}.` });
+    return;
   }
-});
 
+  const schedule = await AutoStopScheduleModel.create({
+    vmid: id,
+    node_name: node,
+    vm_name: String(name || id).slice(0, 255),
+    vm_type: type,
+    stop_at: new Date(Date.now() + mins * 60_000),
+    created_by: req.ip || 'unknown',
+  });
+  logger.info(`Auto-stop for VM ${id} set to ${new Date(schedule.stop_at).toISOString()}`);
+  res.status(201).json({ vmid: id, node, stop_at: schedule.stop_at });
+}));
+
+// Cancel the pending schedule for one VM.
+autoStopRouter.delete('/schedule/:vmid/:node', wrap(async (req: Request, res: Response) => {
+  const id = parseInt(req.params.vmid, 10);
+  if (!Number.isInteger(id) || !NODE_RE.test(req.params.node)) {
+    res.status(400).json({ message: 'Invalid machine.' });
+    return;
+  }
+  if (!(await userCan(res.locals.ticket, `/vms/${id}`, 'VM.PowerMgmt'))) {
+    res.status(403).json({ message: `You don't have power rights on machine ${id}.` });
+    return;
+  }
+  await AutoStopScheduleModel.cancel(id, req.params.node);
+  res.status(204).end();
+}));
