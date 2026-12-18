@@ -122,14 +122,32 @@ export async function verifyAdminOn(host: string, port: number, username: string
 }
 
 /** Check an API token against the current host; returns the Proxmox version. */
+/** What the auto-stop scheduler needs on /vms: find machines (Audit) and shut them down (PowerMgmt). */
+export const TOKEN_PRIVS = ['VM.Audit', 'VM.PowerMgmt'] as const;
+
+/** Checks the token signs in AND holds TOKEN_PRIVS on /vms, so a saved token never fails silently later. */
 export async function checkToken(token: string): Promise<string> {
+  const headers = { Authorization: `PVEAPIToken=${token}` };
+  let version: string;
   try {
-    const res = await pve().get('version', { headers: { Authorization: `PVEAPIToken=${token}` } });
-    return res.data.data.version;
+    version = (await pve().get('version', { headers })).data.data.version;
   } catch (err) {
     if (!(err as AxiosError).response) throw new Error('Can’t reach the Proxmox server to check the token.');
-    throw new Error('Proxmox rejected that API token.');
+    throw new Error('Proxmox rejected that API token. Check the token ID (user@realm!name) and that the secret was copied in full.');
   }
+  let perms: Record<string, unknown> = {};
+  try {
+    perms = (await pve().get('access/permissions', { params: { path: '/vms' }, headers })).data?.data?.['/vms'] ?? {};
+  } catch {
+    // Older Proxmox may refuse this for tokens; fall through and report everything as missing.
+  }
+  const missing = TOKEN_PRIVS.filter((p) => !perms[p]);
+  if (missing.length)
+    throw new Error(
+      `The token signs in but is missing ${missing.join(' and ')} on /vms. Give its user a role with VM.Audit and VM.PowerMgmt on /vms. ` +
+        'If “Privilege Separation” was ticked when the token was made, add the same permission for the token itself (Add → API Token Permission), or recreate it unticked.',
+    );
+  return version;
 }
 
 /** Graceful shutdown that falls back to a hard stop after 2 minutes. Uses the scheduler's API token. */

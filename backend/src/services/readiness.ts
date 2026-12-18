@@ -26,6 +26,8 @@ export interface TemplateInfo {
   linkedClone: boolean;
   agent: boolean | null; // null for containers
   cloudinit: boolean | null;
+  /** Made by "Create temporary templates" (tagged examlab-placeholder), so the app may replace it. */
+  placeholder?: boolean;
 }
 
 export interface NodeInfo {
@@ -135,7 +137,14 @@ export async function inventory(api: Pve): Promise<{ templates: TemplateInfo[]; 
       .filter((r) => (r.type === 'qemu' || r.type === 'lxc') && r.template)
       .map(async (r) => {
         const config = (await api.get(`nodes/${r.node}/${r.type}/${r.vmid}/config`)).data.data;
-        return { vmid: r.vmid, name: r.name ?? `${r.type}-${r.vmid}`, node: r.node, type: r.type, ...analyzeTemplate(r.type, config, storageTypes) };
+        return {
+          vmid: r.vmid,
+          name: r.name ?? `${r.type}-${r.vmid}`,
+          node: r.node,
+          type: r.type,
+          ...analyzeTemplate(r.type, config, storageTypes),
+          placeholder: String(r.tags ?? '').split(/[;,\s]+/).includes('examlab-placeholder'),
+        };
       }),
   );
   templates.sort((a, b) => a.vmid - b.vmid);

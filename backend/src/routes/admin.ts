@@ -7,6 +7,7 @@ import { audit, listAudit } from '../services/audit.js';
 import { settings } from '../services/settings.js';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
 import { fixRole, fixZone, inventory, readiness } from '../services/readiness.js';
+import { PLACEHOLDER_PASSWORD, planPlaceholders } from '../services/placeholders.js';
 import {
   SLUG_RE, capacity, deleteBlueprint, getBlueprint, insertBlueprint, labMemoryMiB, listBlueprints, normalizeSpec, specErrors,
   templateWarnings, updateBlueprint,
@@ -228,6 +229,31 @@ adminRouter.post('/blueprints/check', wrap(async (req, res) => {
     warnings: templateWarnings(spec, templates),
     memoryMiB: labMemoryMiB(spec),
     capacity: capacity(spec, templates, nodes),
+  });
+}));
+
+/** Build small Rocky 9 VM stand-ins for the layout's missing templates, so it can be provisioned before real RHEL templates exist. */
+adminRouter.post('/blueprints/placeholder-templates', wrap(async (req, res) => {
+  const spec = normalizeSpec(req.body?.spec);
+  let plan;
+  try {
+    plan = await planPlaceholders(pve(res), spec.machines);
+  } catch (e) {
+    res.status(400).json({ message: (e as Error).message });
+    return;
+  }
+  const vmids = plan.items.map((i) => i.vmid);
+  const jobId = await enqueue('placeholder-templates', { plan, summary: `Temporary templates ${vmids.join(', ')} on ${plan.node}` }, session(res));
+  await audit(res.locals.admin, 'template.placeholder', vmids.join(','), { jobId, node: plan.node, storage: plan.diskStorage, ...(plan.enableImport && { enabledImportOn: plan.importStorage }) });
+  res.status(202).json({
+    jobId,
+    node: plan.node,
+    vmids,
+    storage: plan.diskStorage,
+    download: !plan.haveImage,
+    enabledImportOn: plan.enableImport ? plan.importStorage : null,
+    replaced: plan.items.filter((i) => i.replace).map((i) => i.vmid),
+    password: PLACEHOLDER_PASSWORD,
   });
 }));
 

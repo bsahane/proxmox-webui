@@ -30,42 +30,50 @@ export default function AdminStudents() {
   const shown = cohort ? students.data.filter((s) => s.cohort === cohort) : students.data;
   const count = (id: string) => students.data!.filter((s) => s.cohort === id).length;
   const visibleSelected = shown.filter((s) => selected.has(s.userid)).map((s) => s.userid);
+  const pick = (c: string | null) => {
+    setCohort(c);
+    setSelected(new Set());
+  };
 
   return (
-    <div className="mt-6 space-y-4">
-      <p className="text-ink-2">
+    <div className="mt-6">
+      <p className="max-w-prose text-pretty text-ink-2">
         Students are Proxmox users in the <span className="data">pve</span> realm; cohorts are Proxmox groups. Students sign in with the
         username and password you hand them.
       </p>
 
-      <CohortBar
-        cohorts={cohorts.data}
-        current={cohort}
-        total={students.data.length}
-        count={count}
-        onPick={(c) => {
-          setCohort(c);
-          setSelected(new Set());
-        }}
-      />
+      {/* The chips filter the panel below, so they sit tight to it and apart from the intro. */}
+      <div className="mt-6 space-y-3">
+        <CohortBar cohorts={cohorts.data} current={cohort} total={students.data.length} count={count} onPick={pick} />
 
-      <div className="flex flex-wrap items-center gap-2">
-        <AddStudents cohorts={cohorts.data} defaultCohort={cohort} />
-        {visibleSelected.length > 0 && <BulkBar userids={visibleSelected} cohorts={cohorts.data} onDone={() => setSelected(new Set())} />}
+        <section className={cn(panel, 'overflow-hidden')} aria-labelledby="roster-title">
+          <RosterHeader
+            cohort={cohorts.data.find((c) => c.id === cohort) ?? null}
+            cohorts={cohorts.data}
+            shown={shown.length}
+            onDeleted={() => pick(null)}
+          />
+          {visibleSelected.length > 0 && <BulkBar userids={visibleSelected} cohorts={cohorts.data} onDone={() => setSelected(new Set())} />}
+          {shown.length === 0 ? (
+            <p className="px-5 py-12 text-center text-ink-2">
+              {cohorts.data.length === 0
+                ? 'Create a cohort first, then add students to it.'
+                : cohort
+                  ? 'No students in this cohort yet. Use Add students to create their accounts.'
+                  : 'No students yet.'}
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <StudentTable students={shown} selected={selected} setSelected={setSelected} showCohort={!cohort} />
+            </div>
+          )}
+        </section>
       </div>
-
-      <section className={cn(panel, 'overflow-x-auto')} aria-label="Students">
-        {shown.length === 0 ? (
-          <p className="px-5 py-10 text-center text-ink-2">
-            {cohorts.data.length === 0 ? 'Create a cohort first, then add students to it.' : 'No students here yet.'}
-          </p>
-        ) : (
-          <StudentTable students={shown} selected={selected} setSelected={setSelected} />
-        )}
-      </section>
     </div>
   );
 }
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /* ── Cohorts ────────────────────────────────────────────────────────────── */
 
@@ -82,68 +90,119 @@ function CohortBar({
   count: (id: string) => number;
   onPick: (id: string | null) => void;
 }) {
-  const qc = useQueryClient();
   const [adding, setAdding] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const del = useMutation({
-    mutationFn: (id: string) => proxmoxApi.deleteCohort(id),
-    onSuccess: () => {
-      onPick(null);
-      qc.invalidateQueries({ queryKey: ['cohorts'] });
-    },
-  });
 
   const chip = (active: boolean) =>
     cn(
-      'h-8 rounded-full border px-3 text-sm transition-colors',
-      active ? 'border-accent bg-accent-soft font-medium text-ink' : 'border-line bg-surface text-ink-2 hover:text-ink',
+      'inline-flex h-8 items-center gap-2 rounded-full border pl-3 pr-1.5 text-sm transition-colors duration-150',
+      active ? 'border-accent bg-accent-soft font-medium text-ink' : 'border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink',
+    );
+  const badge = (active: boolean) =>
+    cn(
+      'min-w-5 rounded-full px-1.5 text-center text-xs font-semibold leading-5 tabular-nums',
+      active ? 'bg-accent text-on-accent' : 'bg-surface-2 text-ink-2',
     );
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by cohort">
         <button className={chip(current === null)} aria-pressed={current === null} onClick={() => onPick(null)}>
-          All <span className="data">{total}</span>
+          All students
+          <span className={badge(current === null)} aria-label={plural(total, 'student')}>
+            {total}
+          </span>
         </button>
         {cohorts.map((c) => (
           <button key={c.id} className={chip(current === c.id)} aria-pressed={current === c.id} onClick={() => onPick(c.id)} title={c.comment || undefined}>
-            {c.id} <span className="data">{count(c.id)}</span>
+            {c.id}
+            <span className={badge(current === c.id)} aria-label={plural(count(c.id), 'student')}>
+              {count(c.id)}
+            </span>
           </button>
         ))}
+        <span className="mx-1 h-5 w-px bg-line" aria-hidden />
         <Button variant="ghost" size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
           <Plus aria-hidden /> New cohort
         </Button>
-        {current && count(current) === 0 && (
-          <Button variant="ghost" size="sm" disabled={del.isPending} onClick={() => setConfirmDelete(true)}>
-            <Trash2 aria-hidden /> Delete “{current}”
-          </Button>
-        )}
       </div>
-      {del.isError && <Alert>{explain(del.error)}</Alert>}
       {adding && (
         <NewCohortForm
+          onCancel={() => setAdding(false)}
           onDone={(id) => {
             setAdding(false);
             onPick(id);
           }}
         />
       )}
-      {current && (
-        <ConfirmDialog
-          tone="day"
-          open={confirmDelete}
-          onOpenChange={setConfirmDelete}
-          title={`Delete cohort “${current}”?`}
-          body="It has no students. The Proxmox group is removed."
-          confirmLabel="Delete cohort"
-          onConfirm={() => del.mutate(current)}
-        />
-      )}
     </div>
   );
 }
 
-function NewCohortForm({ onDone }: { onDone: (id: string) => void }) {
+/** Title row of the roster panel: which cohort you're looking at, how big it is, and what you can do with it. */
+function RosterHeader({
+  cohort,
+  cohorts,
+  shown,
+  onDeleted,
+}: {
+  cohort: Cohort | null;
+  cohorts: Cohort[];
+  shown: number;
+  onDeleted: () => void;
+}) {
+  const qc = useQueryClient();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const del = useMutation({
+    mutationFn: (id: string) => proxmoxApi.deleteCohort(id),
+    onSuccess: () => {
+      onDeleted();
+      qc.invalidateQueries({ queryKey: ['cohorts'] });
+    },
+  });
+
+  const facts = cohort
+    ? [cohort.comment, plural(shown, 'student')]
+    : [plural(shown, 'student'), `${plural(cohorts.length, 'cohort')}`];
+
+  return (
+    <header className="border-b border-line px-4 py-4 sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <h2 id="roster-title" className="truncate text-lg font-semibold leading-tight">
+            {cohort ? cohort.id : 'All students'}
+          </h2>
+          <p className="mt-1 text-sm text-ink-2">{facts.filter(Boolean).join(' · ')}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {cohort && shown === 0 && (
+            <Button variant="ghost" size="sm" disabled={del.isPending} onClick={() => setConfirmDelete(true)}>
+              {del.isPending ? <Loader2 className="animate-spin" /> : <Trash2 aria-hidden />} Delete cohort
+            </Button>
+          )}
+          <AddStudents cohorts={cohorts} defaultCohort={cohort?.id ?? null} />
+        </div>
+      </div>
+      {del.isError && (
+        <div className="mt-3">
+          <Alert>{explain(del.error)}</Alert>
+        </div>
+      )}
+      {cohort && (
+        <ConfirmDialog
+          tone="day"
+          open={confirmDelete}
+          onOpenChange={setConfirmDelete}
+          title={`Delete cohort “${cohort.id}”?`}
+          body="It has no students. The Proxmox group is removed."
+          confirmLabel="Delete cohort"
+          onConfirm={() => del.mutate(cohort.id)}
+        />
+      )}
+    </header>
+  );
+}
+
+function NewCohortForm({ onDone, onCancel }: { onDone: (id: string) => void; onCancel: () => void }) {
   const qc = useQueryClient();
   const [id, setId] = useState('');
   const [comment, setComment] = useState('');
@@ -184,10 +243,15 @@ function NewCohortForm({ onDone }: { onDone: (id: string) => void }) {
         </label>
         <input id="cohort-comment" className="field" placeholder="RHCSA evening class, January" value={comment} onChange={(e) => setComment(e.target.value)} />
       </div>
-      <Button type="submit" variant="primary" disabled={save.isPending}>
-        {save.isPending && <Loader2 className="animate-spin" />}
-        Create cohort
-      </Button>
+      <div className="flex gap-2">
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" disabled={save.isPending}>
+          {save.isPending && <Loader2 className="animate-spin" />}
+          Create cohort
+        </Button>
+      </div>
       {save.isError && (
         <div className="basis-full">
           <Alert>{explain(save.error)}</Alert>
@@ -214,10 +278,12 @@ function StudentTable({
   students,
   selected,
   setSelected,
+  showCohort,
 }: {
   students: Student[];
   selected: Set<string>;
   setSelected: (s: Set<string>) => void;
+  showCohort: boolean;
 }) {
   const allOn = students.every((s) => selected.has(s.userid));
   const toggle = (id: string) => {
@@ -228,9 +294,9 @@ function StudentTable({
   };
   return (
     <table className="w-full text-left text-sm">
-      <thead className="border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2">
+      <thead className="border-b border-line bg-surface-2 text-xs font-medium uppercase tracking-[0.06em] text-ink-2">
         <tr>
-          <th scope="col" className="w-10 py-2.5 pl-4">
+          <th scope="col" className="w-10 py-2.5 pl-4 sm:pl-5">
             <input
               type="checkbox"
               aria-label="Select all shown students"
@@ -240,7 +306,11 @@ function StudentTable({
           </th>
           <th scope="col" className={th}>Student</th>
           <th scope="col" className={cn(th, 'hidden md:table-cell')}>Email</th>
-          <th scope="col" className={th}>Cohort</th>
+          {showCohort && (
+            <th scope="col" className={cn(th, 'hidden sm:table-cell')}>
+              Cohort
+            </th>
+          )}
           <th scope="col" className={th}>Status</th>
           <th scope="col" className={cn(th, 'hidden sm:table-cell')}>Expires</th>
           <th scope="col" className={th}>
@@ -254,18 +324,20 @@ function StudentTable({
           const name = [s.firstname, s.lastname].filter(Boolean).join(' ');
           return (
             <tr key={s.userid} className={cn(selected.has(s.userid) && 'bg-accent-soft/40')}>
-              <td className="py-2.5 pl-4">
+              <td className="py-2.5 pl-4 sm:pl-5">
                 <input type="checkbox" aria-label={`Select ${s.username}`} checked={selected.has(s.userid)} onChange={() => toggle(s.userid)} />
               </td>
               <td className={td}>
                 <span className="data font-medium">{s.username}</span>
                 {name && <span className="block text-ink-2">{name}</span>}
+                {/* Phones drop the Cohort column; keep the fact under the name instead. */}
+                {showCohort && <span className="data block text-xs text-ink-2 sm:hidden">{s.cohort}</span>}
               </td>
               <td className={cn(td, 'hidden text-ink-2 md:table-cell')}>{s.email || '–'}</td>
-              <td className={cn(td, 'data')}>{s.cohort}</td>
+              {showCohort && <td className={cn(td, 'data hidden whitespace-nowrap text-ink-2 sm:table-cell')}>{s.cohort}</td>}
               <td className={cn(td, st.tone)}>{st.label}</td>
               <td className={cn(td, 'hidden whitespace-nowrap sm:table-cell')}>{formatDate(s.expire)}</td>
-              <td className={cn(td, 'whitespace-nowrap text-right')}>
+              <td className={cn(td, 'whitespace-nowrap pr-2 text-right sm:pr-3')}>
                 <ResetPassword s={s} />
                 <DeleteStudent s={s} />
               </td>
@@ -296,8 +368,8 @@ function BulkBar({ userids, cohorts, onDone }: { userids: string[]; cohorts: Coh
   const failed = run.data?.failed ?? [];
 
   return (
-    <div className={cn(panel, 'flex flex-1 flex-wrap items-center gap-2 px-3 py-2')} role="toolbar" aria-label="Selected students">
-      <span className="mr-1 text-sm font-medium">{userids.length} selected</span>
+    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-2 sm:px-5" role="toolbar" aria-label="Selected students">
+      <span className="mr-1 text-sm font-medium tabular-nums">{userids.length} selected</span>
       <Button size="sm" disabled={run.isPending} onClick={() => run.mutate({ enable: true })}>
         Enable
       </Button>

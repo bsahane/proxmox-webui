@@ -1,7 +1,7 @@
 import { getClient, query } from '../database/index.js';
 import { Cancelled, defineJob, type JobContext } from './jobs.js';
 import { pveError, waitTask, type Pve } from './proxmox.js';
-import { LAB_ROLE, LAB_ZONE, QEMU_DISK, inventory, type NodeInfo, type TemplateInfo } from './readiness.js';
+import { LAB_ROLE, LAB_ZONE, fixRole, QEMU_DISK, inventory, type NodeInfo, type TemplateInfo } from './readiness.js';
 import { labMemoryMiB, type BlueprintSpec, type Machine } from './blueprints.js';
 import { settings } from './settings.js';
 
@@ -291,6 +291,9 @@ async function sdnVnets(api: Pve): Promise<{ vnet: string; zone: string; state?:
 }
 
 async function ensureVnet(api: Pve, lab: LabRow) {
+  // A fresh host has no lab zone yet; create it (pending) so the VNet can attach. applySdn commits both.
+  const zones: { zone: string }[] = (await api.get('cluster/sdn/zones', { params: { pending: 1 } })).data.data;
+  if (!zones.some((z) => z.zone === LAB_ZONE)) await api.post('cluster/sdn/zones', form({ zone: LAB_ZONE, type: 'simple' }));
   const v = (await sdnVnets(api)).find((x) => x.vnet === lab.vnet);
   if (v && v.zone !== LAB_ZONE) throw new Error(`VNet ${lab.vnet} already exists in zone ${v.zone}. Rename or remove it in Proxmox, then retry.`);
   if (!v) await api.post('cluster/sdn/vnets', form({ vnet: lab.vnet, zone: LAB_ZONE, alias: lab.pool }));
@@ -406,7 +409,9 @@ async function provision(ctx: JobContext, fresh: boolean) {
         await ctx.step(`${lab.pool}: snapshot ${m.name}`, async () => snapshot(await ctx.api(), lab, m));
       }
       await ctx.step(`${lab.pool}: give ${lab.username} access`, async () => {
-        await (await ctx.api()).put('access/acl', acl(lab));
+        const api = await ctx.api();
+        await fixRole(api); // fresh hosts have no student role yet; creates or corrects it
+        await api.put('access/acl', acl(lab));
       });
       await query(`UPDATE labs SET status = 'ready', blueprint_version = $2 WHERE id = $1`, [lab.id, lab.version]);
     } catch (e) {

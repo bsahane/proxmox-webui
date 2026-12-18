@@ -2,55 +2,16 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
-import { AlertTriangle, Download, Loader2, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Download, Loader2, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
 import { cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Alert, Loading } from '@/pages/Admin';
+import { BLANK, DEFAULT_STARTER, NETWORK, STARTERS, type Draft, type Starter } from '@/lib/blueprint-starters';
 import type { Blueprint, BlueprintCheck, BlueprintSpec } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
-
-/* ── Starters ───────────────────────────────────────────────────────────── */
-
-// Template VMIDs are placeholders: point them at your own templates before provisioning.
-const NETWORK: BlueprintSpec['network'] = { mode: 'isolated', cidr: '172.25.250.0/24', domain: 'lab.example.com', dns: '172.25.250.254', gateway: null };
-const utility = { name: 'utility', template: 9100, ip: '172.25.250.254', cores: 1, memory: 256, extra_disks: [] };
-
-type Draft = { slug: string; name: string; spec: BlueprintSpec };
-
-const STARTERS: Record<string, Draft> = {
-  rhcsa9: {
-    slug: 'rhcsa9',
-    name: 'RHCSA (EX200), RHEL 9',
-    spec: {
-      network: NETWORK,
-      machines: [
-        utility,
-        { name: 'workstation', template: 9001, ip: '172.25.250.9', cores: 2, memory: 4096, extra_disks: [] },
-        { name: 'servera', template: 9000, ip: '172.25.250.10', cores: 2, memory: 2048, extra_disks: [] },
-        { name: 'serverb', template: 9000, ip: null, cores: 2, memory: 2048, extra_disks: [5, 5] },
-      ],
-      clone: 'linked',
-      autostop_minutes: 120,
-    },
-  },
-  rhce9: {
-    slug: 'rhce9',
-    name: 'RHCE (EX294), RHEL 9',
-    spec: {
-      network: NETWORK,
-      machines: [
-        utility,
-        { name: 'control', template: 9000, ip: '172.25.250.20', cores: 2, memory: 2048, extra_disks: [] },
-        ...[1, 2, 3, 4, 5].map((n) => ({ name: `node${n}`, template: 9000, ip: `172.25.250.${20 + n}`, cores: 1, memory: 1024, extra_disks: [] })),
-      ],
-      clone: 'linked',
-      autostop_minutes: 120,
-    },
-  },
-};
 
 function exportBlueprint(b: Draft) {
   const a = document.createElement('a');
@@ -68,6 +29,8 @@ export default function AdminBlueprints() {
   const navigate = useNavigate();
   const list = useQuery({ queryKey: ['blueprints'], queryFn: () => proxmoxApi.blueprints() });
   const [importError, setImportError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const start = (d: Draft) => navigate('/admin/blueprints/new', { state: { slug: d.slug, name: d.name, spec: d.spec } });
 
   if (list.isError)
     return (
@@ -81,14 +44,15 @@ export default function AdminBlueprints() {
     <div className="mt-6 space-y-4">
       <p className="text-ink-2">A blueprint is a course layout: which templates, hostnames and IPs every student’s lab gets.</p>
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" onClick={() => navigate('/admin/blueprints/new', { state: STARTERS.rhcsa9 })}>
-          <Plus aria-hidden /> RHCSA starter
-        </Button>
-        <Button onClick={() => navigate('/admin/blueprints/new', { state: STARTERS.rhce9 })}>
-          <Plus aria-hidden /> RHCE starter
-        </Button>
-        <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md px-4 text-sm font-medium text-ink-2 hover:bg-surface-2 hover:text-ink">
-          <Upload className="h-4 w-4" aria-hidden /> Import JSON
+        {list.data.length > 0 && (
+          <Button variant="primary" aria-expanded={picking} aria-controls="bp-courses" onClick={() => setPicking((p) => !p)}>
+            <Plus aria-hidden /> New blueprint
+            <ChevronDown aria-hidden className={cn('transition-transform duration-150 motion-reduce:transition-none', picking && 'rotate-180')} />
+          </Button>
+        )}
+        <Button asChild>
+          <label className="cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent">
+          <Upload aria-hidden /> Import JSON
           <input
             type="file"
             accept=".json,application/json"
@@ -107,13 +71,14 @@ export default function AdminBlueprints() {
               }
             }}
           />
-        </label>
+          </label>
+        </Button>
       </div>
       {importError && <Alert>{importError}</Alert>}
 
-      {list.data.length === 0 ? (
-        <p className={cn(panel, 'px-5 py-10 text-center text-ink-2')}>No blueprints yet. Start from the RHCSA or RHCE layout and point it at your templates.</p>
-      ) : (
+      {(picking || list.data.length === 0) && <CoursePicker empty={list.data.length === 0} onPick={start} />}
+
+      {list.data.length > 0 && (
         <ul className="space-y-3">
           {list.data.map((b) => (
             <BlueprintCard key={b.id} b={b} />
@@ -121,6 +86,60 @@ export default function AdminBlueprints() {
         </ul>
       )}
     </div>
+  );
+}
+
+const GROUPS: { key: Starter['group']; label: string }[] = [
+  { key: 'core', label: 'RHCSA and RHCE' },
+  { key: 'specialist', label: 'Specialist exams' },
+  { key: 'other', label: 'Your courses' },
+];
+
+/** Inline list of course layouts. Picking one only pre-fills the editor; nothing is saved yet. */
+function CoursePicker({ empty, onPick }: { empty: boolean; onPick: (d: Draft) => void }) {
+  return (
+    <section id="bp-courses" aria-labelledby="bp-courses-title" className={cn(panel, 'overflow-hidden')}>
+      <div className="px-5 pb-3 pt-4">
+        <h2 id="bp-courses-title" className="font-semibold">
+          {empty ? 'No blueprints yet. Start from a course layout' : 'Start from a course layout'}
+        </h2>
+        <p className="mt-1 max-w-prose text-sm text-ink-2">You’ll point each machine at your own templates before anything is saved.</p>
+      </div>
+      {GROUPS.map(({ key, label }) => {
+        const items = STARTERS.filter((s) => s.group === key);
+        if (!items.length) return null;
+        return (
+          <div key={key}>
+            <h3 className="border-t border-line bg-surface-2 px-5 py-1.5 text-xs font-medium text-ink-2">{label}</h3>
+            <ul className="divide-y divide-line">
+              {items.map((s) => (
+                <li key={s.code}>
+                  <button
+                    type="button"
+                    onClick={() => onPick(s)}
+                    className="group grid w-full grid-cols-[4.5rem_1fr_auto] items-baseline gap-x-4 px-5 py-2.5 text-left text-sm transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-offset-[-2px]"
+                  >
+                    <span className="data font-medium text-ink">{s.code}</span>
+                    <span className="min-w-0">
+                      <span className="block font-medium text-ink">{s.title}</span>
+                      <span className="data block truncate text-xs text-ink-2">
+                        {s.spec.machines.length} machines · {gib(s.spec.machines.reduce((n, x) => n + x.memory, 0))} · {s.spec.machines.map((x) => x.name).join(', ')}
+                      </span>
+                    </span>
+                    <ChevronRight aria-hidden className="h-4 w-4 self-center text-ink-2 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-ink motion-reduce:transition-none" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+      <div className="border-t border-line px-5 py-3">
+        <Button size="sm" variant="ghost" className="-ml-3" onClick={() => onPick(BLANK)}>
+          <Plus aria-hidden /> Blank layout
+        </Button>
+      </div>
+    </section>
   );
 }
 
@@ -238,7 +257,7 @@ export function BlueprintEditor() {
     if (!b) return <Alert>That blueprint doesn’t exist any more.</Alert>;
     return <EditorForm key={`${b.id}-${b.version}`} initial={b} id={b.id} />;
   }
-  return <EditorForm initial={fromState ?? STARTERS.rhcsa9} />;
+  return <EditorForm initial={fromState ?? DEFAULT_STARTER} />;
 }
 
 function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
@@ -258,7 +277,15 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
     queryFn: () => proxmoxApi.checkBlueprint(JSON.parse(debounced)),
     placeholderData: keepPreviousData,
   });
-  const templates = useQuery({ queryKey: ['readiness'], queryFn: () => proxmoxApi.readiness() }).data?.templates ?? [];
+  const readiness = useQuery({ queryKey: ['readiness'], queryFn: () => proxmoxApi.readiness() });
+  const templates = readiness.data?.templates ?? [];
+  const missingTemplates = readiness.isSuccess
+    ? [...new Set(spec.machines.map((m) => m.template).filter((t) => Number.isInteger(t) && t >= 100))].filter((t) => !templates.some((x) => x.vmid === t)).sort((a, b) => a - b)
+    : [];
+  // Temporary templates of the old kind (containers, or anything that can't snapshot): the app can rebuild these as VMs.
+  const outdatedTemplates = [...new Set(spec.machines.map((m) => m.template))]
+    .filter((v) => templates.some((t) => t.vmid === v && t.placeholder && (t.type === 'lxc' || !t.linkedClone)))
+    .sort((a, b) => a - b);
 
   const save = useMutation({
     mutationFn: () => (id ? proxmoxApi.updateBlueprint(id, { name, spec }) : proxmoxApi.createBlueprint({ slug, name, spec })),
@@ -405,6 +432,7 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
               <p className="text-ok">Layout is valid.</p>
             )}
             {check.data.warnings.length > 0 && <Issues tone="warn" title="Fix before provisioning" items={check.data.warnings} />}
+            {(missingTemplates.length > 0 || outdatedTemplates.length > 0) && <PlaceholderTemplates spec={spec} missing={missingTemplates} outdated={outdatedTemplates} />}
             <CheckSummary c={check.data} />
           </div>
         )}
@@ -439,6 +467,90 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
 }
 
 /* ── Bits ───────────────────────────────────────────────────────────────── */
+
+const vmidList = (ids: number[]) =>
+  ids.map((v, i) => (
+    <span key={v}>
+      {i > 0 && (i === ids.length - 1 ? ' and ' : ', ')}
+      <span className="data text-ink">{v}</span>
+    </span>
+  ));
+
+/** Offers to build (or rebuild) temporary VM templates, then follows the job inline so the unsaved form stays put. */
+function PlaceholderTemplates({ spec, missing, outdated }: { spec: BlueprintSpec; missing: number[]; outdated: number[] }) {
+  const qc = useQueryClient();
+  const start = useMutation({ mutationFn: () => proxmoxApi.createPlaceholderTemplates(spec) });
+  const jobId = start.data?.jobId;
+  const job = useQuery({
+    queryKey: ['job', jobId],
+    queryFn: () => proxmoxApi.job(jobId!),
+    enabled: Boolean(jobId),
+    refetchInterval: (q) => (q.state.data && ['done', 'failed', 'cancelled', 'waiting_for_admin'].includes(q.state.data.status) ? false : 2000),
+  });
+  const status = job.data?.status;
+  useEffect(() => {
+    if (status === 'done') {
+      qc.invalidateQueries({ queryKey: ['readiness'] });
+      qc.invalidateQueries({ queryKey: ['blueprint-check'] });
+    }
+  }, [status, qc]);
+
+  const running = start.isPending || Boolean(jobId && (!status || status === 'queued' || status === 'running'));
+  const doneSteps = job.data?.steps.filter((s) => s.status === 'done').length ?? 0;
+  const current = job.data?.steps.find((s) => s.status === 'running');
+
+  const count = missing.length + outdated.length;
+  const onlyOutdated = missing.length === 0;
+
+  return (
+    <div className="rounded-md border border-line px-3 py-3">
+      <p className="font-medium">{onlyOutdated ? 'Rebuild the temporary templates as VMs' : 'No templates yet? Use temporary VMs'}</p>
+      <p className="mt-1 max-w-prose text-ink-2">
+        {missing.length > 0 && <>Creates a small Rocky Linux 9 VM at {vmidList(missing)}</>}
+        {missing.length > 0 && outdated.length > 0 && ', and replaces the temporary containers at '}
+        {onlyOutdated && <>Replaces the temporary containers at {vmidList(outdated)} with small Rocky Linux 9 VMs</>}
+        {!onlyOutdated && outdated.length > 0 && vmidList(outdated)}, then turns each into a template. VM disks snapshot on any storage, so labs get their Rebuild point, and
+        students get a real kernel for disk, LVM and SELinux tasks. Root password is <span className="data text-ink">redhat</span>.
+      </p>
+      <p className="mt-1 max-w-prose text-ink-2">
+        The node downloads the Rocky Linux 9 cloud image once (about 600 MB), so it needs internet access. Swap in your real RHEL templates before a full practice exam.
+      </p>
+
+      {start.isError && <Alert>{explain(start.error)}</Alert>}
+      {status === 'done' && (
+        <p role="status" className="mt-3 text-ok">
+          Templates ready on <span className="data">{start.data?.node}</span> (storage <span className="data">{start.data?.storage}</span>). The check above updates in a moment.
+          {start.data?.enabledImportOn && <> Disk imports are now allowed on <span className="data">{start.data.enabledImportOn}</span>.</>}
+        </p>
+      )}
+      {(status === 'failed' || status === 'waiting_for_admin' || status === 'cancelled') && (
+        <Alert>
+          {job.data?.error ?? 'The job stopped.'}{' '}
+          <Link to="/admin/jobs" target="_blank" className="underline">
+            Open Jobs to resume it
+          </Link>
+          .
+        </Alert>
+      )}
+
+      {status !== 'done' && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button type="button" size="sm" onClick={() => start.mutate()} disabled={running}>
+            {running ? <Loader2 className="animate-spin" aria-hidden /> : <Plus aria-hidden />}
+            {running ? 'Working…' : onlyOutdated ? `Replace ${count} with VMs` : `Create ${count} temporary template${count === 1 ? '' : 's'}`}
+          </Button>
+          {running && jobId && (
+            <span role="status" className="text-ink-2">
+              {current ? current.label : 'Queued'}
+              {job.data && job.data.steps.length > 0 && <span className="data"> · {doneSteps} done</span>}
+              {start.data?.download && doneSteps === 0 && ' (the image download takes a few minutes)'}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Panel({ title, help, children }: { title: string; help?: string; children: ReactNode }) {
   return (

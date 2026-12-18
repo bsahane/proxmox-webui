@@ -159,7 +159,12 @@ export function templateWarnings(s: BlueprintSpec, templates: TemplateInfo[]): s
     nodes.add(t.node);
     if (t.type === 'lxc' && m.extra_disks.length) w.push(`${m.name}: extra disks only apply to VMs; ${t.name} is a container.`);
     if (t.type === 'qemu' && m.ip && t.cloudinit === false) w.push(`${m.name}: ${t.name} has no cloud-init drive, so its IP can’t be set.`);
-    if (t.type === 'lxc' && !t.linkedClone) w.push(`${m.name}: ${t.name} is a container on storage without snapshots, so its lab can’t be provisioned (no Rebuild point). Use a VM, or move it to LVM-thin or ZFS.`);
+    if (t.type === 'lxc' && !t.linkedClone)
+      w.push(
+        t.placeholder
+          ? `${m.name}: ${t.name} is a temporary container on storage without snapshots, so its lab can’t be provisioned. Replace it with a VM below.`
+          : `${m.name}: ${t.name} is a container on storage without snapshots, so its lab can’t be provisioned (no Rebuild point). Use a VM, or move it to LVM-thin or ZFS.`,
+      );
     else if (s.clone === 'linked' && !t.linkedClone) w.push(`${m.name}: ${t.name}’s storage can’t make linked clones; each lab gets full copies.`);
   }
   if (nodes.size > 1) w.push(`Templates are spread over ${[...nodes].join(', ')}; every machine of a lab must live on one node.`);

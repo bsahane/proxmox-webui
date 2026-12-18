@@ -220,6 +220,10 @@
   h2 {
     font-family: var(--font-display), 'Red Hat Text', ui-sans-serif, system-ui, sans-serif;
     letter-spacing: var(--heading-tracking);
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
   }
   /* Beats the font-semibold utility on page headings, so each theme sets its own heading weight. */
   [data-theme] h1 {

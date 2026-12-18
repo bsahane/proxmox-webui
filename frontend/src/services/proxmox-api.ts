@@ -294,6 +294,15 @@ export const proxmoxApi = {
     return (await adminApi.post('labs/actions', { ids, action, ...opts })).data;
   },
 
+  /** Starts a job that builds small Rocky 9 VM stand-ins for the layout's missing templates. */
+  async createPlaceholderTemplates(spec: BlueprintSpec): Promise<{ jobId: string; node: string; vmids: number[]; storage: string; download: boolean; enabledImportOn: string | null; replaced: number[]; password: string }> {
+    return (await adminApi.post('blueprints/placeholder-templates', { spec })).data;
+  },
+
+  async job(id: string): Promise<Job> {
+    return (await adminApi.get<Job>(`jobs/${id}`)).data;
+  },
+
   async jobs(): Promise<Job[]> {
     return (await adminApi.get<Job[]>('jobs')).data;
   },

@@ -77,6 +77,8 @@ export interface TemplateInfo {
   linkedClone: boolean;
   agent: boolean | null;
   cloudinit: boolean | null;
+  /** Made by "Create temporary templates"; the app may replace it. */
+  placeholder?: boolean;
 }
 
 export interface NodeInfo {

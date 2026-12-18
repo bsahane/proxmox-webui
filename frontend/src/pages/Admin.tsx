@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Check, Loader2 } from 'lucide-react';
+import { AlertCircle, Check, ChevronRight, Copy, ExternalLink, Loader2 } from 'lucide-react';
 import { Masthead } from '@/components/masthead';
 import { Button } from '@/components/ui/button';
 import { useIsAdmin } from '@/lib/lab';
@@ -17,7 +17,7 @@ export default function AdminLayout() {
 
   const tab = ({ isActive }: { isActive: boolean }) =>
     cn(
-      'relative -mb-px flex h-10 shrink-0 items-center px-1 text-sm font-medium transition-colors',
+      'relative flex h-10 shrink-0 items-center px-1 text-sm font-medium transition-colors',
       isActive ? 'text-ink after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent' : 'text-ink-2 hover:text-ink',
     );
 
@@ -26,7 +26,7 @@ export default function AdminLayout() {
       <Masthead />
       <main className="mx-auto max-w-4xl px-4 pb-16 pt-8 sm:px-6">
         <h1 className="text-2xl font-semibold tracking-tight">Admin</h1>
-        <nav className="mt-4 flex gap-6 overflow-x-auto border-b border-line" aria-label="Admin">
+        <nav className="mt-4 flex gap-6 overflow-x-auto overflow-y-hidden border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Admin">
           <NavLink to="/admin" end className={tab}>
             Overview
           </NavLink>
@@ -97,21 +97,77 @@ function HostSection({ s }: { s: Settings }) {
   );
 }
 
+const TOKEN_SHELL = `pveum role add ExamLabAutostop --privs "VM.Audit VM.PowerMgmt"
+pveum user add autostop@pve --comment "Exam Lab auto-stop"
+pveum acl modify /vms --users autostop@pve --roles ExamLabAutostop
+pveum user token add autostop@pve scheduler --privsep 0`;
+
 function TokenSection({ s }: { s: Settings }) {
   const [token, setToken] = useState('');
   const save = useSave();
+  const pveUrl = `https://${s.host}:${s.port}`;
   return (
     <Section
       title="Auto-stop API token"
       current={s.tokenId ? <span className="data">{s.tokenId}</span> : <span className="text-warn-ink">Not set: auto-stop is off</span>}
       help={
         <>
-          Shuts labs down when a student’s timer runs out or a lab’s end date passes, even with no browser open. Create one in Proxmox under Datacenter →
-          Permissions → API Tokens and give it <span className="data">VM.PowerMgmt</span> and <span className="data">VM.Audit</span> on{' '}
-          <span className="data">/vms</span> (Audit lets it find the machines of ended labs).
+          Shuts labs down when a student’s timer runs out or a lab’s end date passes, even with no browser open. The token only needs{' '}
+          <span className="data">VM.Audit</span> (to find lab machines) and <span className="data">VM.PowerMgmt</span> (to shut them down) on{' '}
+          <span className="data">/vms</span>.
         </>
       }
     >
+      <details className="group mb-5 rounded-md border border-line" open={!s.tokenId}>
+        <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 text-sm font-medium text-ink hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
+          <ChevronRight aria-hidden className="h-4 w-4 text-ink-2 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
+          How to create the token
+          <span className="ml-auto text-xs font-normal text-ink-2">about 3 minutes</span>
+        </summary>
+        <div className="space-y-5 border-t border-line px-4 py-4 text-sm">
+          <div>
+            <h3 className="font-medium">In the Proxmox web interface</h3>
+            <ol className="mt-2 space-y-3">
+              <Step n={1} title="Sign in to Proxmox as root@pam">
+                Open{' '}
+                <a href={pveUrl} target="_blank" rel="noreferrer" className="data inline-flex items-center gap-1 text-accent underline underline-offset-2">
+                  {pveUrl}
+                  <ExternalLink aria-hidden className="h-3 w-3" />
+                </a>{' '}
+                in a new tab.
+              </Step>
+              <Step n={2} title="Create a role with just two privileges">
+                <Path>Datacenter → Permissions → Roles → Create</Path>. Name <Code>ExamLabAutostop</Code>, privileges <Code>VM.Audit</Code> and <Code>VM.PowerMgmt</Code>.
+              </Step>
+              <Step n={3} title="Create a user for the scheduler">
+                <Path>Datacenter → Permissions → Users → Add</Path>. User name <Code>autostop</Code>, realm <Code>Proxmox VE authentication server</Code>. Give it any long
+                password; nobody signs in with it.
+              </Step>
+              <Step n={4} title="Let that user power lab machines">
+                <Path>Datacenter → Permissions → Add → User Permission</Path>. Path <Code>/vms</Code>, user <Code>autostop@pve</Code>, role <Code>ExamLabAutostop</Code>,{' '}
+                <em>Propagate</em> ticked.
+              </Step>
+              <Step n={5} title="Create the API token">
+                <Path>Datacenter → Permissions → API Tokens → Add</Path>. User <Code>autostop@pve</Code>, Token ID <Code>scheduler</Code>, and{' '}
+                <strong>untick Privilege Separation</strong> so the token gets the user’s permission. Leave Expire empty.
+              </Step>
+              <Step n={6} title="Copy the secret straight away">
+                Proxmox shows the secret only once. Paste it below in this form:
+                <span className="data mt-1.5 block rounded bg-surface-2 px-2 py-1 text-xs">
+                  autostop@pve!scheduler=<span className="text-ink-2">the-secret-uuid</span>
+                </span>
+              </Step>
+            </ol>
+          </div>
+          <div>
+            <h3 className="font-medium">Or from a shell on the Proxmox node</h3>
+            <p className="mt-1 text-ink-2">
+              Does steps 2 to 5 in one go. The last command prints a <Code>value</Code>: that’s the secret.
+            </p>
+            <CopyBlock text={TOKEN_SHELL} />
+          </div>
+        </div>
+      </details>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -130,10 +186,15 @@ function TokenSection({ s }: { s: Settings }) {
             placeholder="autostop@pve!scheduler=xxxxxxxx-xxxx-…"
             autoComplete="off"
             spellCheck={false}
+            aria-describedby="token-hint"
             value={token}
-            onChange={(e) => setToken(e.target.value)}
+            // Tolerate a pasted "PVEAPIToken=" header prefix and stray whitespace.
+            onChange={(e) => setToken(e.target.value.replace(/^\s*PVEAPIToken=/i, '').replace(/\s+/g, ''))}
             required
           />
+          <p id="token-hint" className="mt-1 text-xs text-ink-2">
+            Token ID, an equals sign, then the secret. Saving checks it signs in and has both privileges on /vms.
+          </p>
         </div>
         <Status save={save} />
         <div className="flex gap-2">
@@ -295,6 +356,53 @@ export function HostForm({
 }
 
 /* ── Bits ───────────────────────────────────────────────────────────────── */
+
+function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <li className="grid grid-cols-[1.5rem_1fr] gap-x-2">
+      <span aria-hidden className="data flex h-6 w-6 items-center justify-center rounded-full border border-line text-xs text-ink-2">
+        {n}
+      </span>
+      <div>
+        <p className="font-medium text-ink">
+          <span className="sr-only">Step {n}: </span>
+          {title}
+        </p>
+        <p className="mt-0.5 text-ink-2">{children}</p>
+      </div>
+    </li>
+  );
+}
+
+const Code = ({ children }: { children: ReactNode }) => <span className="data rounded bg-surface-2 px-1 py-px text-[0.8125rem] text-ink">{children}</span>;
+const Path = ({ children }: { children: ReactNode }) => <span className="font-medium text-ink">{children}</span>;
+
+function CopyBlock({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="relative mt-2">
+      <pre className="data overflow-x-auto rounded-md bg-surface-2 py-3 pl-3 pr-20 text-xs leading-relaxed text-ink">{text}</pre>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="absolute right-1.5 top-1.5"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          } catch {
+            /* clipboard blocked (plain http): the text is still selectable */
+          }
+        }}
+      >
+        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+        <span aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
+      </Button>
+    </div>
+  );
+}
 
 function useSave() {
   const qc = useQueryClient();
