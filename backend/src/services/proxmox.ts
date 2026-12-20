@@ -25,7 +25,8 @@ async function can(api: ReturnType<typeof pve>, ticket: string, path: string, pr
       params: { path },
       headers: { Cookie: `PVEAuthCookie=${encodeURIComponent(ticket)}` },
     });
-    return Boolean(res.data?.data?.[path]?.[priv]);
+    // The value is the propagate flag (0 or 1), not a yes/no: a privilege inherited from a pool comes back as 0.
+    return res.data?.data?.[path]?.[priv] !== undefined;
   } catch {
     return false;
   }
@@ -141,7 +142,7 @@ export async function checkToken(token: string): Promise<string> {
   } catch {
     // Older Proxmox may refuse this for tokens; fall through and report everything as missing.
   }
-  const missing = TOKEN_PRIVS.filter((p) => !perms[p]);
+  const missing = TOKEN_PRIVS.filter((p) => !(p in perms)); // values are propagate flags; 0 still means held
   if (missing.length)
     throw new Error(
       `The token signs in but is missing ${missing.join(' and ')} on /vms. Give its user a role with VM.Audit and VM.PowerMgmt on /vms. ` +

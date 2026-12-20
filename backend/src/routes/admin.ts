@@ -9,7 +9,7 @@ import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
 import { fixRole, fixZone, inventory, readiness } from '../services/readiness.js';
 import { PLACEHOLDER_PASSWORD, planPlaceholders } from '../services/placeholders.js';
 import {
-  SLUG_RE, capacity, deleteBlueprint, getBlueprint, insertBlueprint, labMemoryMiB, listBlueprints, normalizeSpec, specErrors,
+  SLUG_RE, capacity, deleteBlueprint, getBlueprint, insertBlueprint, labMemoryMiB, listBlueprints, normalizeSpec, resolveLabNetwork, specErrors,
   templateWarnings, updateBlueprint,
 } from '../services/blueprints.js';
 import {
@@ -334,14 +334,19 @@ adminRouter.get('/labs', wrap(async (_req, res) => {
   const vmids = [...pools.values()].flat().map((g) => g.vmid);
   const stops = new Map((await AutoStopScheduleModel.getPendingFor(vmids)).map((s) => [s.vmid, new Date(s.stop_at).getTime()]));
   res.json(
-    labs.map((l) => {
+    labs.map(({ spec, ...l }) => {
       const guests = pools.get(l.pool) ?? [];
       const due = guests.map((g) => stops.get(g.vmid)).filter((t): t is number => t !== undefined);
+      const resolved = resolveLabNetwork(spec, l.subnet_index);
+      const ipByName = new Map(resolved.machines.map((m) => [m.name, m.ip]));
       return {
         ...l,
+        network: resolved.network,
         cohort: cohorts.get(l.username) ?? null,
         autostop_at: due.length ? new Date(Math.min(...due)).toISOString() : null,
-        machines: guests.map(({ vmid, name, type, status, node }) => ({ vmid, name, type, status, node })).sort((a, b) => a.vmid - b.vmid),
+        machines: guests
+          .map(({ vmid, name, type, status, node }) => ({ vmid, name, type, status, node, ip: ipByName.get(name) ?? null }))
+          .sort((a, b) => a.vmid - b.vmid),
       };
     }),
   );

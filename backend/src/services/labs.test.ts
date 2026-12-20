@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { editNic, expiredLabs, machineConfig, placeLabs, poolName, vnetId } from './labs.js';
+import { applySdn, editNic, ensureVnet, expiredLabs, machineConfig, placeLabs, poolName, removeVnet, vnetId } from './labs.js';
 import { normalizeSpec } from './blueprints.js';
 import type { NodeInfo, TemplateInfo } from './readiness.js';
 
@@ -131,4 +131,150 @@ test('expiredLabs: stop from the end date on, delete from end + grace on, never 
   assert.deepEqual(run([lab({ ...offered, job_created_at: new Date(end - day).toISOString() })], end + 9 * day).del, [1]);
   // Grace 0 (testing): delete as soon as it ends.
   assert.deepEqual(expiredLabs([lab()], end, 0).toDelete.map((l) => l.id), [1]);
+});
+
+test('per_student machineConfig assigns shifted student IPs and strips inherited DHCP when ip is null', () => {
+  const pdf = normalizeSpec({
+    network: {
+      mode: 'isolated',
+      addressing: 'per_student',
+      cidr: '172.24.0.0/24',
+      domain: 'domain0.example.com',
+      dns: '172.24.0.254',
+      gateway: '172.24.0.254',
+    },
+    machines: [
+      { name: 'utility', template: 9100, ip: '172.24.0.100', cores: 1, memory: 512 },
+      { name: 'node1', template: 9000, ip: '172.24.0.110', cores: 2, memory: 2048 },
+      { name: 'node2', template: 9000, ip: null, cores: 2, memory: 2048 },
+    ],
+  });
+
+  const s1 = machineConfig({
+    type: 'qemu',
+    current: { net0: 'virtio=AA:BB:CC:DD:EE:01,bridge=vmbr0', ipconfig0: 'ip=dhcp' },
+    template: {},
+    machine: pdf.machines[1],
+    spec: pdf,
+    vnet: 'l0001',
+    slug: 'ex200',
+    subnetIndex: 0,
+  });
+  assert.equal(s1.params.ipconfig0, 'ip=172.24.0.110/24,gw=172.24.0.254');
+  assert.equal(s1.params.nameserver, '172.24.0.254');
+  assert.equal(s1.params.searchdomain, 'domain0.example.com');
+  assert.deepEqual(s1.remove, []);
+
+  const s2 = machineConfig({
+    type: 'qemu',
+    current: { net0: 'virtio=AA:BB:CC:DD:EE:02,bridge=vmbr0', ipconfig0: 'ip=dhcp' },
+    template: {},
+    machine: pdf.machines[1],
+    spec: pdf,
+    vnet: 'l0002',
+    slug: 'ex200',
+    subnetIndex: 1,
+  });
+  assert.equal(s2.params.ipconfig0, 'ip=172.24.1.110/24,gw=172.24.1.254');
+  assert.equal(s2.params.nameserver, '172.24.1.254');
+  assert.equal(s2.params.searchdomain, 'domain1.example.com');
+
+  // Unconfigured machine strips inherited ipconfig0/nameserver/searchdomain from template.
+  const unconf = machineConfig({
+    type: 'qemu',
+    current: { net0: 'virtio,bridge=vmbr0', ipconfig0: 'ip=dhcp', nameserver: '1.1.1.1', searchdomain: 'old.local' },
+    template: {},
+    machine: pdf.machines[2],
+    spec: pdf,
+    vnet: 'l0002',
+    slug: 'ex200',
+    subnetIndex: 1,
+  });
+  assert.equal(unconf.params.ipconfig0, undefined);
+  assert.deepEqual(unconf.remove.sort(), ['ipconfig0', 'nameserver', 'searchdomain']);
+
+  // LXC unconfigured machine strips ip/gw from net0.
+  const unconfCt = machineConfig({
+    type: 'lxc',
+    current: { net0: 'name=eth0,bridge=vmbr0,ip=dhcp,gw=10.0.0.1' },
+    template: {},
+    machine: pdf.machines[2],
+    spec: pdf,
+    vnet: 'l0002',
+    slug: 'ex200',
+    subnetIndex: 1,
+  });
+  assert.equal(unconfCt.params.net0, 'name=eth0,bridge=l0002');
+});
+
+test('ensureVnet attaches per-student SDN subnet + gateway and removeVnet deletes subnets before VNet', async () => {
+  const calls: { method: string; path: string; body?: string }[] = [];
+  const vnets: { vnet: string; zone: string; state?: string }[] = [];
+  const subnets = new Map<string, { id: string; subnet: string; gateway?: string; snat?: number; state?: string }[]>();
+
+  const api = {
+    get: async (path: string) => {
+      if (path === 'cluster/sdn/zones') return { data: { data: [{ zone: 'examlab', type: 'simple' }] } };
+      if (path === 'cluster/sdn/vnets') return { data: { data: vnets } };
+      const m = /^cluster\/sdn\/vnets\/([^/]+)\/subnets$/.exec(path);
+      if (m) return { data: { data: subnets.get(m[1]) ?? [] } };
+      throw new Error(`unexpected GET ${path}`);
+    },
+    post: async (path: string, body: URLSearchParams) => {
+      calls.push({ method: 'POST', path, body: body.toString() });
+      if (path === 'cluster/sdn/vnets') {
+        vnets.push({ vnet: body.get('vnet')!, zone: body.get('zone')!, state: 'new' });
+      }
+      const m = /^cluster\/sdn\/vnets\/([^/]+)\/subnets$/.exec(path);
+      if (m) {
+        const cidr = body.get('subnet')!;
+        const id = `examlab-${cidr.replace('/', '-')}`;
+        subnets.set(m[1], [
+          ...(subnets.get(m[1]) ?? []),
+          { id, subnet: cidr, gateway: body.get('gateway') ?? undefined, snat: Number(body.get('snat') ?? 0), state: 'new' },
+        ]);
+      }
+      return { data: { data: null } };
+    },
+    put: async (path: string) => {
+      calls.push({ method: 'PUT', path });
+      return { data: { data: null } };
+    },
+    delete: async (path: string) => {
+      calls.push({ method: 'DELETE', path });
+      return { data: { data: null } };
+    },
+  } as any;
+
+  const pdf = normalizeSpec({
+    network: {
+      mode: 'nat',
+      addressing: 'per_student',
+      cidr: '172.24.0.0/24',
+      domain: 'domain0.example.com',
+      dns: '172.24.0.254',
+      gateway: '172.24.0.254',
+    },
+    machines: [{ name: 'node1', template: 9000, ip: '172.24.0.110', cores: 2, memory: 2048 }],
+  });
+
+  await ensureVnet(api, { vnet: 'l0002', pool: 'gsahane-ex200', subnet_index: 1, spec: pdf });
+  assert.deepEqual(calls, [
+    { method: 'POST', path: 'cluster/sdn/vnets', body: 'vnet=l0002&zone=examlab&alias=gsahane-ex200' },
+    { method: 'POST', path: 'cluster/sdn/vnets/l0002/subnets', body: 'subnet=172.24.1.0%2F24&type=subnet&gateway=172.24.1.254&snat=1' },
+  ]);
+
+  // applySdn detects pending subnet even if the VNet itself has no pending state.
+  vnets[0].state = undefined;
+  calls.length = 0;
+  await applySdn(api);
+  assert.deepEqual(calls, [{ method: 'PUT', path: 'cluster/sdn' }]);
+
+  // removeVnet removes the subnet first, then the VNet.
+  calls.length = 0;
+  await removeVnet(api, { vnet: 'l0002' });
+  assert.deepEqual(calls, [
+    { method: 'DELETE', path: 'cluster/sdn/vnets/l0002/subnets/examlab-172.24.1.0-24' },
+    { method: 'DELETE', path: 'cluster/sdn/vnets/l0002' },
+  ]);
 });

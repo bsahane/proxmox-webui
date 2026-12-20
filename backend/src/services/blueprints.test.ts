@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { capacity, normalizeSpec, parseCidr, specErrors, templateWarnings } from './blueprints.js';
+import { allocateSubnetIndex, capacity, normalizeSpec, parseCidr, resolveLabNetwork, shiftDomain, specErrors, templateWarnings } from './blueprints.js';
 import type { NodeInfo, TemplateInfo } from './readiness.js';
 
 const base = () =>
@@ -62,4 +62,56 @@ test('capacity counts whole labs by memory and knows where the templates are', (
   assert.equal(c.fitsEmpty, 3); // 15.5 GiB total
   assert.equal(c.templatesHere, true);
   assert.equal(capacity(s, [], nodes)[0].templatesHere, false);
+});
+
+test('per_student addressing shifts CIDR, IPs, gateway, DNS and domain per student (RHCSA-9 PDF layout)', () => {
+  const pdf = normalizeSpec({
+    network: {
+      mode: 'isolated',
+      addressing: 'per_student',
+      cidr: '172.24.0.0/24',
+      domain: 'domain0.example.com',
+      dns: '172.24.0.254',
+      gateway: '172.24.0.254',
+    },
+    machines: [
+      { name: 'utility', template: 9100, ip: '172.24.0.100', cores: 1, memory: 512 },
+      { name: 'node1', template: 9000, ip: '172.24.0.110', cores: 2, memory: 2048 },
+      { name: 'node2', template: 9000, ip: '172.24.0.111', cores: 2, memory: 2048, extra_disks: [5, 5] },
+    ],
+  });
+  assert.deepEqual(specErrors(pdf), []);
+
+  const s0 = resolveLabNetwork(pdf, 0);
+  assert.equal(s0.network.cidr, '172.24.0.0/24');
+  assert.equal(s0.network.domain, 'domain0.example.com');
+  assert.equal(s0.network.gateway, '172.24.0.254');
+  assert.equal(s0.network.dns, '172.24.0.254');
+  assert.deepEqual(s0.machines.map((m) => m.ip), ['172.24.0.100', '172.24.0.110', '172.24.0.111']);
+
+  const s1 = resolveLabNetwork(pdf, 1);
+  assert.equal(s1.network.cidr, '172.24.1.0/24');
+  assert.equal(s1.network.domain, 'domain1.example.com');
+  assert.equal(s1.network.gateway, '172.24.1.254');
+  assert.equal(s1.network.dns, '172.24.1.254');
+  assert.deepEqual(s1.machines.map((m) => m.ip), ['172.24.1.100', '172.24.1.110', '172.24.1.111']);
+
+  assert.equal(shiftDomain('domain{n}.example.com', 5), 'domain5.example.com');
+  assert.equal(shiftDomain('lab.example.com', 5), 'lab.example.com');
+
+  // Shared mode keeps the exact CIDR/IPs regardless of subnetIndex.
+  const shared = resolveLabNetwork(base(), 3);
+  assert.equal(shared.network.cidr, '172.25.250.0/24');
+  assert.equal(shared.machines[1].ip, '172.25.250.10');
+
+  // In per_student mode, a machine cannot reuse the Proxmox VNet gateway IP.
+  pdf.machines[0].ip = '172.24.0.254';
+  assert.match(specErrors(pdf).join('\n'), /matches the gateway/);
+});
+
+test('allocateSubnetIndex picks the lowest non-overlapping subnet index', () => {
+  assert.equal(allocateSubnetIndex('172.24.0.0/24', []), 0);
+  assert.equal(allocateSubnetIndex('172.24.0.0/24', ['172.24.0.0/24']), 1);
+  assert.equal(allocateSubnetIndex('172.24.0.0/24', ['172.24.0.0/24', '172.24.2.0/24']), 1);
+  assert.equal(allocateSubnetIndex('172.24.0.0/24', ['172.24.0.0/23']), 2);
 });

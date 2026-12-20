@@ -10,6 +10,7 @@ import { autoStopRouter } from './routes/autoStop.js';
 import { healthRouter } from './routes/health.js';
 import { settingsRouter, upstream } from './routes/settings.js';
 import { adminRouter } from './routes/admin.js';
+import { labsRouter } from './routes/labs.js';
 import { loadSettings, settings } from './services/settings.js';
 import { initDatabase } from './database/index.js';
 import { startAutoStopScheduler } from './services/scheduler.js';
@@ -57,6 +58,7 @@ app.use('/api/', limiter);
 // Routes
 app.use('/health', healthRouter);
 app.use('/api/autostop', autoStopRouter);
+app.use('/api/labs', labsRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/admin', adminRouter);
 // nginx asks this on every Proxmox request; nginx only exposes /api/, so it stays internal.

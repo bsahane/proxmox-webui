@@ -147,11 +147,34 @@ export interface BlueprintMachine {
   extra_disks: number[]; // GiB
 }
 
+export type NetworkAddressing = 'per_student' | 'shared';
+
+export interface BlueprintNetwork {
+  mode: 'isolated' | 'nat';
+  addressing?: NetworkAddressing;
+  cidr: string;
+  domain: string;
+  dns: string | null;
+  gateway: string | null;
+}
+
 export interface BlueprintSpec {
-  network: { mode: 'isolated' | 'nat'; cidr: string; domain: string; dns: string | null; gateway: string | null };
+  network: BlueprintNetwork;
   machines: BlueprintMachine[];
   clone: 'linked' | 'full';
   autostop_minutes: number;
+}
+
+/** GET /api/labs/networks: resolved per-student network & machine IPs for one pool. */
+export interface LabNetwork {
+  cidr: string;
+  domain: string;
+  dns: string | null;
+  gateway: string | null;
+  mode: 'isolated' | 'nat';
+  addressing: NetworkAddressing;
+  subnetIndex: number;
+  machines: Record<string, string | null>;
 }
 
 export interface Blueprint {
@@ -185,6 +208,8 @@ export interface Lab {
   blueprint_name: string;
   pool: string;
   vnet: string;
+  subnet_index: number;
+  network: BlueprintNetwork & { addressing: NetworkAddressing };
   node: string;
   status: LabStatus;
   job_id: string | null;
@@ -196,7 +221,7 @@ export interface Lab {
   autostop_at: string | null;
   /** When the lab ends: machines are shut down then, and deletion is offered a grace period later. */
   ends_at: string | null;
-  machines: { vmid: number; name: string; type: 'qemu' | 'lxc'; status: string; node: string }[];
+  machines: { vmid: number; name: string; type: 'qemu' | 'lxc'; status: string; node: string; ip: string | null }[];
 }
 
 export type LabAction = 'destroy' | 'reprovision' | 'start' | 'stop' | 'rebuild' | 'autostop' | 'setEnd';

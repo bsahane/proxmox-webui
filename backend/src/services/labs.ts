@@ -2,13 +2,14 @@ import { getClient, query } from '../database/index.js';
 import { Cancelled, defineJob, type JobContext } from './jobs.js';
 import { pveError, waitTask, type Pve } from './proxmox.js';
 import { LAB_ROLE, LAB_ZONE, fixRole, QEMU_DISK, inventory, type NodeInfo, type TemplateInfo } from './readiness.js';
-import { labMemoryMiB, type BlueprintSpec, type Machine } from './blueprints.js';
+import { allocateSubnetIndex, labMemoryMiB, resolveLabNetwork, type BlueprintSpec, type Machine } from './blueprints.js';
 import { settings } from './settings.js';
 
 /**
  * A lab is one blueprint cloned for one student: a Proxmox pool `<user>-<slug>` holding the
- * machines, its own SDN VNet (no subnet, no gateway: a bare layer-2 switch the host can't route),
- * and a LabStudent ACL on the pool. Every step below is "ensure", so a resumed job re-runs safely.
+ * machines, its own SDN VNet (either with a per-student subnet/gateway like 172.24.<n>.0/24 or a
+ * bare layer-2 switch in shared mode), and a LabStudent ACL on the pool. Every step below is
+ * "ensure", so a resumed job re-runs safely.
  */
 
 export const LAB_TAG = 'examlab';
@@ -22,6 +23,7 @@ export interface Lab {
   blueprint_version: number;
   pool: string;
   vnet: string;
+  subnet_index: number;
   node: string;
   status: 'provisioning' | 'ready' | 'failed' | 'destroying';
   job_id: string | null;
@@ -32,6 +34,7 @@ export interface Lab {
 type LabRow = Lab & { slug: string; spec: BlueprintSpec; version: number };
 type Guest = { vmid: number; node: string; type: 'qemu' | 'lxc'; name: string; status: string; tags?: string; pool?: string; template?: number };
 type Config = Record<string, string | number | undefined>;
+type SdnSubnet = { id: string; subnet: string; gateway?: string; snat?: number; state?: string };
 
 const form = (o: Record<string, string>) => new URLSearchParams(o);
 const MiB = 1024 * 1024;
@@ -56,7 +59,8 @@ export function editNic(net: string | undefined, fallback: string, set: Record<s
 
 /**
  * The config to PUT on a fresh clone: lab VNet on net0 and nothing else (a template NIC left on
- * the LAN would break isolation), size, tags, IP when the blueprint sets one, missing extra disks.
+ * the LAN would break isolation), size, tags, static IP resolved for the student's subnet when
+ * set (and inherited template DHCP/IP stripped when null), missing extra disks.
  */
 export function machineConfig(opts: {
   type: 'qemu' | 'lxc';
@@ -66,12 +70,16 @@ export function machineConfig(opts: {
   spec: BlueprintSpec;
   vnet: string;
   slug: string;
+  subnetIndex?: number;
 }): { params: Record<string, string>; remove: string[] } {
-  const { type, current, template, machine: m, spec, vnet, slug } = opts;
-  const net = spec.network;
+  const { type, current, template, machine: rawMachine, spec, vnet, slug, subnetIndex = 0 } = opts;
+  const resolved = resolveLabNetwork(spec, subnetIndex);
+  const net = resolved.network;
+  const m = resolved.machines.find((x) => x.name === rawMachine.name) ?? rawMachine;
   const prefix = net.cidr.split('/')[1];
   const gw = net.gateway && net.gateway !== m.ip ? net.gateway : null;
-  const uplink = net.mode === 'nat' && m.ip !== null && m.ip === net.gateway;
+  // In per_student mode Proxmox SDN handles SNAT directly on the VNet subnet; only shared mode bridges a gateway VM to vmbr0.
+  const uplink = net.addressing === 'shared' && net.mode === 'nat' && m.ip !== null && m.ip === net.gateway;
   const params: Record<string, string> = { cores: String(m.cores), memory: String(m.memory), tags: `${LAB_TAG};${slug}` };
 
   if (type === 'qemu') {
@@ -79,7 +87,7 @@ export function machineConfig(opts: {
     if (m.ip) params.ipconfig0 = `ip=${m.ip}/${prefix}${gw ? `,gw=${gw}` : ''}`;
     if (uplink) Object.assign(params, { net1: `virtio,bridge=${UPLINK_BRIDGE}`, ipconfig1: 'ip=dhcp' });
   } else {
-    const ip: Record<string, string | null> = m.ip ? { ip: `${m.ip}/${prefix}`, gw } : {};
+    const ip: Record<string, string | null> = m.ip ? { ip: `${m.ip}/${prefix}`, gw } : { ip: null, gw: null };
     params.net0 = editNic(current.net0 as string, 'name=eth0', { bridge: vnet, tag: null, trunks: null, ...ip });
     if (uplink) params.net1 = `name=eth1,bridge=${UPLINK_BRIDGE},ip=dhcp`;
   }
@@ -90,6 +98,14 @@ export function machineConfig(opts: {
     const nic = /^(net|ipconfig)(\d+)$/.exec(k);
     return nic && nic[2] !== '0' && !(uplink && nic[2] === '1');
   });
+  if (!m.ip) {
+    // Strip any DHCP or static IP inherited from the template so unconfigured machines stay clean.
+    if (type === 'qemu' && Object.hasOwn(current, 'ipconfig0')) remove.push('ipconfig0');
+    if (Object.hasOwn(current, 'nameserver')) remove.push('nameserver');
+    if (Object.hasOwn(current, 'searchdomain')) remove.push('searchdomain');
+  } else if (!net.dns && Object.hasOwn(current, 'nameserver')) {
+    remove.push('nameserver');
+  }
 
   if (type === 'qemu' && m.extra_disks.length) {
     const isDisk = (k: string, v: unknown) => QEMU_DISK.test(k) && !/media=cdrom|cloudinit/.test(String(v));
@@ -185,12 +201,25 @@ export async function setEndDate(ids: number[], endsAt: Date | null): Promise<vo
 
 /* ── Database ─────────────────────────────────────────────────────────── */
 
-export async function listLabs(): Promise<(Lab & { slug: string; blueprint_name: string; latest_version: number; job_status: string | null })[]> {
+export async function listLabs(): Promise<(Lab & { slug: string; blueprint_name: string; spec: BlueprintSpec; latest_version: number; job_status: string | null })[]> {
   return (
     await query(
-      `SELECT l.*, b.slug, b.name AS blueprint_name, b.version AS latest_version, j.status AS job_status
+      `SELECT l.*, b.slug, b.name AS blueprint_name, b.spec, b.version AS latest_version, j.status AS job_status
        FROM labs l JOIN blueprints b ON b.id = l.blueprint_id LEFT JOIN jobs j ON j.id = l.job_id
        ORDER BY l.username, b.slug`,
+    )
+  ).rows;
+}
+
+/** Resolved network & per-machine IPs for the given pool names (used by the student Lab page). */
+export async function labsByPools(pools: string[]): Promise<{ pool: string; subnet_index: number; spec: BlueprintSpec }[]> {
+  if (!pools.length) return [];
+  return (
+    await query(
+      `SELECT l.pool, l.subnet_index, b.spec
+       FROM labs l JOIN blueprints b ON b.id = l.blueprint_id
+       WHERE l.pool = ANY($1::text[])`,
+      [pools],
     )
   ).rows;
 }
@@ -213,22 +242,53 @@ export async function plannedMemory(): Promise<Map<string, number>> {
   return m;
 }
 
-/** Reserve lab rows (pool and VNet names) for the users who don't have this blueprint yet. */
-export async function insertLabs(blueprint: { id: number; slug: string; version: number }, assignments: { userid: string; node: string }[], endsAt: Date | null = null) {
+/** Reserve lab rows (pool, VNet and sequential per-student subnet) for users who don't have this blueprint yet. */
+export async function insertLabs(
+  blueprint: { id: number; slug: string; version: number; spec: BlueprintSpec },
+  assignments: { userid: string; node: string }[],
+  endsAt: Date | null = null,
+) {
   const client = await getClient();
   const ids: number[] = [];
   const skipped: string[] = [];
+  const perStudent = blueprint.spec.network.addressing === 'per_student';
   try {
     await client.query('BEGIN');
+    // Serialize subnet index selection so concurrent assignments can't pick overlapping CIDRs.
+    await client.query('SELECT pg_advisory_xact_lock(742001)');
+    const existing = new Set<string>(
+      (await client.query('SELECT username FROM labs WHERE blueprint_id = $1', [blueprint.id])).rows.map((r: { username: string }) => r.username),
+    );
+    const usedCidrs: string[] = [];
+    if (perStudent) {
+      const live: { subnet_index: number; spec: BlueprintSpec }[] = (
+        await client.query('SELECT l.subnet_index, b.spec FROM labs l JOIN blueprints b ON b.id = l.blueprint_id')
+      ).rows;
+      for (const r of live) {
+        if (r.spec?.network?.addressing === 'per_student') {
+          usedCidrs.push(resolveLabNetwork(r.spec, r.subnet_index).network.cidr);
+        }
+      }
+    }
     for (const a of assignments) {
+      if (existing.has(a.userid)) {
+        skipped.push(a.userid);
+        continue;
+      }
+      const subnetIndex = perStudent ? allocateSubnetIndex(blueprint.spec.network.cidr, usedCidrs) : 0;
+      if (perStudent) usedCidrs.push(resolveLabNetwork(blueprint.spec, subnetIndex).network.cidr);
       const n = Number((await client.query("SELECT nextval('labs_id_seq') AS n")).rows[0].n);
       const r = await client.query(
-        `INSERT INTO labs (id, vnet, username, blueprint_id, blueprint_version, pool, node, ends_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING RETURNING id`,
-        [n, vnetId(n), a.userid, blueprint.id, blueprint.version, poolName(a.userid, blueprint.slug), a.node, endsAt],
+        `INSERT INTO labs (id, vnet, subnet_index, username, blueprint_id, blueprint_version, pool, node, ends_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING RETURNING id`,
+        [n, vnetId(n), subnetIndex, a.userid, blueprint.id, blueprint.version, poolName(a.userid, blueprint.slug), a.node, endsAt],
       );
-      if (r.rowCount) ids.push(n);
-      else skipped.push(a.userid);
+      if (r.rowCount) {
+        ids.push(n);
+        existing.add(a.userid);
+      } else {
+        skipped.push(a.userid);
+      }
     }
     await client.query('COMMIT');
   } catch (e) {
@@ -290,19 +350,58 @@ async function sdnVnets(api: Pve): Promise<{ vnet: string; zone: string; state?:
   return (await api.get('cluster/sdn/vnets', { params: { pending: 1 } })).data.data;
 }
 
-async function ensureVnet(api: Pve, lab: LabRow) {
+async function sdnSubnets(api: Pve, vnet: string): Promise<SdnSubnet[]> {
+  return (await api.get(`cluster/sdn/vnets/${vnet}/subnets`, { params: { pending: 1 } })).data.data;
+}
+
+export async function ensureVnet(api: Pve, lab: Pick<LabRow, 'vnet' | 'pool' | 'subnet_index' | 'spec'>) {
   // A fresh host has no lab zone yet; create it (pending) so the VNet can attach. applySdn commits both.
   const zones: { zone: string }[] = (await api.get('cluster/sdn/zones', { params: { pending: 1 } })).data.data;
   if (!zones.some((z) => z.zone === LAB_ZONE)) await api.post('cluster/sdn/zones', form({ zone: LAB_ZONE, type: 'simple' }));
   const v = (await sdnVnets(api)).find((x) => x.vnet === lab.vnet);
   if (v && v.zone !== LAB_ZONE) throw new Error(`VNet ${lab.vnet} already exists in zone ${v.zone}. Rename or remove it in Proxmox, then retry.`);
   if (!v) await api.post('cluster/sdn/vnets', form({ vnet: lab.vnet, zone: LAB_ZONE, alias: lab.pool }));
+
+  const resolved = resolveLabNetwork(lab.spec, lab.subnet_index);
+  const existing = (await sdnSubnets(api, lab.vnet)).filter((s) => s.state !== 'deleted');
+  if (resolved.network.addressing === 'per_student') {
+    const wantCidr = resolved.network.cidr;
+    const wantGw = resolved.network.gateway ?? '';
+    const wantSnat = resolved.network.mode === 'nat' ? 1 : 0;
+    for (const s of existing) {
+      if (s.subnet !== wantCidr) await api.delete(`cluster/sdn/vnets/${lab.vnet}/subnets/${encodeURIComponent(s.id)}`);
+    }
+    const match = existing.find((s) => s.subnet === wantCidr);
+    if (!match) {
+      const body: Record<string, string> = { subnet: wantCidr, type: 'subnet' };
+      if (wantGw) body.gateway = wantGw;
+      if (wantSnat) body.snat = '1';
+      await api.post(`cluster/sdn/vnets/${lab.vnet}/subnets`, form(body));
+    } else if ((match.gateway ?? '') !== wantGw || Number(match.snat ?? 0) !== wantSnat) {
+      const body: Record<string, string> = { snat: String(wantSnat) };
+      if (wantGw) body.gateway = wantGw;
+      else body.delete = 'gateway';
+      await api.put(`cluster/sdn/vnets/${lab.vnet}/subnets/${encodeURIComponent(match.id)}`, form(body));
+    }
+  } else {
+    for (const s of existing) await api.delete(`cluster/sdn/vnets/${lab.vnet}/subnets/${encodeURIComponent(s.id)}`);
+  }
 }
 
 /** Apply pending SDN changes (reloads networking on every node), only if there are any. */
 export async function applySdn(api: Pve) {
   const zones: { state?: string }[] = (await api.get('cluster/sdn/zones', { params: { pending: 1 } })).data.data;
-  if (!(await sdnVnets(api)).some((v) => v.state) && !zones.some((z) => z.state)) return;
+  const vnets = await sdnVnets(api);
+  let dirty = zones.some((z) => z.state) || vnets.some((v) => v.state);
+  if (!dirty) {
+    for (const v of vnets.filter((x) => x.zone === LAB_ZONE)) {
+      if ((await sdnSubnets(api, v.vnet)).some((s) => s.state)) {
+        dirty = true;
+        break;
+      }
+    }
+  }
+  if (!dirty) return;
   const upid: string = (await api.put('cluster/sdn')).data.data;
   if (upid) await waitTask(api, upid, 5 * 60_000);
 }
@@ -339,7 +438,16 @@ async function configure(api: Pve, lab: LabRow, m: Machine, t: TemplateInfo | un
   const g = await findMachine(api, lab, m);
   const current: Config = (await api.get(`${guestPath(g)}/config`)).data.data;
   const template = t ? await templateConfig(t) : {};
-  const { params, remove } = machineConfig({ type: g.type, current, template, machine: m, spec: lab.spec, vnet: lab.vnet, slug: lab.slug });
+  const { params, remove } = machineConfig({
+    type: g.type,
+    current,
+    template,
+    machine: m,
+    spec: lab.spec,
+    vnet: lab.vnet,
+    slug: lab.slug,
+    subnetIndex: lab.subnet_index,
+  });
   await api.put(`${guestPath(g)}/config`, form(remove.length ? { ...params, delete: remove.join(',') } : params));
 }
 
@@ -370,9 +478,14 @@ async function removePool(api: Pve, lab: Lab) {
   if (pools.some((p) => p.poolid === lab.pool)) await api.delete('pools', { params: { poolid: lab.pool } });
 }
 
-async function removeVnet(api: Pve, lab: Lab) {
+export async function removeVnet(api: Pve, lab: Pick<Lab, 'vnet'>) {
   const v = (await sdnVnets(api)).find((x) => x.vnet === lab.vnet);
-  if (v && v.zone === LAB_ZONE && v.state !== 'deleted') await api.delete(`cluster/sdn/vnets/${lab.vnet}`);
+  if (v && v.zone === LAB_ZONE && v.state !== 'deleted') {
+    for (const s of (await sdnSubnets(api, lab.vnet)).filter((x) => x.state !== 'deleted')) {
+      await api.delete(`cluster/sdn/vnets/${lab.vnet}/subnets/${encodeURIComponent(s.id)}`);
+    }
+    await api.delete(`cluster/sdn/vnets/${lab.vnet}`);
+  }
 }
 
 /* ── Jobs ─────────────────────────────────────────────────────────────── */

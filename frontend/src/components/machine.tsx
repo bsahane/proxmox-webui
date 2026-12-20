@@ -116,7 +116,8 @@ export function ConfirmDialog({
  * Start / Shut down as the visible primary action; Reboot, Reset, Power off and Rebuild in the overflow menu.
  * Destructive ones ask first.
  */
-export function MachineActions({ m, act, tone = 'day', compact }: { m: Machine; act: Act; tone?: Tone; compact?: boolean }) {
+/** compact: true hides the primary label always, 'sm' only below the sm breakpoint. */
+export function MachineActions({ m, act, tone = 'day', compact }: { m: Machine; act: Act; tone?: Tone; compact?: boolean | 'sm' }) {
   const [confirming, setConfirming] = useState<LabAction | null>(null);
   const night = tone === 'night';
   const running = m.status === 'running' || m.status === 'paused';
@@ -136,7 +137,7 @@ export function MachineActions({ m, act, tone = 'day', compact }: { m: Machine; 
     <div className="flex items-center gap-1.5">
       <Button size="sm" variant={night ? 'night' : 'secondary'} disabled={busy} onClick={() => ask(primary)}>
         {act.pending === primary ? <Loader2 className="animate-spin" /> : running ? <Power /> : <Play />}
-        <span className={cn(compact && 'sr-only')}>{ACTIONS[primary].label}</span>
+        <span className={cn(compact === true && 'sr-only', compact === 'sm' && 'max-sm:sr-only')}>{ACTIONS[primary].label}</span>
       </Button>
 
       <Menu.Root>

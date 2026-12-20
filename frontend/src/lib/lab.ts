@@ -58,6 +58,17 @@ export function useSchedules(machines: Machine[] | undefined) {
   });
 }
 
+export function useLabNetworks(machines: Machine[] | undefined) {
+  const pools = [...new Set((machines ?? []).map((m) => m.pool).filter((p): p is string => Boolean(p)))].sort();
+  return useQuery({
+    queryKey: ['lab-networks', pools.join(',')],
+    queryFn: () => proxmoxApi.labNetworks(pools),
+    enabled: pools.length > 0,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
 /** The lab's auto-stop deadline: the latest pending stop time across its machines. */
 export function labDeadline(s: Schedules | undefined): Date | null {
   if (!s?.schedules.length) return null;

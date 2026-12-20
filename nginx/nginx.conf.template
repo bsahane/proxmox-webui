@@ -157,6 +157,13 @@ server {
         
         proxy_cookie_path / /;
         proxy_cookie_domain $proxmox_host $host;
+
+        # noVNC's startup awaits a WebCodecs H.264 test decode; on Android Chrome inside our iframe that
+        # flush() hangs until the tab is backgrounded and resumed, so the console sits on its loading screen.
+        # QEMU's VNC server never sends H.264, so hide VideoDecoder and noVNC skips the test.
+        proxy_set_header Accept-Encoding "";
+        sub_filter '<head>' '<head><script>delete window.VideoDecoder;</script>';
+        sub_filter_once on;
     }
 
     # Frontend (React SPA)

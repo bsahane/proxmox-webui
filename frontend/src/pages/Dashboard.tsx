@@ -11,6 +11,7 @@ import {
   formatDuration,
   labDeadline,
   openConsoleWindow,
+  useLabNetworks,
   useMachineAction,
   useMachines,
   useNow,
@@ -24,6 +25,7 @@ const isUp = (m: Machine) => m.status === 'running' || m.status === 'paused';
 export default function Dashboard() {
   const machines = useMachines();
   const schedules = useSchedules(machines.data);
+  const networks = useLabNetworks(machines.data);
   const [filter, setFilter] = useState('');
   const list = useMemo(() => machines.data ?? [], [machines.data]);
 
@@ -107,20 +109,34 @@ export default function Dashboard() {
                   </th>
                 </tr>
               </thead>
-              {groups.map(([pool, ms]) => (
-                <tbody key={pool} className="divide-y divide-line border-b border-line last:border-b-0">
-                  {groups.length > 1 && (
-                    <tr className="bg-canvas">
-                      <th colSpan={4} scope="rowgroup" className="px-4 py-2 text-sm font-semibold sm:px-5">
-                        {pool || 'No pool'} <span className="font-normal text-ink-2">· {ms.length}</span>
-                      </th>
-                    </tr>
-                  )}
-                  {ms.map((m) => (
-                    <MachineRow key={m.id} m={m} />
-                  ))}
-                </tbody>
-              ))}
+              {groups.map(([pool, ms]) => {
+                const net = pool ? networks.data?.[pool] : undefined;
+                const prefix = net?.cidr.split('/')[1] ?? null;
+                return (
+                  <tbody key={pool} className="divide-y divide-line border-b border-line last:border-b-0">
+                    {(groups.length > 1 || net) && (
+                      <tr className="bg-canvas">
+                        <th colSpan={4} scope="rowgroup" className="px-4 py-2 text-sm font-semibold sm:px-5">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                            <span>
+                              {pool || 'No pool'} <span className="font-normal text-ink-2">· {ms.length}</span>
+                            </span>
+                            {net && (
+                              <span className="data text-xs font-normal text-ink-2">
+                                {net.cidr} · {net.domain}
+                                {net.gateway && ` · gw ${net.gateway}`}
+                              </span>
+                            )}
+                          </div>
+                        </th>
+                      </tr>
+                    )}
+                    {ms.map((m) => (
+                      <MachineRow key={m.id} m={m} ip={net?.machines[m.name] ?? null} prefix={prefix} domain={net?.domain ?? null} />
+                    ))}
+                  </tbody>
+                );
+              })}
             </table>
           )}
         </section>
@@ -129,16 +145,25 @@ export default function Dashboard() {
   );
 }
 
-function MachineRow({ m }: { m: Machine }) {
+function MachineRow({ m, ip, prefix, domain }: { m: Machine; ip: string | null; prefix: string | null; domain: string | null }) {
   const act = useMachineAction(m);
   const up = isUp(m);
   return (
     <>
       <tr className="align-middle">
         <td className="px-4 py-3 sm:px-5">
-          <div className="font-medium">{m.name}</div>
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-medium">{m.name}</span>
+            {ip && (
+              <span className="data text-xs text-ink-2">
+                {ip}
+                {prefix ? `/${prefix}` : ''}
+              </span>
+            )}
+          </div>
           <div className="data mt-0.5 text-xs text-ink-2">
             {m.type === 'qemu' ? 'VM' : 'CT'} {m.vmid} · {m.node}
+            {domain && ` · ${m.name}.${domain}`}
           </div>
           <MachineStatus m={m} pending={act.pending} className="mt-1 text-xs text-ink-2 sm:hidden" />
         </td>
@@ -246,6 +271,9 @@ function LabControls({ machines }: { machines: Machine[] }) {
   );
 }
 
+/** Each press of − / + moves the auto-stop deadline this much. */
+const STEP_MIN = 15;
+
 /** Lab-wide auto-stop timer, modelled on the Red Hat Online Learning lab page. */
 function AutoStop({ machines, schedules }: { machines: Machine[]; schedules: ReturnType<typeof useSchedules> }) {
   const qc = useQueryClient();
@@ -261,7 +289,7 @@ function AutoStop({ machines, schedules }: { machines: Machine[]; schedules: Ret
     onSettled: () => qc.invalidateQueries({ queryKey: ['schedules'] }),
   });
 
-  const clamp = (n: number) => Math.min(MAX_AUTOSTOP_MIN, Math.max(15, n));
+  const clamp = (n: number) => Math.min(MAX_AUTOSTOP_MIN, Math.max(STEP_MIN, n));
   const unavailable = schedules.isError || (schedules.data && !schedules.data.enabled);
 
   let body: ReactNode;
@@ -290,15 +318,21 @@ function AutoStop({ machines, schedules }: { machines: Machine[]; schedules: Ret
           <span className="text-ink-2"> · at {deadline.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
         </span>
         <div className="flex items-center gap-1" role="group" aria-label="Adjust auto-stop">
-          <Button size="sm" disabled={set.isPending || remainingMin <= 15} onClick={() => set.mutate(clamp(remainingMin - 60))}>
-            <Minus /> 1 h
+          <Button
+            size="sm"
+            disabled={set.isPending || remainingMin <= STEP_MIN}
+            onClick={() => set.mutate(clamp(remainingMin - STEP_MIN))}
+            aria-label={`Shut down ${STEP_MIN} minutes sooner`}
+          >
+            <Minus /> {STEP_MIN} min
           </Button>
           <Button
             size="sm"
             disabled={set.isPending || remainingMin >= MAX_AUTOSTOP_MIN}
-            onClick={() => set.mutate(clamp(remainingMin + 60))}
+            onClick={() => set.mutate(clamp(remainingMin + STEP_MIN))}
+            aria-label={`Keep running ${STEP_MIN} minutes longer`}
           >
-            <Plus /> 1 h
+            <Plus /> {STEP_MIN} min
           </Button>
         </div>
       </>

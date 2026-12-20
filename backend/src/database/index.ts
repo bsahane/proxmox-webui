@@ -67,6 +67,7 @@ export async function initDatabase(): Promise<void> {
         blueprint_version INTEGER NOT NULL,
         pool TEXT UNIQUE NOT NULL,
         vnet TEXT UNIQUE NOT NULL,
+        subnet_index INTEGER NOT NULL DEFAULT 0,
         node TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'provisioning'
           CHECK (status IN ('provisioning','ready','failed','destroying')),
@@ -76,6 +77,16 @@ export async function initDatabase(): Promise<void> {
         UNIQUE (username, blueprint_id)
       );
       ALTER TABLE labs ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ;
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS subnet_index INTEGER;
+      WITH base AS (
+        SELECT COALESCE(MAX(subnet_index) + 1, 0) AS start_idx FROM labs WHERE subnet_index IS NOT NULL
+      ), numbered AS (
+        SELECT l.id, (base.start_idx + ROW_NUMBER() OVER (ORDER BY l.id) - 1)::integer AS idx
+        FROM labs l, base WHERE l.subnet_index IS NULL
+      )
+      UPDATE labs SET subnet_index = numbered.idx FROM numbered WHERE labs.id = numbered.id;
+      ALTER TABLE labs ALTER COLUMN subnet_index SET DEFAULT 0;
+      ALTER TABLE labs ALTER COLUMN subnet_index SET NOT NULL;
     `);
     client.release();
     logger.info('Database connection established successfully');

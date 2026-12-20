@@ -223,7 +223,7 @@ const toRows = (s: BlueprintSpec): Row[] =>
   }));
 
 const toSpec = (net: BlueprintSpec['network'], rows: Row[], clone: BlueprintSpec['clone'], autostop: string): BlueprintSpec => ({
-  network: { ...net, dns: net.dns || null, gateway: net.gateway || null },
+  network: { ...net, addressing: net.addressing === 'per_student' ? 'per_student' : 'shared', dns: net.dns || null, gateway: net.gateway || null },
   machines: rows.map((r) => ({
     name: r.name.trim(),
     template: Number(r.template),
@@ -235,6 +235,35 @@ const toSpec = (net: BlueprintSpec['network'], rows: Row[], clone: BlueprintSpec
   clone,
   autostop_minutes: Number(autostop),
 });
+
+function previewShifted(net: BlueprintSpec['network'], rows: Row[], index: number): { cidr: string; domain: string; sample: string[] } | null {
+  const [baseIp, bits] = net.cidr.trim().split('/');
+  const prefix = Number(bits);
+  const octets = (baseIp ?? '').split('.').map(Number);
+  if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255) || !Number.isInteger(prefix) || prefix < 16 || prefix > 30) return null;
+  const size = 2 ** (32 - prefix);
+  const baseInt = ((octets[0] * 256 + octets[1]) * 256 + octets[2]) * 256 + octets[3];
+  if (baseInt % size !== 0) return null;
+  const offset = index * size;
+  const labNet = baseInt + offset;
+  if (labNet + size > 0x1_0000_0000) return null;
+  const toIp = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+  const shiftIp = (ip: string) => {
+    const p = ip.trim().split('.').map(Number);
+    if (p.length !== 4 || p.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return ip;
+    const n = ((p[0] * 256 + p[1]) * 256 + p[2]) * 256 + p[3];
+    if (n < baseInt || n >= baseInt + size) return ip;
+    return toIp(n + offset);
+  };
+  const domain = net.domain.includes('{n}')
+    ? net.domain.replace(/\{n\}/g, String(index))
+    : net.domain.replace(/^([a-z][a-z0-9-]*)0(\..+)$/, `$1${index}$2`);
+  const sample = rows
+    .filter((r) => r.name.trim() && r.ip.trim())
+    .slice(0, 4)
+    .map((r) => `${r.name.trim()} ${shiftIp(r.ip)}/${prefix}`);
+  return { cidr: `${toIp(labNet)}/${prefix}`, domain, sample };
+}
 
 function useDebounced<T>(value: T, ms = 400): T {
   const [v, setV] = useState(value);
@@ -265,7 +294,11 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
   const qc = useQueryClient();
   const [slug, setSlug] = useState(initial.slug);
   const [name, setName] = useState(initial.name);
-  const [net, setNet] = useState<BlueprintSpec['network']>({ ...NETWORK, ...initial.spec.network });
+  const [net, setNet] = useState<BlueprintSpec['network']>({
+    ...NETWORK,
+    ...initial.spec.network,
+    addressing: initial.spec.network.addressing ?? (id ? 'shared' : 'per_student'),
+  });
   const [rows, setRows] = useState<Row[]>(() => toRows(initial.spec));
   const [clone, setClone] = useState<BlueprintSpec['clone']>(initial.spec.clone === 'full' ? 'full' : 'linked');
   const [autostop, setAutostop] = useState(String(initial.spec.autostop_minutes ?? 120));
@@ -342,31 +375,90 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
         </div>
       </Panel>
 
-      <Panel title="Network" help="Every lab gets its own isolated copy of this network, so all students can use the same addresses.">
+      <Panel
+        title="Network"
+        help={
+          net.addressing === 'per_student'
+            ? 'Each student gets their own isolated SDN VNet and sequential subnet (Student 1 uses the base subnet, Student 2 gets the next subnet, and so on). Proxmox provides the gateway on each VNet.'
+            : 'Every lab gets its own isolated layer-2 VNet reusing the exact same addresses, with no SDN subnet on the host.'
+        }
+      >
         <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="Addressing"
+            id="bp-addressing"
+            hint={
+              net.addressing === 'per_student'
+                ? 'Deterministic per-student subnets: 172.24.0.0/24, 172.24.1.0/24, …'
+                : 'All students share one CIDR on separate layer-2 switches.'
+            }
+          >
+            <select id="bp-addressing" className="field" value={net.addressing ?? 'shared'} onChange={(e) => setNetField('addressing', e.target.value)}>
+              <option value="per_student">Per-student subnet (172.24.0.x, 172.24.1.x, …)</option>
+              <option value="shared">Same subnet for every lab</option>
+            </select>
+          </Field>
           <Field
             label="Mode"
             id="bp-mode"
-            hint={net.mode === 'nat' ? 'The machine at the gateway IP also joins the host’s vmbr0 (your LAN) and must forward traffic, so students can reach that network through it.' : undefined}
+            hint={
+              net.mode === 'nat'
+                ? net.addressing === 'per_student'
+                  ? 'Proxmox SDN enables SNAT on each student’s VNet subnet so machines can reach the internet through the VNet gateway.'
+                  : 'The machine at the gateway IP also joins the host’s vmbr0 (your LAN) and must forward traffic, so students can reach that network through it.'
+                : undefined
+            }
           >
             <select id="bp-mode" className="field" value={net.mode} onChange={(e) => setNetField('mode', e.target.value)}>
               <option value="isolated">Isolated, no internet (like the exam)</option>
               <option value="nat">Internet through the gateway (NAT)</option>
             </select>
           </Field>
-          <Field label="Subnet" id="bp-cidr">
-            <input id="bp-cidr" className="field data" value={net.cidr} onChange={(e) => setNetField('cidr', e.target.value)} placeholder="172.25.250.0/24" />
+          <Field label={net.addressing === 'per_student' ? 'Base subnet (Student 1)' : 'Subnet'} id="bp-cidr">
+            <input id="bp-cidr" className="field data" value={net.cidr} onChange={(e) => setNetField('cidr', e.target.value)} placeholder="172.24.0.0/24" />
           </Field>
-          <Field label="Domain" id="bp-domain">
-            <input id="bp-domain" className="field data" value={net.domain} onChange={(e) => setNetField('domain', e.target.value)} placeholder="lab.example.com" />
+          <Field
+            label="Domain"
+            id="bp-domain"
+            hint={net.addressing === 'per_student' ? 'A trailing 0 (domain0.example.com) or {n} increments per student.' : undefined}
+          >
+            <input id="bp-domain" className="field data" value={net.domain} onChange={(e) => setNetField('domain', e.target.value)} placeholder="domain0.example.com" />
           </Field>
-          <Field label="DNS server" id="bp-dns" hint="Usually the utility machine.">
-            <input id="bp-dns" className="field data" value={net.dns ?? ''} onChange={(e) => setNetField('dns', e.target.value)} />
+          <Field label="DNS server" id="bp-dns" hint="Usually the gateway (.254) or utility machine (.100).">
+            <input id="bp-dns" className="field data" value={net.dns ?? ''} onChange={(e) => setNetField('dns', e.target.value)} placeholder="172.24.0.254" />
           </Field>
-          <Field label="Gateway" id="bp-gw" hint={net.mode === 'nat' ? 'Required for NAT.' : 'Leave empty for no default route.'}>
-            <input id="bp-gw" className="field data" value={net.gateway ?? ''} onChange={(e) => setNetField('gateway', e.target.value)} />
+          <Field
+            label="Gateway"
+            id="bp-gw"
+            hint={
+              net.addressing === 'per_student'
+                ? 'Assigned to each student’s Proxmox VNet (e.g. 172.24.0.254). Keep machines on different host IPs.'
+                : net.mode === 'nat'
+                  ? 'Required for NAT.'
+                  : 'Leave empty for no default route.'
+            }
+          >
+            <input id="bp-gw" className="field data" value={net.gateway ?? ''} onChange={(e) => setNetField('gateway', e.target.value)} placeholder="172.24.0.254" />
           </Field>
         </div>
+        {net.addressing === 'per_student' && (() => {
+          const p0 = previewShifted(net, rows, 0);
+          const p1 = previewShifted(net, rows, 1);
+          if (!p0 || !p1) return null;
+          return (
+            <div className="mt-4 rounded-md bg-surface-2 px-3 py-2 text-xs text-ink-2">
+              <p className="font-medium text-ink">Student network sequence</p>
+              <p className="data mt-1">
+                Student 1: {p0.cidr} · {p0.domain}
+                {p0.sample.length > 0 && ` (${p0.sample.join(', ')})`}
+              </p>
+              <p className="data mt-0.5">
+                Student 2: {p1.cidr} · {p1.domain}
+                {p1.sample.length > 0 && ` (${p1.sample.join(', ')})`}
+              </p>
+            </div>
+          );
+        })()}
       </Panel>
 
       <Panel title="Machines" help="Leave IP empty when configuring the network is part of the task. Extra disks (GiB, comma-separated) are for LVM, swap and Stratis tasks.">
@@ -510,7 +602,7 @@ function PlaceholderTemplates({ spec, missing, outdated }: { spec: BlueprintSpec
         {missing.length > 0 && outdated.length > 0 && ', and replaces the temporary containers at '}
         {onlyOutdated && <>Replaces the temporary containers at {vmidList(outdated)} with small Rocky Linux 9 VMs</>}
         {!onlyOutdated && outdated.length > 0 && vmidList(outdated)}, then turns each into a template. VM disks snapshot on any storage, so labs get their Rebuild point, and
-        students get a real kernel for disk, LVM and SELinux tasks. Root password is <span className="data text-ink">redhat</span>.
+        students get a real kernel for disk, LVM and SELinux tasks. Root password is <span className="data text-ink">atenorth</span>.
       </p>
       <p className="mt-1 max-w-prose text-ink-2">
         The node downloads the Rocky Linux 9 cloud image once (about 600 MB), so it needs internet access. Swap in your real RHEL templates before a full practice exam.

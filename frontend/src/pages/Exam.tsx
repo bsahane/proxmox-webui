@@ -239,7 +239,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
     document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
 
   return (
-    <div className="night flex h-screen flex-col bg-night text-night-ink">
+    <div className="night flex h-dvh flex-col bg-night text-night-ink">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-night-line px-3 sm:px-4">
         <span className="flex items-center gap-2 font-display text-sm font-bold">
           <span className="brand-mark h-7 w-7" aria-hidden>

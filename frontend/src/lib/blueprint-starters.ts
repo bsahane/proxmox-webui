@@ -24,7 +24,14 @@ export type Starter = Draft & {
   group: 'core' | 'specialist' | 'other';
 };
 
-export const NETWORK: BlueprintSpec['network'] = { mode: 'isolated', cidr: '172.25.250.0/24', domain: 'lab.example.com', dns: '172.25.250.254', gateway: null };
+export const NETWORK: BlueprintSpec['network'] = {
+  mode: 'isolated',
+  addressing: 'per_student',
+  cidr: '172.24.0.0/24',
+  domain: 'domain0.example.com',
+  dns: '172.24.0.254',
+  gateway: '172.24.0.254',
+};
 
 const SERVER = 9000;
 const WORKSTATION = 9001;
@@ -32,13 +39,13 @@ const WORKSTATION = 9001;
 const m = (name: string, ip: number | null, memory = 2048, cores = 2, extra_disks: number[] = [], template = SERVER): BlueprintMachine => ({
   name,
   template,
-  ip: ip === null ? null : `172.25.250.${ip}`,
+  ip: ip === null ? null : `172.24.0.${ip}`,
   cores,
   memory,
   extra_disks,
 });
 
-const utility = m('utility', 254, 512, 1, [], 9100);
+const utility = m('utility', 100, 512, 1, [], 9100);
 const workstation = m('workstation', 9, 4096, 2, [], WORKSTATION);
 
 const course = (code: string, title: string, group: Starter['group'], machines: BlueprintMachine[], autostop_minutes = 120): Starter => ({
@@ -51,7 +58,7 @@ const course = (code: string, title: string, group: Starter['group'], machines: 
 });
 
 export const STARTERS: Starter[] = [
-  course('EX200', 'RHCSA', 'core', [utility, workstation, m('servera', 10), m('serverb', null, 2048, 2, [5, 5])]),
+  course('EX200', 'RHCSA', 'core', [utility, m('node1', 110), m('node2', 111, 2048, 2, [5, 5])], 180),
   course('EX294', 'RHCE', 'core', [utility, m('control', 20), ...[1, 2, 3, 4, 5].map((n) => m(`node${n}`, 20 + n, 1024, 1))]),
 
   // Specialist exams (RHCA electives). Layouts follow the classroom shape of each course; size them to your host.
@@ -103,6 +110,6 @@ export const STARTERS: Starter[] = [
   course('EX442', 'Linux performance tuning', 'specialist', [utility, workstation, m('servera', 10, 2048, 2, [5]), m('serverb', 11, 4096, 4, [5])]),
 ];
 
-export const BLANK: Draft = { slug: '', name: '', spec: { network: NETWORK, machines: [utility, m('servera', 10)], clone: 'linked', autostop_minutes: 120 } };
+export const BLANK: Draft = { slug: '', name: '', spec: { network: NETWORK, machines: [utility, m('node1', 110)], clone: 'linked', autostop_minutes: 120 } };
 
 export const DEFAULT_STARTER = STARTERS[0];

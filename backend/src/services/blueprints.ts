@@ -16,9 +16,13 @@ export interface Machine {
   extra_disks: number[]; // GiB each, VMs only
 }
 
+export type NetworkAddressing = 'per_student' | 'shared';
+
 export interface BlueprintSpec {
   network: {
     mode: 'isolated' | 'nat';
+    /** per_student gives each lab its own sequential subnet (172.24.0.0/24, 172.24.1.0/24, …); shared reuses one CIDR on bare L2 VNets. */
+    addressing: NetworkAddressing;
     cidr: string;
     domain: string;
     dns: string | null;
@@ -56,6 +60,10 @@ export function ipToInt(ip: string): number | null {
   return n;
 }
 
+export function intToIp(n: number): string {
+  return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+}
+
 export function parseCidr(cidr: string): { net: number; size: number } | null {
   const [ip, bits] = cidr.split('/');
   const n = ipToInt(ip ?? '');
@@ -64,6 +72,69 @@ export function parseCidr(cidr: string): { net: number; size: number } | null {
   const size = 2 ** (32 - prefix);
   if (n % size !== 0) return null; // host bits set, e.g. 172.25.250.1/24
   return { net: n, size };
+}
+
+/** Shift a domain template for student `subnetIndex`: `domain{n}.example.com` or `domain0.example.com` → `domain1.example.com`. */
+export function shiftDomain(domain: string, subnetIndex: number): string {
+  if (domain.includes('{n}')) return domain.replace(/\{n\}/g, String(subnetIndex));
+  return domain.replace(/^([a-z][a-z0-9-]*)0(\..+)$/, `$1${subnetIndex}$2`);
+}
+
+function shiftIp(ip: string | null, offset: number): string | null {
+  if (!ip) return null;
+  const n = ipToInt(ip);
+  if (n === null) return ip;
+  const shifted = n + offset;
+  if (shifted < 0 || shifted > 0xffffffff) throw new Error(`Shifted IP for ${ip} overflows IPv4.`);
+  return intToIp(shifted);
+}
+
+/**
+ * Resolve a blueprint's network and machine IPs for one lab's `subnetIndex` (0 = Student 1, 1 = Student 2, …).
+ * In `shared` mode every lab keeps the blueprint's exact CIDR and IPs.
+ */
+export function resolveLabNetwork(
+  spec: BlueprintSpec,
+  subnetIndex: number,
+): { network: BlueprintSpec['network']; machines: Machine[] } {
+  const addressing: NetworkAddressing = spec.network.addressing === 'per_student' ? 'per_student' : 'shared';
+  if (addressing !== 'per_student') {
+    return {
+      network: { ...spec.network, addressing, domain: shiftDomain(spec.network.domain, 0) },
+      machines: spec.machines,
+    };
+  }
+  if (!Number.isInteger(subnetIndex) || subnetIndex < 0) throw new Error(`Invalid subnet index ${subnetIndex}.`);
+  const parsed = parseCidr(spec.network.cidr);
+  if (!parsed) throw new Error(`Invalid blueprint CIDR ${spec.network.cidr}.`);
+  const offset = subnetIndex * parsed.size;
+  const labNet = parsed.net + offset;
+  if (labNet + parsed.size > 0x1_0000_0000) throw new Error(`Subnet index ${subnetIndex} overflows IPv4 for ${spec.network.cidr}.`);
+  const prefix = 32 - Math.log2(parsed.size);
+  return {
+    network: {
+      ...spec.network,
+      addressing,
+      cidr: `${intToIp(labNet)}/${prefix}`,
+      domain: shiftDomain(spec.network.domain, subnetIndex),
+      dns: shiftIp(spec.network.dns, offset),
+      gateway: shiftIp(spec.network.gateway, offset),
+    },
+    machines: spec.machines.map((m) => ({ ...m, ip: shiftIp(m.ip, offset) })),
+  };
+}
+
+/** Lowest non-negative `subnet_index` whose shifted CIDR does not overlap any already-allocated CIDR. */
+export function allocateSubnetIndex(baseCidr: string, usedCidrs: string[]): number {
+  const base = parseCidr(baseCidr);
+  if (!base) throw new Error(`Invalid blueprint CIDR ${baseCidr}.`);
+  const used = usedCidrs.map(parseCidr).filter((c): c is { net: number; size: number } => c !== null);
+  for (let idx = 0; ; idx++) {
+    const net = base.net + idx * base.size;
+    if (net + base.size > 0x1_0000_0000) throw new Error(`No free subnet left after ${baseCidr}.`);
+    const overlaps = used.some((u) => net < u.net + u.size && u.net < net + base.size);
+    if (!overlaps) return idx;
+  }
 }
 
 /** Why `ip` can't be a host address in `cidr`, or null when it can. */
@@ -88,6 +159,7 @@ export function normalizeSpec(raw: any): BlueprintSpec {
   return {
     network: {
       mode: n.mode === 'nat' ? 'nat' : 'isolated',
+      addressing: n.addressing === 'per_student' ? 'per_student' : 'shared',
       cidr: str(n.cidr),
       domain: str(n.domain).toLowerCase(),
       dns: str(n.dns) || null,
@@ -112,13 +184,13 @@ const between = (v: number, lo: number, hi: number) => Number.isInteger(v) && v 
 export function specErrors(s: BlueprintSpec): string[] {
   const e: string[] = [];
   const { network: net } = s;
-  if (!parseCidr(net.cidr)) e.push('Network: CIDR must look like 172.25.250.0/24 (prefix /16 to /30, no host bits).');
-  if (!DOMAIN_RE.test(net.domain)) e.push('Network: domain must look like lab.example.com.');
+  if (!parseCidr(net.cidr)) e.push('Network: CIDR must look like 172.24.0.0/24 (prefix /16 to /30, no host bits).');
+  if (!DOMAIN_RE.test(net.domain.replace(/\{n\}/g, '0'))) e.push('Network: domain must look like domain0.example.com.');
   for (const k of ['dns', 'gateway'] as const) {
     const p = net[k] && ipProblem(net[k]!, net.cidr);
     if (p) e.push(`Network: ${k} ${net[k]} ${p}.`);
   }
-  if (net.mode === 'nat' && !net.gateway) e.push('Network: NAT mode needs a gateway (usually the utility machine).');
+  if (net.mode === 'nat' && !net.gateway) e.push('Network: NAT mode needs a gateway.');
 
   if (!s.machines.length) e.push('Add at least one machine.');
   if (s.machines.length > MAX_MACHINES) e.push(`At most ${MAX_MACHINES} machines per lab.`);
@@ -134,6 +206,8 @@ export function specErrors(s: BlueprintSpec): string[] {
       const p = ipProblem(m.ip, net.cidr);
       if (p) e.push(`${who}: IP ${m.ip} ${p}.`);
       else if (ips.has(m.ip)) e.push(`${who}: IP ${m.ip} is used twice.`);
+      else if (net.addressing === 'per_student' && net.gateway && m.ip === net.gateway)
+        e.push(`${who}: IP ${m.ip} matches the gateway (Proxmox assigns the gateway IP to each student’s VNet). Pick another IP such as .100.`);
       ips.add(m.ip);
     }
     if (!between(m.cores, 1, 32)) e.push(`${who}: cores must be 1–32.`);

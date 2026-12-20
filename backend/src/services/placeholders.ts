@@ -14,8 +14,8 @@ import { pveError, waitTask, type Pve } from './proxmox.js';
  */
 
 export const PLACEHOLDER_TAG = 'examlab-placeholder';
-/** Classic Red Hat classroom password, so students can sign in on the console. */
-export const PLACEHOLDER_PASSWORD = 'redhat';
+/** RHCSA-9 exam root password (matches PDF), so students can sign in on the console. */
+export const PLACEHOLDER_PASSWORD = 'atenorth';
 
 const IMAGE = {
   label: 'Rocky Linux 9 cloud image',
@@ -206,7 +206,6 @@ defineJob('placeholder-templates', async (ctx) => {
         agent: 'enabled=1',
         ciuser: 'root',
         cipassword: PLACEHOLDER_PASSWORD,
-        ipconfig0: 'ip=dhcp',
         tags: PLACEHOLDER_TAG,
         description: `Temporary Exam Lab template (${IMAGE.label}). Root password: ${PLACEHOLDER_PASSWORD}. Replace with your real RHEL template when you can.`,
       };

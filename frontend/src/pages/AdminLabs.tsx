@@ -198,12 +198,13 @@ export default function AdminLabs() {
                               <button
                                 type="button"
                                 className="inline-flex items-center gap-1.5 rounded hover:underline"
-                                title={`${m.vmid} · ${m.status} · open console`}
+                                title={`${m.vmid} · ${m.status}${m.ip ? ` · ${m.ip}` : ''} · open console`}
                                 aria-label={`Open console of ${m.name} (${m.status}) for ${l.username}`}
                                 onClick={() => openConsoleWindow(m)}
                               >
                                 <StatusDot className={machineDot(m.status)} />
                                 <span className="data">{m.name}</span>
+                                {m.ip && <span className="data text-xs text-ink-2">{m.ip}</span>}
                               </button>
                             </li>
                           ))}
@@ -224,7 +225,11 @@ export default function AdminLabs() {
                       )}
                     </td>
                     <td className={cn(td, 'data hidden text-ink-2 sm:table-cell')}>
-                      {l.vnet} on {l.node}
+                      <span className="text-ink">{l.network.cidr}</span>
+                      <span className="block text-xs">{l.network.domain}</span>
+                      <span className="block text-xs">
+                        {l.vnet} on {l.node}
+                      </span>
                     </td>
                     <td className={cn(td, 'whitespace-nowrap', st.tone)}>
                       <span className="inline-flex items-center gap-2">

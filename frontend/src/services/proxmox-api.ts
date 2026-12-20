@@ -1,10 +1,11 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type { AdminSettings, AuditEntry, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, NewStudent, Student, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
+import type { AdminSettings, AuditEntry, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, Student, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
 const pve = axios.create({ baseURL: '/api2/json/', timeout: 30000 });
 const backend = axios.create({ baseURL: '/api/autostop/', timeout: 15000 });
+const labsApi = axios.create({ baseURL: '/api/labs/', timeout: 15000 });
 const settingsApi = axios.create({ baseURL: '/api/settings/', timeout: 20000 });
 // Admin work runs as the admin against Proxmox, so it needs their CSRF token too. Applying SDN can take minutes.
 const adminApi = axios.create({ baseURL: '/api/admin/', timeout: 6 * 60_000 });
@@ -173,6 +174,11 @@ export const proxmoxApi = {
     return (await backend.get<Schedules>('schedules', { params: { vmids: vmids.join(',') } })).data;
   },
 
+  async labNetworks(pools: string[]): Promise<Record<string, LabNetwork>> {
+    if (pools.length === 0) return {};
+    return (await labsApi.get<Record<string, LabNetwork>>('networks', { params: { pools: pools.join(',') } })).data;
+  },
+
   async setAutoStop(m: Machine, minutes: number): Promise<void> {
     await backend.post('schedule', { vmid: m.vmid, node: m.node, name: m.name, type: m.type, minutes });
   },
@@ -188,7 +194,7 @@ export const proxmoxApi = {
   /** Same rule the backend enforces: Sys.Modify on / in Proxmox. */
   async isAdmin(): Promise<boolean> {
     const res = await pve.get<{ data: Record<string, Record<string, number>> }>('access/permissions', { params: { path: '/' } });
-    return Boolean(res.data.data['/']?.['Sys.Modify']);
+    return res.data.data['/']?.['Sys.Modify'] !== undefined; // value is the propagate flag; 0 still means held
   },
 
   async adminSettings(): Promise<AdminSettings> {
