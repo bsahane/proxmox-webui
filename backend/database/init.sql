@@ -8,6 +8,8 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE TABLE IF NOT EXISTS autostop_schedules (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     vmid INTEGER NOT NULL,
+    node_id INTEGER,
+    node_slug TEXT NOT NULL DEFAULT 'primary',
     node_name VARCHAR(255) NOT NULL,
     vm_name VARCHAR(255) NOT NULL,
     vm_type VARCHAR(10) NOT NULL CHECK (vm_type IN ('qemu', 'lxc')),
@@ -19,16 +21,16 @@ CREATE TABLE IF NOT EXISTS autostop_schedules (
     error_message TEXT
 );
 
--- Only one pending schedule per machine; history rows may repeat.
-CREATE UNIQUE INDEX IF NOT EXISTS uniq_pending_schedule
-    ON autostop_schedules (vmid, node_name) WHERE status = 'pending';
+-- Only one pending schedule per machine on a registered Proxmox node; history rows may repeat.
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_pending_node_schedule
+    ON autostop_schedules (node_slug, vmid) WHERE status = 'pending';
 
 -- Index for faster queries
 CREATE INDEX IF NOT EXISTS idx_autostop_status ON autostop_schedules(status);
 CREATE INDEX IF NOT EXISTS idx_autostop_stop_at ON autostop_schedules(stop_at);
 CREATE INDEX IF NOT EXISTS idx_autostop_vmid ON autostop_schedules(vmid);
 
--- Exam Lab's other tables (app_settings, jobs, audit_log, blueprints, labs) are created and
+-- Exam Lab's other tables (app_settings, proxmox_nodes, jobs, audit_log, blueprints, labs) are created and
 -- upgraded on boot by initDatabase() in src/database/index.ts.
 
 -- Grant permissions

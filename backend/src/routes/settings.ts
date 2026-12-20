@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { authCookie, checkToken, isAdmin, verifyAdminOn, HOST_RE, TOKEN_RE } from '../services/proxmox.js';
 import { saveSettings, settings, type Settings } from '../services/settings.js';
+import { upsertPrimaryFromSettings } from '../services/nodes.js';
 import { requireAdmin, wrap } from '../middleware/admin.js';
 import { audit } from '../services/audit.js';
 import { logger } from '../utils/logger.js';
@@ -15,13 +16,14 @@ const adminView = (s: Settings) => ({
   host: s.host,
   port: s.port,
   labSnapshot: s.labSnapshot,
+  defaultHoursPerVm: s.defaultHoursPerVm,
   tokenId: s.apiToken ? s.apiToken.split('=')[0] : null,
 });
 
 // Pre-login: is a host set up yet, and which snapshot does Rebuild use.
 settingsRouter.get('/public', (_req, res) => {
   const s = settings();
-  res.json({ configured: Boolean(s.host), labSnapshot: s.labSnapshot });
+  res.json({ configured: Boolean(s.host), labSnapshot: s.labSnapshot, defaultHoursPerVm: s.defaultHoursPerVm });
 });
 
 settingsRouter.get('/', requireAdmin, (_req, res) => {
@@ -29,7 +31,7 @@ settingsRouter.get('/', requireAdmin, (_req, res) => {
 });
 
 settingsRouter.put('/', requireAdmin, wrap(async (req, res) => {
-  const { labSnapshot, apiToken } = req.body ?? {};
+  const { labSnapshot, apiToken, defaultHoursPerVm } = req.body ?? {};
   const patch: Partial<Settings> = {};
 
   if (labSnapshot !== undefined) {
@@ -38,6 +40,15 @@ settingsRouter.put('/', requireAdmin, wrap(async (req, res) => {
       return;
     }
     patch.labSnapshot = labSnapshot;
+  }
+
+  if (defaultHoursPerVm !== undefined) {
+    const h = Number(defaultHoursPerVm);
+    if (!Number.isInteger(h) || h < 1 || h > 10_000) {
+      res.status(400).json({ message: 'Default hours per VM must be a whole number between 1 and 10,000.' });
+      return;
+    }
+    patch.defaultHoursPerVm = h;
   }
 
   if (apiToken !== undefined) {
@@ -58,9 +69,13 @@ settingsRouter.put('/', requireAdmin, wrap(async (req, res) => {
   }
 
   const saved = await saveSettings(patch);
+  if (patch.apiToken !== undefined) {
+    await upsertPrimaryFromSettings({ apiToken: patch.apiToken });
+  }
   // Log the token id only, never the secret.
   await audit(res.locals.admin, 'settings.update', null, {
     ...(patch.labSnapshot !== undefined && { labSnapshot: patch.labSnapshot }),
+    ...(patch.defaultHoursPerVm !== undefined && { defaultHoursPerVm: patch.defaultHoursPerVm }),
     ...(patch.apiToken !== undefined && { apiToken: patch.apiToken ? patch.apiToken.split('=')[0] : 'removed' }),
   });
   res.json(adminView(saved));
@@ -98,6 +113,7 @@ settingsRouter.post('/host', wrap(async (req, res) => {
   }
 
   await saveSettings({ host: h, port: p });
+  await upsertPrimaryFromSettings({ host: h, port: p });
   await audit(who, 'settings.host', `${h}:${p}`);
   logger.info(`Proxmox host set to ${h}:${p} by ${who}`);
   res.json(adminView(settings()));

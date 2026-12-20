@@ -117,7 +117,21 @@ export function ConfirmDialog({
  * Destructive ones ask first.
  */
 /** compact: true hides the primary label always, 'sm' only below the sm breakpoint. */
-export function MachineActions({ m, act, tone = 'day', compact }: { m: Machine; act: Act; tone?: Tone; compact?: boolean | 'sm' }) {
+export function MachineActions({
+  m,
+  act,
+  tone = 'day',
+  compact,
+  startDisabled,
+  startDisabledReason,
+}: {
+  m: Machine;
+  act: Act;
+  tone?: Tone;
+  compact?: boolean | 'sm';
+  startDisabled?: boolean;
+  startDisabledReason?: string;
+}) {
   const [confirming, setConfirming] = useState<LabAction | null>(null);
   const night = tone === 'night';
   const running = m.status === 'running' || m.status === 'paused';
@@ -132,10 +146,17 @@ export function MachineActions({ m, act, tone = 'day', compact }: { m: Machine; 
     'data-[disabled]:opacity-40',
   );
   const primary = running ? 'shutdown' : 'start';
+  const blockPrimary = !running && Boolean(startDisabled);
 
   return (
     <div className="flex items-center gap-1.5">
-      <Button size="sm" variant={night ? 'night' : 'secondary'} disabled={busy} onClick={() => ask(primary)}>
+      <Button
+        size="sm"
+        variant={night ? 'night' : 'secondary'}
+        disabled={busy || blockPrimary}
+        title={blockPrimary ? startDisabledReason : undefined}
+        onClick={() => ask(primary)}
+      >
         {act.pending === primary ? <Loader2 className="animate-spin" /> : running ? <Power /> : <Play />}
         <span className={cn(compact === true && 'sr-only', compact === 'sm' && 'max-sm:sr-only')}>{ACTIONS[primary].label}</span>
       </Button>

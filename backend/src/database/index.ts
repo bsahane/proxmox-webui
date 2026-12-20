@@ -23,13 +23,53 @@ export async function initDatabase(): Promise<void> {
     // executed/cancelled row for the same VM. Only one *pending* row must be unique.
     await client.query(`
       ALTER TABLE autostop_schedules DROP CONSTRAINT IF EXISTS unique_active_schedule;
-      CREATE UNIQUE INDEX IF NOT EXISTS uniq_pending_schedule
-        ON autostop_schedules (vmid, node_name) WHERE status = 'pending';
+      ALTER TABLE autostop_schedules ADD COLUMN IF NOT EXISTS node_id INTEGER;
+      ALTER TABLE autostop_schedules ADD COLUMN IF NOT EXISTS node_slug TEXT NOT NULL DEFAULT 'primary';
+      DROP INDEX IF EXISTS uniq_pending_schedule;
+      CREATE UNIQUE INDEX IF NOT EXISTS uniq_pending_node_schedule
+        ON autostop_schedules (node_slug, vmid) WHERE status = 'pending';
+
       CREATE TABLE IF NOT EXISTS app_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         value JSONB NOT NULL,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+      CREATE TABLE IF NOT EXISTS proxmox_nodes (
+        id SERIAL PRIMARY KEY,
+        slug TEXT UNIQUE NOT NULL CHECK (slug ~ '^[a-z0-9][a-z0-9-]{0,31}$'),
+        name TEXT NOT NULL,
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL DEFAULT 8006 CHECK (port BETWEEN 1 AND 65535),
+        pve_node TEXT NOT NULL,
+        api_token_enc TEXT,
+        token_id TEXT,
+        is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+        priority INTEGER NOT NULL DEFAULT 100,
+        sched_state TEXT NOT NULL DEFAULT 'online'
+          CHECK (sched_state IN ('online', 'draining', 'maintenance')),
+        power_state TEXT NOT NULL DEFAULT 'online'
+          CHECK (power_state IN ('online', 'waking', 'shutting_down', 'offline', 'error')),
+        max_ram_ratio NUMERIC(4,2) NOT NULL DEFAULT 0.85
+          CHECK (max_ram_ratio >= 0.30 AND max_ram_ratio <= 0.98),
+        power_driver TEXT NOT NULL DEFAULT 'none'
+          CHECK (power_driver IN ('none', 'wol', 'redfish', 'ipmi', 'webhook')),
+        power_config_enc TEXT,
+        cached_maxmem BIGINT NOT NULL DEFAULT 0,
+        cached_mem BIGINT NOT NULL DEFAULT 0,
+        cached_maxcpu INTEGER NOT NULL DEFAULT 0,
+        cached_cpu NUMERIC(5,4) NOT NULL DEFAULT 0,
+        foreign_guests INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        last_seen_at TIMESTAMPTZ,
+        last_boot_at TIMESTAMPTZ,
+        wake_sent_at TIMESTAMPTZ,
+        idle_since TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (host, port)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uniq_primary_proxmox_node
+        ON proxmox_nodes (is_primary) WHERE is_primary = TRUE;
+
       CREATE TABLE IF NOT EXISTS jobs (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         kind TEXT NOT NULL,
@@ -68,15 +108,30 @@ export async function initDatabase(): Promise<void> {
         pool TEXT UNIQUE NOT NULL,
         vnet TEXT UNIQUE NOT NULL,
         subnet_index INTEGER NOT NULL DEFAULT 0,
-        node TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'provisioning'
-          CHECK (status IN ('provisioning','ready','failed','destroying')),
+        node TEXT,
+        node_id INTEGER REFERENCES proxmox_nodes(id) ON DELETE RESTRICT,
+        status TEXT NOT NULL DEFAULT 'assigned',
+        pinned BOOLEAN NOT NULL DEFAULT FALSE,
+        stopped_since TIMESTAMPTZ,
+        last_active_at TIMESTAMPTZ,
+        launch_error TEXT,
         job_id UUID,
         created_at TIMESTAMPTZ DEFAULT NOW(),
         ends_at TIMESTAMPTZ,
         UNIQUE (username, blueprint_id)
       );
+      ALTER TABLE labs ALTER COLUMN node DROP NOT NULL;
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS node_id INTEGER REFERENCES proxmox_nodes(id) ON DELETE RESTRICT;
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS stopped_since TIMESTAMPTZ;
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ;
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS launch_error TEXT;
+      ALTER TABLE labs DROP CONSTRAINT IF EXISTS labs_status_check;
+      ALTER TABLE labs ADD CONSTRAINT labs_status_check
+        CHECK (status IN ('assigned','waiting_for_node','provisioning','ready','reclaiming','failed','destroying'));
       ALTER TABLE labs ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ;
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS quota_seconds BIGINT;
+      ALTER TABLE labs ADD COLUMN IF NOT EXISTS used_seconds BIGINT NOT NULL DEFAULT 0;
       ALTER TABLE labs ADD COLUMN IF NOT EXISTS subnet_index INTEGER;
       WITH base AS (
         SELECT COALESCE(MAX(subnet_index) + 1, 0) AS start_idx FROM labs WHERE subnet_index IS NOT NULL
@@ -87,6 +142,27 @@ export async function initDatabase(): Promise<void> {
       UPDATE labs SET subnet_index = numbered.idx FROM numbered WHERE labs.id = numbered.id;
       ALTER TABLE labs ALTER COLUMN subnet_index SET DEFAULT 0;
       ALTER TABLE labs ALTER COLUMN subnet_index SET NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS student_points (
+        userid TEXT PRIMARY KEY,
+        balance_seconds BIGINT NOT NULL DEFAULT 1080000 CHECK (balance_seconds >= 0),
+        total_granted_seconds BIGINT NOT NULL DEFAULT 1080000,
+        total_used_seconds BIGINT NOT NULL DEFAULT 0,
+        running_vms INTEGER NOT NULL DEFAULT 0,
+        last_metered_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS point_ledger (
+        id BIGSERIAL PRIMARY KEY,
+        at TIMESTAMPTZ DEFAULT NOW(),
+        userid TEXT NOT NULL,
+        delta_seconds BIGINT NOT NULL,
+        balance_after BIGINT NOT NULL,
+        reason TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        lab_id INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_point_ledger_user_at ON point_ledger (userid, at DESC);
     `);
     client.release();
     logger.info('Database connection established successfully');

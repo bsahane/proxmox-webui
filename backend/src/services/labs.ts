@@ -1,8 +1,12 @@
 import { getClient, query } from '../database/index.js';
+import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
+import { logger } from '../utils/logger.js';
 import { Cancelled, defineJob, type JobContext } from './jobs.js';
 import { pveError, waitTask, type Pve } from './proxmox.js';
-import { LAB_ROLE, LAB_ZONE, fixRole, QEMU_DISK, inventory, type NodeInfo, type TemplateInfo } from './readiness.js';
-import { allocateSubnetIndex, labMemoryMiB, resolveLabNetwork, type BlueprintSpec, type Machine } from './blueprints.js';
+import { asNodeToken, getNode, getPrimaryNode, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
+import { LAB_ROLE, LAB_ZONE, fixRole, fleetInventory, QEMU_DISK, inventory, type NodeInfo, type TemplateInfo } from './readiness.js';
+import { allocateSubnetIndex, labMemoryMiB, matchAnyTemplate, matchTemplateOnNode, resolveLabNetwork, type BlueprintSpec, type Machine } from './blueprints.js';
+import { checkStudentCanRunVm, getStudentPoints, triggerPointsMeterNow } from './points.js';
 import { settings } from './settings.js';
 
 /**
@@ -16,6 +20,15 @@ export const LAB_TAG = 'examlab';
 // ponytail: the NAT uplink is the host's default bridge; make it a setting if a host uses another.
 export const UPLINK_BRIDGE = 'vmbr0';
 
+export type LabStatus =
+  | 'assigned'
+  | 'waiting_for_node'
+  | 'provisioning'
+  | 'ready'
+  | 'reclaiming'
+  | 'failed'
+  | 'destroying';
+
 export interface Lab {
   id: number;
   username: string; // bob@pve
@@ -24,11 +37,18 @@ export interface Lab {
   pool: string;
   vnet: string;
   subnet_index: number;
-  node: string;
-  status: 'provisioning' | 'ready' | 'failed' | 'destroying';
+  node: string | null;
+  node_id: number | null;
+  status: LabStatus;
+  pinned: boolean;
+  stopped_since: string | null;
+  last_active_at: string | null;
+  launch_error: string | null;
   job_id: string | null;
   created_at: string;
   ends_at: string | null;
+  quota_seconds: number | string | null;
+  used_seconds: number | string;
 }
 
 type LabRow = Lab & { slug: string; spec: BlueprintSpec; version: number };
@@ -129,21 +149,103 @@ export function machineConfig(opts: {
   return { params, remove };
 }
 
-/** Pick a node for each new lab: online, holding every template, most memory left after labs already placed there. */
-export function placeLabs(count: number, spec: BlueprintSpec, templates: TemplateInfo[], nodes: NodeInfo[], planned: Map<string, number>): string[] {
-  const byId = new Map(templates.map((t) => [t.vmid, t]));
-  const missing = spec.machines.filter((m) => !byId.has(m.template)).map((m) => `${m.name} (template ${m.template})`);
+export interface NodePlacement {
+  node: string; // NodeInfo.node (nodeSlug on registered multi-node setups, pveNode on legacy)
+  pveNode: string;
+  nodeId: number | null;
+}
+
+const MIN_FREE_STORAGE_BYTES = 5 * 1024 ** 3; // 5 GiB safety floor on local disk
+
+/**
+ * Priority Bin-Packing placement across registered Proxmox servers:
+ * 1. Excludes offline, waking, shutting_down, draining and maintenance nodes.
+ * 2. Requires all blueprint templates on the node (matched by VMID or template_name) and >= 5 GiB local disk free.
+ * 3. Fills Primary first, then lowest `priority` worker nodes, breaking ties by tightest fit (`avail ASC`),
+ *    so higher-numbered worker nodes stay empty and can power down when active student count drops.
+ * 4. When `strictCapacity` is true (on-demand launch & autoscaler), refuses to exceed `maxmem * maxRamRatio`
+ *    and reports `unplaced` count so the autoscaler can wake a standby node.
+ */
+export function selectNodesForLabs(
+  count: number,
+  spec: BlueprintSpec,
+  templates: TemplateInfo[],
+  nodes: NodeInfo[],
+  planned: Map<string, number>,
+  opts: { strictCapacity?: boolean } = {},
+): { placements: NodePlacement[]; unplaced: number } {
+  const missing = spec.machines
+    .filter((m) => matchAnyTemplate(m, templates).length === 0)
+    .map((m) => `${m.name} (template ${m.template}${m.template_name ? ` / ${m.template_name}` : ''})`);
   if (missing.length) throw new Error(`These templates don't exist yet: ${missing.join(', ')}.`);
-  const candidates = nodes.filter((n) => n.status === 'online' && spec.machines.every((m) => byId.get(m.template)!.node === n.node));
-  if (!candidates.length) throw new Error('No online node holds all of this blueprint’s templates. A lab’s machines must share one node.');
-  // ponytail: balances by assigned memory, not live usage; good enough until labs span nodes (VXLAN).
-  const left = new Map(candidates.map((n) => [n.node, n.maxmem - (planned.get(n.node) ?? 0)]));
+
+  const candidates = nodes.filter(
+    (n) =>
+      n.status === 'online' &&
+      (n.powerState ?? 'online') === 'online' &&
+      (n.schedState ?? 'online') === 'online' &&
+      (n.minStorageAvailBytes === undefined || n.minStorageAvailBytes >= MIN_FREE_STORAGE_BYTES) &&
+      spec.machines.every((m) => Boolean(matchTemplateOnNode(m, n.node, templates))),
+  );
+
+  if (!candidates.length) {
+    throw new Error('No online, schedulable node holds all of this blueprint’s templates. A lab’s machines must share one node.');
+  }
+
   const need = labMemoryMiB(spec) * MiB;
-  return Array.from({ length: count }, () => {
-    const [node] = [...left.entries()].sort((a, b) => b[1] - a[1])[0];
-    left.set(node, left.get(node)! - need);
-    return node;
-  });
+  const avail = new Map<string, number>();
+  const byKey = new Map<string, NodeInfo>();
+  for (const n of candidates) {
+    const ceiling = Math.floor(n.maxmem * (n.maxRamRatio ?? 1));
+    const used = Math.max(n.mem ?? 0, planned.get(n.node) ?? 0);
+    avail.set(n.node, ceiling - used);
+    byKey.set(n.node, n);
+  }
+
+  const rankNodes = (requireFit: boolean) =>
+    [...avail.entries()]
+      .filter(([, left]) => !requireFit || left >= need)
+      .sort(([ak, aLeft], [bk, bLeft]) => {
+        const an = byKey.get(ak)!;
+        const bn = byKey.get(bk)!;
+        const aPrim = an.isPrimary ? 0 : 1;
+        const bPrim = bn.isPrimary ? 0 : 1;
+        if (aPrim !== bPrim) return aPrim - bPrim;
+        const aPrio = an.priority ?? 100;
+        const bPrio = bn.priority ?? 100;
+        if (aPrio !== bPrio) return aPrio - bPrio;
+        // Equal priority: when fitting within budget, bin-pack tightest fit first; on overflow fallback, pick most headroom.
+        return requireFit ? aLeft - bLeft : bLeft - aLeft;
+      });
+
+  const placements: NodePlacement[] = [];
+  let unplaced = 0;
+
+  for (let i = 0; i < count; i++) {
+    let ranked = rankNodes(true);
+    if (!ranked.length) {
+      if (opts.strictCapacity) {
+        unplaced++;
+        continue;
+      }
+      ranked = rankNodes(false);
+    }
+    const [chosenKey] = ranked[0];
+    const info = byKey.get(chosenKey)!;
+    avail.set(chosenKey, avail.get(chosenKey)! - need);
+    placements.push({
+      node: info.node,
+      pveNode: info.pveNode ?? info.node,
+      nodeId: info.nodeId ?? null,
+    });
+  }
+
+  return { placements, unplaced };
+}
+
+/** Pick a node key for each new lab (priority bin-packed across online nodes holding the blueprint's templates). */
+export function placeLabs(count: number, spec: BlueprintSpec, templates: TemplateInfo[], nodes: NodeInfo[], planned: Map<string, number>): string[] {
+  return selectNodesForLabs(count, spec, templates, nodes, planned).placements.map((p) => p.node);
 }
 
 /* ── End dates ────────────────────────────────────────────────────────── */
@@ -186,10 +288,10 @@ export function expiredLabs<T extends Expirable>(labs: T[], now: number, graceDa
 }
 
 /** Labs whose end date has passed, with the job they last belonged to. */
-export async function endedLabs(): Promise<(Expirable & { pool: string })[]> {
+export async function endedLabs(): Promise<(Expirable & { pool: string; node_id: number | null })[]> {
   return (
     await query(
-      `SELECT l.id, l.pool, l.status, l.ends_at, j.kind AS job_kind, j.status AS job_status, j.created_at AS job_created_at
+      `SELECT l.id, l.pool, l.node_id, l.status, l.ends_at, j.kind AS job_kind, j.status AS job_status, j.created_at AS job_created_at
        FROM labs l LEFT JOIN jobs j ON j.id = l.job_id WHERE l.ends_at <= NOW() ORDER BY l.id`,
     )
   ).rows;
@@ -199,13 +301,58 @@ export async function setEndDate(ids: number[], endsAt: Date | null): Promise<vo
   await query('UPDATE labs SET ends_at = $2 WHERE id = ANY($1::int[])', [ids, endsAt]);
 }
 
+export async function setLabsPinned(ids: number[], pinned: boolean): Promise<void> {
+  await query('UPDATE labs SET pinned = $2 WHERE id = ANY($1::int[])', [ids, pinned]);
+}
+
+/* ── Idle Reclaim Selection (pure, unit-tested) ───────────────────────── */
+
+export interface ReclaimCandidate {
+  id: number;
+  status: LabStatus;
+  pinned: boolean;
+  node_id: number | null;
+  stopped_since: string | Date | null;
+  job_status?: string | null;
+}
+
+/**
+ * Ready, non-pinned, materialized labs whose machines have all been stopped for at least
+ * `reclaimAfterMinutes`, and which are not currently locked by an active admin job.
+ */
+export function pickLabsToReclaim<T extends ReclaimCandidate>(labs: T[], nowMs: number, reclaimAfterMinutes: number): T[] {
+  if (!Number.isFinite(reclaimAfterMinutes) || reclaimAfterMinutes <= 0) return [];
+  const thresholdMs = reclaimAfterMinutes * 60_000;
+  return labs.filter((l) => {
+    if (l.status !== 'ready' || l.pinned || !l.node_id || !l.stopped_since) return false;
+    const busy = l.job_status === 'queued' || l.job_status === 'running' || l.job_status === 'waiting_for_admin';
+    if (busy) return false;
+    const stoppedAt = new Date(l.stopped_since).getTime();
+    return Number.isFinite(stoppedAt) && nowMs - stoppedAt >= thresholdMs;
+  });
+}
+
 /* ── Database ─────────────────────────────────────────────────────────── */
 
-export async function listLabs(): Promise<(Lab & { slug: string; blueprint_name: string; spec: BlueprintSpec; latest_version: number; job_status: string | null })[]> {
+export async function listLabs(): Promise<
+  (Lab & {
+    slug: string;
+    blueprint_name: string;
+    spec: BlueprintSpec;
+    latest_version: number;
+    job_status: string | null;
+    node_slug: string | null;
+    node_name: string | null;
+  })[]
+> {
   return (
     await query(
-      `SELECT l.*, b.slug, b.name AS blueprint_name, b.spec, b.version AS latest_version, j.status AS job_status
-       FROM labs l JOIN blueprints b ON b.id = l.blueprint_id LEFT JOIN jobs j ON j.id = l.job_id
+      `SELECT l.*, b.slug, b.name AS blueprint_name, b.spec, b.version AS latest_version,
+              j.status AS job_status, n.slug AS node_slug, n.name AS node_name
+       FROM labs l
+       JOIN blueprints b ON b.id = l.blueprint_id
+       LEFT JOIN jobs j ON j.id = l.job_id
+       LEFT JOIN proxmox_nodes n ON n.id = l.node_id
        ORDER BY l.username, b.slug`,
     )
   ).rows;
@@ -224,34 +371,54 @@ export async function labsByPools(pools: string[]): Promise<{ pool: string; subn
   ).rows;
 }
 
-async function loadLabs(ids: number[]): Promise<LabRow[]> {
+async function loadLabs(ids: number[]): Promise<(LabRow & { node_slug?: string | null })[]> {
   return (
     await query(
-      `SELECT l.*, b.slug, b.spec, b.version FROM labs l JOIN blueprints b ON b.id = l.blueprint_id
+      `SELECT l.*, b.slug, b.spec, b.version, n.slug AS node_slug
+       FROM labs l
+       JOIN blueprints b ON b.id = l.blueprint_id
+       LEFT JOIN proxmox_nodes n ON n.id = l.node_id
        WHERE l.id = ANY($1::int[]) ORDER BY l.id`,
       [ids],
     )
   ).rows;
 }
 
-/** Memory already promised to labs on each node (bytes), for placement. */
+/** Memory already promised to materialized labs on each node (bytes), keyed by node slug (and legacy pve_node). */
 export async function plannedMemory(): Promise<Map<string, number>> {
-  const rows: { node: string; spec: BlueprintSpec }[] = (await query('SELECT l.node, b.spec FROM labs l JOIN blueprints b ON b.id = l.blueprint_id')).rows;
+  const rows: { node: string | null; slug: string | null; spec: BlueprintSpec }[] = (
+    await query(
+      `SELECT l.node, n.slug, b.spec
+       FROM labs l
+       JOIN blueprints b ON b.id = l.blueprint_id
+       LEFT JOIN proxmox_nodes n ON n.id = l.node_id
+       WHERE l.status IN ('provisioning', 'ready', 'reclaiming')`,
+    )
+  ).rows;
   const m = new Map<string, number>();
-  for (const r of rows) m.set(r.node, (m.get(r.node) ?? 0) + labMemoryMiB(r.spec) * MiB);
+  for (const r of rows) {
+    const bytes = labMemoryMiB(r.spec) * MiB;
+    const key = r.slug || r.node;
+    if (key) m.set(key, (m.get(key) ?? 0) + bytes);
+    if (r.node && r.slug && r.node !== r.slug) m.set(r.node, (m.get(r.node) ?? 0) + bytes);
+  }
   return m;
 }
 
 /** Reserve lab rows (pool, VNet and sequential per-student subnet) for users who don't have this blueprint yet. */
 export async function insertLabs(
   blueprint: { id: number; slug: string; version: number; spec: BlueprintSpec },
-  assignments: { userid: string; node: string }[],
+  assignments: { userid: string; node: string | null; nodeId?: number | null }[],
   endsAt: Date | null = null,
+  opts: { status?: 'assigned' | 'provisioning'; pinned?: boolean; quotaSeconds?: number | null } = {},
 ) {
   const client = await getClient();
   const ids: number[] = [];
   const skipped: string[] = [];
   const perStudent = blueprint.spec.network.addressing === 'per_student';
+  const initialStatus = opts.status ?? 'provisioning';
+  const pinned = Boolean(opts.pinned);
+  const quotaSeconds = opts.quotaSeconds !== undefined ? opts.quotaSeconds : null;
   try {
     await client.query('BEGIN');
     // Serialize subnet index selection so concurrent assignments can't pick overlapping CIDRs.
@@ -279,9 +446,23 @@ export async function insertLabs(
       if (perStudent) usedCidrs.push(resolveLabNetwork(blueprint.spec, subnetIndex).network.cidr);
       const n = Number((await client.query("SELECT nextval('labs_id_seq') AS n")).rows[0].n);
       const r = await client.query(
-        `INSERT INTO labs (id, vnet, subnet_index, username, blueprint_id, blueprint_version, pool, node, ends_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING RETURNING id`,
-        [n, vnetId(n), subnetIndex, a.userid, blueprint.id, blueprint.version, poolName(a.userid, blueprint.slug), a.node, endsAt],
+        `INSERT INTO labs (id, vnet, subnet_index, username, blueprint_id, blueprint_version, pool, node, node_id, status, pinned, ends_at, quota_seconds)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT DO NOTHING RETURNING id`,
+        [
+          n,
+          vnetId(n),
+          subnetIndex,
+          a.userid,
+          blueprint.id,
+          blueprint.version,
+          poolName(a.userid, blueprint.slug),
+          initialStatus === 'assigned' ? null : a.node,
+          initialStatus === 'assigned' ? null : (a.nodeId ?? null),
+          initialStatus,
+          pinned,
+          endsAt,
+          quotaSeconds,
+        ],
       );
       if (r.rowCount) {
         ids.push(n);
@@ -406,6 +587,26 @@ export async function applySdn(api: Pve) {
   if (upid) await waitTask(api, upid, 5 * 60_000);
 }
 
+/* ── Per-node SDN Lock (prevents overlapping PUT /cluster/sdn reloads on one standalone host) ── */
+
+const sdnLocks = new Map<string, Promise<void>>();
+
+export async function withNodeSdnLock<T>(nodeKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = sdnLocks.get(nodeKey) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((r) => {
+    release = r;
+  });
+  sdnLocks.set(nodeKey, prev.then(() => current, () => current));
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (sdnLocks.get(nodeKey) === current) sdnLocks.delete(nodeKey);
+  }
+}
+
 /** A clone cut off by a backend restart keeps running in Proxmox; wait for its lock to clear before touching it. */
 async function waitUnlocked(api: Pve, g: Guest) {
   const deadline = Date.now() + 30 * 60_000;
@@ -418,14 +619,17 @@ async function waitUnlocked(api: Pve, g: Guest) {
 async function ensureClone(api: Pve, lab: LabRow, m: Machine, t: TemplateInfo | undefined) {
   const existing = (await guestsIn(api, lab.pool)).find((g) => g.name === m.name);
   if (existing) return waitUnlocked(api, existing);
-  if (!t) throw new Error(`Template ${m.template} doesn't exist (or isn't a template any more).`);
-  if (t.node !== lab.node) throw new Error(`Template ${t.vmid} is on ${t.node}, but this lab lives on ${lab.node}.`);
+  if (!t) throw new Error(`Template ${m.template} doesn't exist on this node (or isn't a template any more).`);
+  const pveNode = t.pveNode ?? t.node;
+  if (lab.node && pveNode !== lab.node && t.node !== lab.node) {
+    throw new Error(`Template ${t.vmid} is on ${pveNode}, but this lab lives on ${lab.node}.`);
+  }
   const newid = String((await api.get('cluster/nextid')).data.data);
   const full = lab.spec.clone === 'full' || !t.linkedClone ? '1' : '0';
   const name: Record<string, string> = t.type === 'qemu' ? { name: m.name } : { hostname: m.name };
-  await waitTask(api, (await api.post(`nodes/${t.node}/${t.type}/${t.vmid}/clone`, form({ newid, pool: lab.pool, full, ...name }))).data.data);
+  await waitTask(api, (await api.post(`nodes/${pveNode}/${t.type}/${t.vmid}/clone`, form({ newid, pool: lab.pool, full, ...name }))).data.data);
   // Tag straight away: destroy only ever deletes tagged guests.
-  await api.put(`nodes/${t.node}/${t.type}/${newid}/config`, form({ tags: `${LAB_TAG};${lab.slug}` }));
+  await api.put(`nodes/${pveNode}/${t.type}/${newid}/config`, form({ tags: `${LAB_TAG};${lab.slug}` }));
 }
 
 async function findMachine(api: Pve, lab: LabRow, m: Machine): Promise<Guest> {
@@ -462,15 +666,18 @@ async function snapshot(api: Pve, lab: LabRow, m: Machine) {
 const acl = (lab: Lab, remove = false) =>
   form({ path: `/pool/${lab.pool}`, users: lab.username, roles: LAB_ROLE, propagate: '1', ...(remove ? { delete: '1' } : {}) });
 
-async function removeMachines(api: Pve, lab: Lab) {
+async function removeMachines(api: Pve, lab: Lab): Promise<number[]> {
   const guests = await guestsIn(api, lab.pool);
   const foreign = guests.filter((g) => !tagged(g));
   if (foreign.length)
     throw new Error(`${foreign.map((g) => `${g.name} (${g.vmid})`).join(', ')} in pool ${lab.pool} wasn't created by Exam Lab, so nothing was deleted. Move it out of the pool in Proxmox, then retry.`);
+  const deletedIds: number[] = [];
   for (const g of guests) {
     if (g.status === 'running') await waitTask(api, (await api.post(`${guestPath(g)}/status/stop`)).data.data);
     await waitTask(api, (await api.delete(guestPath(g), { params: { purge: 1, 'destroy-unreferenced-disks': 1 } })).data.data);
+    deletedIds.push(g.vmid);
   }
+  return deletedIds;
 }
 
 async function removePool(api: Pve, lab: Lab) {
@@ -488,49 +695,124 @@ export async function removeVnet(api: Pve, lab: Pick<Lab, 'vnet'>) {
   }
 }
 
-/* ── Jobs ─────────────────────────────────────────────────────────────── */
+/* ── Node Resolution for Labs ─────────────────────────────────────────── */
+
+async function resolveLabTargetNode(lab: Pick<Lab, 'node_id' | 'node'>, fallbackPrimary = true): Promise<ProxmoxNode | null> {
+  if (lab.node_id) {
+    const byId = await getNode(lab.node_id);
+    if (byId) return byId;
+  }
+  if (lab.node) {
+    const all = await listNodes();
+    const bySlugOrPve = all.find((n) => n.slug === lab.node || n.pve_node === lab.node);
+    if (bySlugOrPve) return bySlugOrPve;
+  }
+  return fallbackPrimary ? getPrimaryNode() : null;
+}
+
+async function clientForLab(lab: Pick<Lab, 'node_id' | 'node'>, ctx?: JobContext): Promise<{ api: Pve; regNode: ProxmoxNode | null; nodeKey: string }> {
+  const regNode = await resolveLabTargetNode(lab, true);
+  if (regNode && nodeDecryptedToken(regNode)) {
+    return { api: asNodeToken(regNode, 30_000), regNode, nodeKey: regNode.slug };
+  }
+  if (ctx && (!regNode || regNode.is_primary)) {
+    return { api: await ctx.api(), regNode, nodeKey: regNode?.slug ?? lab.node ?? 'primary' };
+  }
+  if (regNode) {
+    throw new Error(`Node “${regNode.name}” needs an ExamLabController API token under Admin → Nodes.`);
+  }
+  if (ctx) return { api: await ctx.api(), regNode: null, nodeKey: lab.node ?? 'primary' };
+  throw new Error('No Proxmox node is configured.');
+}
+
+/* ── Jobs (multi-node aware) ──────────────────────────────────────────── */
 
 const labIds = (ctx: JobContext) => (ctx.job.payload.labIds as number[]) ?? [];
 
-/** Provision (or, with `fresh`, wipe and re-provision) labs. One bad lab doesn't stop the others. */
+/** Provision (or, with `fresh`, wipe and re-provision) labs across any registered nodes. */
 async function provision(ctx: JobContext, fresh: boolean) {
-  const labs = await loadLabs(labIds(ctx));
-  await query(`UPDATE labs SET status = 'provisioning', job_id = $2 WHERE id = ANY($1::int[])`, [labs.map((l) => l.id), ctx.job.id]);
-  const { templates } = await inventory(await ctx.api());
-  const byId = new Map(templates.map((t) => [t.vmid, t]));
-  const tplConfigs = new Map<number, Promise<Config>>();
-  const templateConfig = async (t: TemplateInfo) => {
-    if (!tplConfigs.has(t.vmid)) tplConfigs.set(t.vmid, ctx.api().then(async (api) => (await api.get(`nodes/${t.node}/${t.type}/${t.vmid}/config`)).data.data));
-    return tplConfigs.get(t.vmid)!;
+  let labs = await loadLabs(labIds(ctx));
+
+  // If any lab was still unplaced (`assigned` / `waiting_for_node`), assign it a node now via priority bin-packing.
+  const unplacedLabs = labs.filter((l) => !l.node_id && !l.node);
+  if (unplacedLabs.length) {
+    const inv = await fleetInventory();
+    const planned = await plannedMemory();
+    for (const ul of unplacedLabs) {
+      const { placements } = selectNodesForLabs(1, ul.spec, inv.templates, inv.nodes, planned);
+      const chosen = placements[0];
+      await query('UPDATE labs SET node_id = $2, node = $3 WHERE id = $1', [ul.id, chosen.nodeId, chosen.pveNode]);
+      const need = labMemoryMiB(ul.spec) * MiB;
+      planned.set(chosen.node, (planned.get(chosen.node) ?? 0) + need);
+    }
+    labs = await loadLabs(labIds(ctx));
+  }
+
+  await query(`UPDATE labs SET status = 'provisioning', launch_error = NULL, job_id = $2 WHERE id = ANY($1::int[])`, [
+    labs.map((l) => l.id),
+    ctx.job.id,
+  ]);
+
+  // Cache templates & template configs per nodeKey
+  const templatesByNode = new Map<string, TemplateInfo[]>();
+  const tplConfigs = new Map<string, Promise<Config>>();
+  const getNodeTemplates = async (nodeKey: string, api: Pve) => {
+    if (!templatesByNode.has(nodeKey)) {
+      const { templates } = await inventory(api);
+      templatesByNode.set(
+        nodeKey,
+        templates.map((t) => ({ ...t, pveNode: t.node, node: nodeKey })),
+      );
+    }
+    return templatesByNode.get(nodeKey)!;
+  };
+  const getTemplateConfig = (nodeKey: string, api: Pve, t: TemplateInfo) => {
+    const cacheKey = `${nodeKey}:${t.vmid}`;
+    const pveNode = t.pveNode ?? t.node;
+    if (!tplConfigs.has(cacheKey)) {
+      tplConfigs.set(
+        cacheKey,
+        api.get(`nodes/${pveNode}/${t.type}/${t.vmid}/config`).then((r) => r.data.data),
+      );
+    }
+    return tplConfigs.get(cacheKey)!;
   };
 
+  const touchedNodes = new Map<string, Pve>();
   for (const lab of labs) {
-    await ctx.step(`${lab.pool}: create pool`, async () => ensurePool(await ctx.api(), lab));
-    await ctx.step(`${lab.pool}: create network ${lab.vnet}`, async () => ensureVnet(await ctx.api(), lab));
+    const { api, nodeKey } = await clientForLab(lab, ctx);
+    touchedNodes.set(nodeKey, api);
+    await ctx.step(`${lab.pool}: create pool on ${nodeKey}`, async () => ensurePool(api, lab));
+    await ctx.step(`${lab.pool}: create network ${lab.vnet} on ${nodeKey}`, async () => ensureVnet(api, lab));
   }
-  await ctx.step('Apply network changes', async () => applySdn(await ctx.api()));
+  for (const [nodeKey, api] of touchedNodes) {
+    await ctx.step(`Apply network changes on ${nodeKey}`, async () => withNodeSdnLock(nodeKey, () => applySdn(api)));
+  }
 
   let failed = 0;
   for (const lab of labs) {
     try {
-      if (fresh) await ctx.step(`${lab.pool}: remove old machines`, async () => removeMachines(await ctx.api(), lab));
-      // ponytail: one clone at a time; linked clones take seconds. Parallelise per node if full clones get slow.
+      const { api, regNode, nodeKey } = await clientForLab(lab, ctx);
+      const nodeTemplates = await getNodeTemplates(nodeKey, api);
+      if (fresh) await ctx.step(`${lab.pool}: remove old machines`, async () => { await removeMachines(api, lab); });
       for (const m of lab.spec.machines) {
-        const t = byId.get(m.template);
-        await ctx.step(`${lab.pool}: clone ${m.name}`, async () => ensureClone(await ctx.api(), lab, m, t));
-        await ctx.step(`${lab.pool}: configure ${m.name}`, async () => configure(await ctx.api(), lab, m, t, templateConfig));
-        await ctx.step(`${lab.pool}: snapshot ${m.name}`, async () => snapshot(await ctx.api(), lab, m));
+        const t = matchTemplateOnNode(m, nodeKey, nodeTemplates);
+        await ctx.step(`${lab.pool}: clone ${m.name}`, async () => ensureClone(api, lab, m, t));
+        await ctx.step(`${lab.pool}: configure ${m.name}`, async () => configure(api, lab, m, t, (tpl) => getTemplateConfig(nodeKey, api, tpl)));
+        await ctx.step(`${lab.pool}: snapshot ${m.name}`, async () => snapshot(api, lab, m));
       }
-      await ctx.step(`${lab.pool}: give ${lab.username} access`, async () => {
-        const api = await ctx.api();
-        await fixRole(api); // fresh hosts have no student role yet; creates or corrects it
-        await api.put('access/acl', acl(lab));
-      });
-      await query(`UPDATE labs SET status = 'ready', blueprint_version = $2 WHERE id = $1`, [lab.id, lab.version]);
+      // Only Primary node holds student @pve user accounts; standalone workers mediate access through Exam Lab.
+      if (!regNode || regNode.is_primary) {
+        await ctx.step(`${lab.pool}: give ${lab.username} access`, async () => {
+          await fixRole(api);
+          await api.put('access/acl', acl(lab));
+        });
+      }
+      await query(`UPDATE labs SET status = 'ready', blueprint_version = $2, launch_error = NULL WHERE id = $1`, [lab.id, lab.version]);
     } catch (e) {
       if (e instanceof Cancelled) throw e;
       failed++;
-      await query(`UPDATE labs SET status = 'failed' WHERE id = $1`, [lab.id]);
+      await query(`UPDATE labs SET status = 'failed', launch_error = $2 WHERE id = $1`, [lab.id, pveError(e)]);
     }
   }
   if (failed) throw new Error(`${failed} of ${labs.length} labs failed. Fix the cause shown on the failed step, then press Retry.`);
@@ -539,30 +821,365 @@ async function provision(ctx: JobContext, fresh: boolean) {
 defineJob('provision', (ctx) => provision(ctx, false));
 defineJob('reprovision', (ctx) => provision(ctx, true));
 
-/** Reverse of provision. The student's Proxmox account stays. */
+/** Reverse of provision across any registered nodes. Unmaterialized `assigned` rows delete directly. */
 defineJob('destroy', async (ctx) => {
   const labs = await loadLabs(labIds(ctx));
   await query(`UPDATE labs SET status = 'destroying', job_id = $2 WHERE id = ANY($1::int[])`, [labs.map((l) => l.id), ctx.job.id]);
   const removed: number[] = [];
+  const touchedNodes = new Map<string, Pve>();
+
   for (const lab of labs) {
+    if (!lab.node_id && !lab.node) {
+      removed.push(lab.id);
+      continue;
+    }
     try {
-      await ctx.step(`${lab.pool}: revoke ${lab.username}’s access`, async () => {
-        await (await ctx.api()).put('access/acl', acl(lab, true));
+      const { api, regNode, nodeKey } = await clientForLab(lab, ctx);
+      touchedNodes.set(nodeKey, api);
+      if (!regNode || regNode.is_primary) {
+        await ctx.step(`${lab.pool}: revoke ${lab.username}’s access`, async () => {
+          await api.put('access/acl', acl(lab, true));
+        });
+      }
+      await ctx.step(`${lab.pool}: delete machines`, async () => {
+        const deletedIds = await removeMachines(api, lab);
+        for (const vmid of deletedIds) await AutoStopScheduleModel.cancel(vmid, nodeKey);
       });
-      await ctx.step(`${lab.pool}: delete machines`, async () => removeMachines(await ctx.api(), lab));
-      await ctx.step(`${lab.pool}: delete pool`, async () => removePool(await ctx.api(), lab));
-      await ctx.step(`${lab.pool}: delete network ${lab.vnet}`, async () => removeVnet(await ctx.api(), lab));
+      await ctx.step(`${lab.pool}: delete pool`, async () => removePool(api, lab));
+      await ctx.step(`${lab.pool}: delete network ${lab.vnet}`, async () => removeVnet(api, lab));
       removed.push(lab.id);
     } catch (e) {
       if (e instanceof Cancelled) throw e;
       await query(`UPDATE labs SET status = 'failed' WHERE id = $1`, [lab.id]);
     }
   }
-  // Not a named step: after a retry there may be new deletions to apply, and it's a no-op when nothing is pending.
-  await applySdn(await ctx.api());
+  for (const [nodeKey, api] of touchedNodes) {
+    await withNodeSdnLock(nodeKey, () => applySdn(api));
+  }
   await query('DELETE FROM labs WHERE id = ANY($1::int[])', [removed]);
   if (removed.length < labs.length) throw new Error(`${labs.length - removed.length} of ${labs.length} labs couldn’t be removed. Fix the cause shown on the failed step, then press Retry.`);
 });
+
+/** Reclaim materialized labs back to `assigned` (frees node VMs, pool and VNet while preserving the student's assignment & subnet). */
+defineJob('reclaim', async (ctx) => {
+  const labs = await loadLabs(labIds(ctx));
+  let failed = 0;
+  for (const lab of labs) {
+    if (!lab.node_id && !lab.node) {
+      await query(`UPDATE labs SET status = 'assigned', stopped_since = NULL, job_id = NULL WHERE id = $1`, [lab.id]);
+      continue;
+    }
+    try {
+      await ctx.step(`${lab.pool}: reclaim resources to on-demand`, async () => {
+        await reclaimLabToAssigned(lab.id, ctx);
+      });
+    } catch (e) {
+      if (e instanceof Cancelled) throw e;
+      failed++;
+    }
+  }
+  if (failed) throw new Error(`${failed} of ${labs.length} labs couldn’t be reclaimed.`);
+});
+
+/* ── Unattended On-Demand Student Launch & Background Idle Reclaim ─────── */
+
+let scaleUpHook: (() => void) | null = null;
+export function registerScaleUpTrigger(fn: () => void): void {
+  scaleUpHook = fn;
+}
+
+const inFlightLaunches = new Set<number>();
+
+/**
+ * Unattended materialization of a single lab on its reserved `node_id` using that node's controller token.
+ * Optionally boots all machines and arms their initial auto-stop schedule right after snapshotting.
+ */
+export async function materializeLabDirect(labId: number, opts: { boot?: boolean } = {}): Promise<void> {
+  if (inFlightLaunches.has(labId)) return;
+  inFlightLaunches.add(labId);
+  try {
+    const [lab] = await loadLabs([labId]);
+    if (!lab) return;
+    const { api, regNode, nodeKey } = await clientForLab(lab);
+    const { templates: rawTpls } = await inventory(api);
+    const nodeTemplates = rawTpls.map((t) => ({ ...t, pveNode: t.node, node: nodeKey }));
+    const tplConfigs = new Map<number, Promise<Config>>();
+    const getTplCfg = (t: TemplateInfo) => {
+      const pveNode = t.pveNode ?? t.node;
+      if (!tplConfigs.has(t.vmid)) {
+        tplConfigs.set(t.vmid, api.get(`nodes/${pveNode}/${t.type}/${t.vmid}/config`).then((r) => r.data.data));
+      }
+      return tplConfigs.get(t.vmid)!;
+    };
+
+    await ensurePool(api, lab);
+    await withNodeSdnLock(nodeKey, async () => {
+      await ensureVnet(api, lab);
+      await applySdn(api);
+    });
+
+    for (const m of lab.spec.machines) {
+      const t = matchTemplateOnNode(m, nodeKey, nodeTemplates);
+      await ensureClone(api, lab, m, t);
+      await configure(api, lab, m, t, getTplCfg);
+      await snapshot(api, lab, m);
+    }
+
+    if (!regNode || regNode.is_primary) {
+      try {
+        await fixRole(api);
+        await api.put('access/acl', acl(lab));
+      } catch (e) {
+        logger.warn(`Pool ACL skipped on ${nodeKey} for ${lab.pool}: ${pveError(e)}`);
+      }
+    }
+
+    await query(
+      `UPDATE labs SET status = 'ready', blueprint_version = $2, launch_error = NULL, stopped_since = NULL, last_active_at = NOW() WHERE id = $1`,
+      [lab.id, lab.version],
+    );
+
+    if (opts.boot) {
+      const guests = await guestsIn(api, lab.pool);
+      const pts = await getStudentPoints(lab.username).catch(() => null);
+      const maxWallMinutes =
+        pts && guests.length > 0 ? Math.max(1, Math.ceil(pts.balance_seconds / guests.length / 60)) : Infinity;
+      const autoStopMin = Math.min(lab.spec.autostop_minutes || 120, maxWallMinutes);
+      const stopAt = new Date(Date.now() + autoStopMin * 60_000);
+      await Promise.allSettled(
+        guests.map(async (g) => {
+          if (g.status === 'stopped') {
+            await waitTask(api, (await api.post(`${guestPath(g)}/status/start`, form({}))).data.data, 180_000);
+          }
+          await AutoStopScheduleModel.create({
+            vmid: g.vmid,
+            node_id: regNode?.id ?? null,
+            node_slug: nodeKey,
+            node_name: g.node,
+            vm_name: g.name,
+            vm_type: g.type,
+            stop_at: stopAt,
+            created_by: lab.username,
+          });
+        }),
+      );
+      triggerPointsMeterNow();
+    }
+    logger.info(`On-demand lab ${lab.pool} materialized on ${nodeKey}${opts.boot ? ' and booted' : ''}`);
+  } catch (e) {
+    const msg = pveError(e);
+    logger.error(`On-demand launch failed for lab ${labId}: ${msg}`);
+    await query(`UPDATE labs SET status = 'failed', launch_error = $2 WHERE id = $1`, [labId, msg]);
+  } finally {
+    inFlightLaunches.delete(labId);
+  }
+}
+
+/**
+ * Student (or admin) requests launching an `assigned` / `failed` / `waiting_for_node` lab on demand.
+ * Reserves capacity atomically via priority bin-packing; if online nodes are full, queues `waiting_for_node`
+ * and triggers the autoscaler to wake a standby server.
+ */
+export async function launchLabOnDemand(
+  labId: number,
+  caller: { username: string; isAdmin: boolean },
+): Promise<{ status: LabStatus; nodeSlug?: string; message?: string }> {
+  const [initial] = await loadLabs([labId]);
+  if (!initial) throw new Error('No such lab.');
+  if (!caller.isAdmin && initial.username !== caller.username) {
+    throw new Error('You can only launch your own assigned labs.');
+  }
+  if (initial.ends_at && Date.parse(initial.ends_at) <= Date.now()) {
+    throw new Error('This lab assignment has ended.');
+  }
+  if (!caller.isAdmin) {
+    const blocked = await checkStudentCanRunVm(initial.username, initial.id);
+    if (blocked) throw new Error(blocked);
+  }
+  if (initial.status === 'ready' || initial.status === 'provisioning') {
+    return { status: initial.status, nodeSlug: initial.node_slug ?? initial.node ?? undefined };
+  }
+
+  const inv = await fleetInventory();
+  const hasStandbyNodes = inv.registered.some((n) => n.sched_state === 'online' && (n.power_state === 'offline' || n.power_state === 'waking'));
+
+  const client = await getClient();
+  let chosen: NodePlacement | null = null;
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(742002)');
+    const row = (await client.query('SELECT status, node_id, node FROM labs WHERE id = $1 FOR UPDATE', [labId])).rows[0];
+    if (!row) throw new Error('No such lab.');
+    if (row.status === 'ready' || row.status === 'provisioning') {
+      await client.query('COMMIT');
+      return { status: row.status };
+    }
+
+    const planned = await plannedMemory();
+    try {
+      const sel = selectNodesForLabs(1, initial.spec, inv.templates, inv.nodes, planned, { strictCapacity: true });
+      chosen = sel.placements[0] ?? null;
+    } catch (e) {
+      if (!hasStandbyNodes) throw e;
+      chosen = null;
+    }
+
+    if (chosen) {
+      const targetReg = chosen.nodeId ? inv.registered.find((r) => r.id === chosen!.nodeId) : inv.registered[0];
+      if (!targetReg || !nodeDecryptedToken(targetReg)) {
+        throw new Error(
+          `Node “${targetReg?.name ?? chosen.node}” needs an ExamLabController API token under Admin → Nodes before students can launch labs on demand.`,
+        );
+      }
+      await client.query(
+        `UPDATE labs
+         SET node_id = $2, node = $3, status = 'provisioning', launch_error = NULL, stopped_since = NULL, last_active_at = NOW()
+         WHERE id = $1`,
+        [labId, chosen.nodeId, chosen.pveNode],
+      );
+      await client.query('COMMIT');
+    } else if (hasStandbyNodes) {
+      await client.query(`UPDATE labs SET status = 'waiting_for_node', launch_error = NULL WHERE id = $1`, [labId]);
+      await client.query('COMMIT');
+    } else {
+      throw new Error('All online Proxmox nodes are currently full and no standby nodes are available to wake.');
+    }
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+
+  if (chosen) {
+    void materializeLabDirect(labId, { boot: true });
+    return { status: 'provisioning', nodeSlug: chosen.node };
+  }
+
+  if (scaleUpHook) scaleUpHook();
+  return {
+    status: 'waiting_for_node',
+    message: 'All active lab servers are full — waking an extra Proxmox node now. Your machines will start automatically.',
+  };
+}
+
+/** Place and launch any labs waiting in `waiting_for_node` once a standby node finishes booting or RAM frees up. */
+export async function dispatchWaitingLabs(): Promise<number> {
+  const waitingRows: { id: number }[] = (
+    await query(`SELECT id FROM labs WHERE status = 'waiting_for_node' ORDER BY last_active_at ASC NULLS LAST, id ASC`)
+  ).rows;
+  if (!waitingRows.length) return 0;
+
+  let launched = 0;
+  for (const r of waitingRows) {
+    try {
+      const res = await launchLabOnDemand(r.id, { username: 'system', isAdmin: true });
+      if (res.status === 'provisioning') launched++;
+      else break; // still full
+    } catch (e) {
+      logger.warn(`Waiting lab ${r.id} could not dispatch yet: ${(e as Error).message}`);
+      break;
+    }
+  }
+  return launched;
+}
+
+/** Cleanly tear down a lab's cloned VMs, pool and VNet on its node and return it to `status = 'assigned'`. */
+export async function reclaimLabToAssigned(labId: number, ctx?: JobContext): Promise<void> {
+  const [lab] = await loadLabs([labId]);
+  if (!lab) return;
+  if (!lab.node_id && !lab.node) {
+    await query(`UPDATE labs SET status = 'assigned', stopped_since = NULL, job_id = NULL WHERE id = $1`, [labId]);
+    return;
+  }
+
+  await query(`UPDATE labs SET status = 'reclaiming' WHERE id = $1`, [labId]);
+  try {
+    const { api, regNode, nodeKey } = await clientForLab(lab, ctx);
+    if (!regNode || regNode.is_primary) {
+      try {
+        await api.put('access/acl', acl(lab, true));
+      } catch {
+        /* ignore if ACL already gone */
+      }
+    }
+    const deletedIds = await removeMachines(api, lab);
+    for (const vmid of deletedIds) await AutoStopScheduleModel.cancel(vmid, nodeKey);
+    await removePool(api, lab);
+    await withNodeSdnLock(nodeKey, async () => {
+      await removeVnet(api, lab);
+      await applySdn(api);
+    });
+    await query(
+      `UPDATE labs SET status = 'assigned', node_id = NULL, node = NULL, stopped_since = NULL, launch_error = NULL, job_id = NULL WHERE id = $1`,
+      [labId],
+    );
+    logger.info(`Reclaimed idle lab ${lab.pool} from ${nodeKey} back to on-demand assigned state`);
+  } catch (e) {
+    await query(`UPDATE labs SET status = 'ready' WHERE id = $1 AND status = 'reclaiming'`, [labId]);
+    throw e;
+  }
+}
+
+/**
+ * Inspect `ready` labs across online nodes: track `stopped_since` when all guests in a lab are stopped,
+ * clear `stopped_since` when any guest is running, and reclaim non-pinned labs stopped >= `reclaimAfterMinutes`.
+ */
+export async function syncStoppedAndReclaimIdleLabs(reclaimAfterMinutes: number): Promise<number> {
+  const allLabs = await listLabs();
+  const readyLabs = allLabs.filter((l) => l.status === 'ready' && l.node_id);
+  if (!readyLabs.length) return 0;
+
+  const nodes = await listNodes();
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const poolsByNode = new Map<number, Map<string, Guest[]>>();
+
+  for (const l of readyLabs) {
+    const nid = l.node_id!;
+    if (poolsByNode.has(nid)) continue;
+    const node = nodeById.get(nid);
+    if (!node || node.power_state !== 'online' || !nodeDecryptedToken(node)) continue;
+    try {
+      poolsByNode.set(nid, await guestsByPool(asNodeToken(node)));
+    } catch {
+      /* skip unreachable node this tick */
+    }
+  }
+
+  const nowMs = Date.now();
+  const updatedCandidates: typeof readyLabs = [];
+
+  for (const lab of readyLabs) {
+    const byPool = poolsByNode.get(lab.node_id!);
+    if (!byPool) continue; // node unreachable right now; don't guess
+    const guests = (byPool.get(lab.pool) ?? []).filter(tagged);
+    const anyRunning = guests.some((g) => g.status === 'running' || g.status === 'paused');
+
+    if (anyRunning) {
+      if (lab.stopped_since) {
+        await query('UPDATE labs SET stopped_since = NULL, last_active_at = NOW() WHERE id = $1', [lab.id]);
+        lab.stopped_since = null;
+      }
+    } else if (!lab.stopped_since) {
+      const iso = new Date(nowMs).toISOString();
+      await query('UPDATE labs SET stopped_since = $2 WHERE id = $1', [lab.id, iso]);
+      lab.stopped_since = iso;
+    }
+    updatedCandidates.push(lab);
+  }
+
+  const toReclaim = pickLabsToReclaim(updatedCandidates, nowMs, reclaimAfterMinutes);
+  let reclaimed = 0;
+  for (const lab of toReclaim) {
+    try {
+      await reclaimLabToAssigned(lab.id);
+      reclaimed++;
+    } catch (e) {
+      logger.warn(`Auto-reclaim skipped for ${lab.pool}: ${pveError(e)}`);
+    }
+  }
+  return reclaimed;
+}
 
 /** Point labs at the job now responsible for them, so the busy check sees it before the job starts. */
 export async function claimLabs(ids: number[], jobId: string): Promise<void> {
@@ -573,15 +1190,8 @@ export async function labCount(userid: string): Promise<number> {
   return Number((await query('SELECT count(*) AS n FROM labs WHERE username = $1', [userid])).rows[0].n);
 }
 
-/* ── Idle labs ────────────────────────────────────────────────────────── */
+/* ── Idle labs report (across all online nodes) ───────────────────────── */
 
-/**
- * When each lab's machines were last started, from Proxmox's own task log (students power machines
- * straight through the Proxmox API, so the app never sees those starts). Newest start across the
- * lab's machines, in ms; null = never started (or the start has rotated out of the task log).
- * Class-wide Start by an admin counts as a start too.
- */
-// ponytail: one tasks call per machine, 10 at a time. Fine for a few hundred machines; batch with nodes/{node}/tasks?since= if it gets slow.
 export async function lastStarted(api: Pve, pools: string[]): Promise<Map<string, number | null>> {
   const byPool = await guestsByPool(api);
   const guests = pools.flatMap((pool) => (byPool.get(pool) ?? []).map((g) => ({ pool, g })));
@@ -604,12 +1214,10 @@ export async function lastStarted(api: Pve, pools: string[]): Promise<Map<string
 
 const task = async (api: Pve, g: Guest, path: string) => waitTask(api, (await api.post(`${guestPath(g)}/${path}`)).data.data);
 
-/** What each class action does to one machine. Each is a no-op when the machine is already there, so re-running is safe. */
 export const CLASS_ACTIONS: Record<'start' | 'stop' | 'rebuild', (api: Pve, g: Guest) => Promise<void>> = {
   start: async (api, g) => {
     if (g.status === 'stopped') await task(api, g, 'status/start');
   },
-  // A hard stop: the lab is rebuilt before it matters, and a guest ignoring ACPI would stall the whole class.
   stop: async (api, g) => {
     if (g.status !== 'stopped') await task(api, g, 'status/stop');
   },
@@ -622,7 +1230,6 @@ export const CLASS_ACTIONS: Record<'start' | 'stop' | 'rebuild', (api: Pve, g: G
   },
 };
 
-/** Run `fn` on every machine of a lab at once; the error names each machine that failed. */
 async function eachGuest(api: Pve, pool: string, fn: (g: Guest) => Promise<void>) {
   const guests = await guestsIn(api, pool);
   const results = await Promise.allSettled(guests.map(fn));
@@ -630,7 +1237,6 @@ async function eachGuest(api: Pve, pool: string, fn: (g: Guest) => Promise<void>
   if (failed.length) throw new Error(failed.join('; '));
 }
 
-// ponytail: labs one after another, a lab's machines in parallel; ~30 labs take a few minutes. Batch labs if classes grow.
 for (const [kind, fn] of Object.entries(CLASS_ACTIONS)) {
   defineJob(kind, async (ctx) => {
     const labs = await loadLabs(labIds(ctx));
@@ -638,8 +1244,11 @@ for (const [kind, fn] of Object.entries(CLASS_ACTIONS)) {
     for (const lab of labs) {
       try {
         await ctx.step(`${lab.pool}: ${kind}`, async () => {
-          const api = await ctx.api();
+          const { api } = await clientForLab(lab, ctx);
           await eachGuest(api, lab.pool, (g) => fn(api, g));
+          if (kind === 'start') {
+            await query('UPDATE labs SET stopped_since = NULL, last_active_at = NOW() WHERE id = $1', [lab.id]);
+          }
         });
       } catch (e) {
         if (e instanceof Cancelled) throw e;

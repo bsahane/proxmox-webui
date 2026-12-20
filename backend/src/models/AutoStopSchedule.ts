@@ -4,6 +4,8 @@ import { logger } from '../utils/logger.js';
 export interface AutoStopSchedule {
   id: string;
   vmid: number;
+  node_id: number | null;
+  node_slug: string;
   node_name: string;
   vm_name: string;
   vm_type: 'qemu' | 'lxc';
@@ -17,6 +19,8 @@ export interface AutoStopSchedule {
 
 export interface CreateAutoStopSchedule {
   vmid: number;
+  node_id?: number | null;
+  node_slug?: string;
   node_name: string;
   vm_name: string;
   vm_type: 'qemu' | 'lxc';
@@ -27,12 +31,15 @@ export interface CreateAutoStopSchedule {
 export class AutoStopScheduleModel {
   // Create a new auto-stop schedule
   static async create(data: CreateAutoStopSchedule): Promise<AutoStopSchedule> {
+    const nodeSlug = data.node_slug || 'primary';
     const sql = `
       INSERT INTO autostop_schedules 
-      (vmid, node_name, vm_name, vm_type, stop_at, created_by, status)
-      VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-      ON CONFLICT (vmid, node_name) WHERE status = 'pending'
+      (vmid, node_id, node_slug, node_name, vm_name, vm_type, stop_at, created_by, status)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
+      ON CONFLICT (node_slug, vmid) WHERE status = 'pending'
       DO UPDATE SET 
+        node_id = COALESCE(EXCLUDED.node_id, autostop_schedules.node_id),
+        node_name = EXCLUDED.node_name,
         stop_at = EXCLUDED.stop_at,
         vm_name = EXCLUDED.vm_name,
         created_at = CURRENT_TIMESTAMP
@@ -42,6 +49,8 @@ export class AutoStopScheduleModel {
     try {
       const result = await query(sql, [
         data.vmid,
+        data.node_id ?? null,
+        nodeSlug,
         data.node_name,
         data.vm_name,
         data.vm_type,
@@ -49,7 +58,7 @@ export class AutoStopScheduleModel {
         data.created_by || 'system'
       ]);
 
-      logger.info(`Auto-stop schedule created for VM ${data.vmid} at ${data.stop_at}`);
+      logger.info(`Auto-stop schedule created for VM ${data.vmid} on ${nodeSlug} at ${data.stop_at}`);
       return result.rows[0];
     } catch (error) {
       logger.error('Failed to create auto-stop schedule', error);
@@ -74,31 +83,21 @@ export class AutoStopScheduleModel {
     }
   }
 
-  // Pending schedules for a set of VMs
-  static async getPendingFor(vmids: number[]): Promise<AutoStopSchedule[]> {
+  // Pending schedules for a set of VMs (optionally scoped by node_slug)
+  static async getPendingFor(vmids: number[], nodeSlug?: string): Promise<AutoStopSchedule[]> {
     if (vmids.length === 0) return [];
+    if (nodeSlug) {
+      const result = await query(
+        `SELECT * FROM autostop_schedules WHERE status = 'pending' AND node_slug = $2 AND vmid = ANY($1::int[])`,
+        [vmids, nodeSlug],
+      );
+      return result.rows;
+    }
     const result = await query(
       `SELECT * FROM autostop_schedules WHERE status = 'pending' AND vmid = ANY($1::int[])`,
       [vmids]
     );
     return result.rows;
-  }
-
-  // Get schedule by VM ID
-  static async getByVmId(vmid: number, node_name: string): Promise<AutoStopSchedule | null> {
-    const sql = `
-      SELECT * FROM autostop_schedules
-      WHERE vmid = $1 AND node_name = $2 AND status = 'pending'
-      LIMIT 1
-    `;
-
-    try {
-      const result = await query(sql, [vmid, node_name]);
-      return result.rows[0] || null;
-    } catch (error) {
-      logger.error('Failed to get schedule', error);
-      throw error;
-    }
   }
 
   // Mark schedule as executed
@@ -108,14 +107,8 @@ export class AutoStopScheduleModel {
       SET status = 'executed', executed_at = NOW()
       WHERE id = $1
     `;
-
-    try {
-      await query(sql, [id]);
-      logger.info(`Auto-stop schedule ${id} marked as executed`);
-    } catch (error) {
-      logger.error('Failed to mark schedule as executed', error);
-      throw error;
-    }
+    await query(sql, [id]);
+    logger.info(`Auto-stop schedule ${id} marked as executed`);
   }
 
   // Mark schedule as failed
@@ -125,29 +118,23 @@ export class AutoStopScheduleModel {
       SET status = 'failed', executed_at = NOW(), error_message = $2
       WHERE id = $1
     `;
-
-    try {
-      await query(sql, [id, errorMessage]);
-      logger.error(`Auto-stop schedule ${id} marked as failed: ${errorMessage}`);
-    } catch (error) {
-      logger.error('Failed to mark schedule as failed', error);
-      throw error;
-    }
+    await query(sql, [id, errorMessage]);
+    logger.error(`Auto-stop schedule ${id} marked as failed: ${errorMessage}`);
   }
 
-  // Cancel a schedule
-  static async cancel(vmid: number, node_name: string): Promise<boolean> {
+  // Cancel a schedule (matches either registered node_slug or Proxmox node_name)
+  static async cancel(vmid: number, nodeSlugOrName: string): Promise<boolean> {
     const sql = `
       UPDATE autostop_schedules
       SET status = 'cancelled'
-      WHERE vmid = $1 AND node_name = $2 AND status = 'pending'
+      WHERE vmid = $1 AND (node_slug = $2 OR node_name = $2) AND status = 'pending'
     `;
 
     try {
-      const result = await query(sql, [vmid, node_name]);
+      const result = await query(sql, [vmid, nodeSlugOrName]);
       const cancelled = (result.rowCount || 0) > 0;
       if (cancelled) {
-        logger.info(`Auto-stop schedule cancelled for VM ${vmid}`);
+        logger.info(`Auto-stop schedule cancelled for VM ${vmid} on ${nodeSlugOrName}`);
       }
       return cancelled;
     } catch (error) {

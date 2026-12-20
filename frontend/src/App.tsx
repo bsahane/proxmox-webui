@@ -9,6 +9,7 @@ import Exam from '@/pages/Exam';
 import Console from '@/pages/Console';
 import AdminLayout, { AdminSettings } from '@/pages/Admin';
 import AdminOverview from '@/pages/AdminOverview';
+import AdminNodes from '@/pages/AdminNodes';
 import AdminStudents from '@/pages/AdminStudents';
 import AdminBlueprints, { BlueprintEditor } from '@/pages/AdminBlueprints';
 import AdminLabs from '@/pages/AdminLabs';
@@ -45,6 +46,7 @@ export default function App() {
           <Route path="/exam" element={<RequireAuth><Exam /></RequireAuth>} />
           <Route path="/admin" element={<RequireAuth><AdminLayout /></RequireAuth>}>
             <Route index element={<AdminOverview />} />
+            <Route path="nodes" element={<AdminNodes />} />
             <Route path="students" element={<AdminStudents />} />
             <Route path="blueprints" element={<AdminBlueprints />} />
             <Route path="blueprints/new" element={<BlueprintEditor />} />

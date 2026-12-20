@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ExternalLink, Loader2, Maximize2, Minimize2, Play, RefreshCw, SquareTerminal, Timer } from 'lucide-react';
+import { Coins, ExternalLink, Loader2, Maximize2, Minimize2, Play, RefreshCw, SquareTerminal, Timer } from 'lucide-react';
 import { Masthead } from '@/components/masthead';
 import { ActionError, ConfirmDialog, MachineActions, MachineStatus, StatusDot } from '@/components/machine';
 import { Button } from '@/components/ui/button';
-import { formatClock, openConsoleWindow, statusOf, useMachineAction, useMachines, useNow } from '@/lib/lab';
+import { computeLivePoints, formatClock, formatPoints, openConsoleWindow, statusOf, useMachineAction, useMyFleet, useNow } from '@/lib/lab';
 import { APP_NAME, cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { Machine } from '@/types/proxmox';
@@ -53,17 +53,40 @@ export default function Exam() {
 
 function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => void }) {
   const qc = useQueryClient();
-  const machines = useMachines();
+  const fleet = useMyFleet();
   const [minutes, setMinutes] = useState(180);
   const [bootAll, setBootAll] = useState(true);
   const [starting, setStarting] = useState(false);
+  const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const all = machines.data ?? [];
-  // One exam = one lab: a student with RHCSA and RHCE labs mustn't get both sets of machines.
-  const pools = [...new Set(all.map(poolOf))];
+  const all = fleet.data?.machines ?? [];
+  const studentLabs = fleet.data?.labs ?? [];
+  // Include both materialized machine pools and unlaunched on-demand lab pools.
+  const pools = [...new Set([...studentLabs.map((l) => l.pool), ...all.map(poolOf)])];
   const [picked, setPicked] = useState<string | null>(null);
   const pool = picked !== null && pools.includes(picked) ? picked : (pools[0] ?? '');
   const list = all.filter((m) => poolOf(m) === pool);
+  const selectedLab = studentLabs.find((l) => l.pool === pool);
+  const runningCount = all.filter((m) => m.status === 'running' || m.status === 'paused').length;
+  const now = useNow(runningCount > 0 ? 1000 : 15_000);
+  const livePoints = computeLivePoints(fleet.data?.points, runningCount, fleet.dataUpdatedAt, now);
+  const vmCountForExam = list.length || selectedLab?.planned_machines.length || 1;
+  const neededPoints = Math.ceil((minutes / 15) * vmCountForExam);
+  const outOfPoints = Boolean(livePoints?.exhausted);
+
+  const launchAssigned = async () => {
+    if (!selectedLab) return;
+    setLaunching(true);
+    setError(null);
+    try {
+      await proxmoxApi.launchLab(selectedLab.id);
+      await qc.invalidateQueries({ queryKey: ['machines'] });
+    } catch (err) {
+      setError(explain(err));
+    } finally {
+      setLaunching(false);
+    }
+  };
 
   const begin = async () => {
     setStarting(true);
@@ -154,8 +177,36 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
 
         <section className="mt-10">
           <h2 className="text-sm font-medium">Machines</h2>
-          {machines.isLoading ? (
+          {fleet.isLoading ? (
             <p className="mt-3 text-sm text-night-ink-2">Loading…</p>
+          ) : list.length === 0 && selectedLab ? (
+            <div className="mt-3 space-y-3 rounded-lg border border-night-line bg-night-2 p-4 text-sm">
+              <p className="font-medium text-night-ink">{selectedLab.blueprint_name}</p>
+              <p className="text-night-ink-2">
+                {selectedLab.status === 'waiting_for_node'
+                  ? 'Waking an extra Proxmox server — machines will launch automatically once it is online…'
+                  : selectedLab.status === 'provisioning'
+                    ? 'Preparing your lab machines now (about 15–30 seconds)…'
+                    : `This on-demand lab (${selectedLab.planned_machines.length} machines) isn’t running on a node yet. Launch it first, then start your timed exam.`}
+              </p>
+              <Button
+                variant="night"
+                disabled={launching || selectedLab.status === 'provisioning' || selectedLab.status === 'waiting_for_node' || outOfPoints}
+                title={outOfPoints ? '0 points remaining — ask your instructor to add points' : undefined}
+                onClick={launchAssigned}
+              >
+                {launching || selectedLab.status === 'provisioning' || selectedLab.status === 'waiting_for_node' ? (
+                  <Loader2 className="animate-spin" />
+                ) : (
+                  <Play />
+                )}
+                {selectedLab.status === 'waiting_for_node'
+                  ? 'Waking server…'
+                  : selectedLab.status === 'provisioning' || launching
+                    ? 'Launching…'
+                    : 'Launch lab machines'}
+              </Button>
+            </div>
           ) : list.length === 0 ? (
             <p className="mt-3 text-sm text-night-ink-2">
               You don’t have any lab machines yet. Ask your instructor to add you to a lab pool.
@@ -181,6 +232,30 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
           </label>
         </section>
 
+        {livePoints && (
+          <div
+            className={cn(
+              'mt-6 rounded-lg border px-4 py-3 text-sm',
+              outOfPoints
+                ? 'border-night-danger bg-night-danger-soft text-night-danger-ink'
+                : livePoints.points < neededPoints
+                  ? 'border-night-line bg-night-2 text-warn'
+                  : 'border-night-line bg-night-2 text-night-ink-2',
+            )}
+          >
+            <span className="inline-flex items-center gap-1.5 font-medium text-night-ink">
+              <Coins className="h-4 w-4 text-night-accent" aria-hidden />
+              {formatPoints(livePoints.points)} pts available
+            </span>
+            {' · '}
+            {outOfPoints
+              ? 'You have 0 points remaining. Ask your instructor to add points before starting an exam.'
+              : livePoints.points < neededPoints
+                ? `Running ${vmCountForExam} ${vmCountForExam === 1 ? 'machine' : 'machines'} for ${hm(minutes)} uses ~${formatPoints(neededPoints)} pts — your machines will shut down early if points run out.`
+                : `Running ${vmCountForExam} ${vmCountForExam === 1 ? 'machine' : 'machines'} for ${hm(minutes)} uses ~${formatPoints(neededPoints)} pts (1 pt = 15 min per running VM).`}
+          </div>
+        )}
+
         {error && (
           <p role="alert" className="mt-6 text-sm text-night-danger">
             {error}
@@ -188,7 +263,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
         )}
 
         <div className="mt-10 flex items-center gap-4">
-          <Button variant="primary" size="lg" disabled={starting || list.length === 0} onClick={begin}>
+          <Button variant="primary" size="lg" disabled={starting || list.length === 0 || outOfPoints} onClick={begin}>
             {starting ? <Loader2 className="animate-spin" /> : <Timer />}
             {starting ? 'Getting machines ready…' : `Start ${hm(minutes)} exam`}
           </Button>
@@ -204,9 +279,12 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
 /* ── Running ────────────────────────────────────────────────────────────── */
 
 function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) {
-  const machines = useMachines();
-  const list = (machines.data ?? []).filter(inExam(exam));
+  const fleet = useMyFleet();
+  const all = fleet.data?.machines ?? [];
+  const list = all.filter(inExam(exam));
   const now = useNow(1000);
+  const runningCount = all.filter((m) => m.status === 'running' || m.status === 'paused').length;
+  const livePoints = computeLivePoints(fleet.data?.points, runningCount, fleet.dataUpdatedAt, now);
   const left = Math.max(0, Math.round((exam.endsAt - now) / 1000));
   const [activeId, setActiveId] = useState<string | null>(null);
   const [visited, setVisited] = useState<string[]>([]);
@@ -280,6 +358,23 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
           })}
         </div>
 
+        {livePoints && (
+          <span
+            className={cn(
+              'data hidden items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium sm:inline-flex',
+              livePoints.exhausted
+                ? 'border-night-danger bg-night-danger-soft text-night-danger-ink'
+                : livePoints.low
+                  ? 'border-night-line bg-night-2 text-warn'
+                  : 'border-night-line bg-night-2 text-night-ink-2',
+            )}
+            title="Remaining student points (1 pt = 15 min per running VM)"
+          >
+            <Coins className="h-3.5 w-3.5 text-night-accent" aria-hidden />
+            {formatPoints(livePoints.points)} pts
+          </span>
+        )}
+
         <div
           className={cn(
             'data flex items-center rounded-md px-2.5 py-1 text-lg font-medium transition-colors',
@@ -298,15 +393,15 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
       </header>
 
       <div className="relative min-h-0 flex-1">
-        {machines.isLoading && (
+        {fleet.isLoading && (
           <div className="flex h-full items-center justify-center text-night-ink-2">
             <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading machines…
           </div>
         )}
-        {machines.isError && (
+        {fleet.isError && (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-night-ink-2">
-            {explain(machines.error)}
-            <Button variant="night" onClick={() => machines.refetch()}>
+            {explain(fleet.error)}
+            <Button variant="night" onClick={() => fleet.refetch()}>
               Try again
             </Button>
           </div>
@@ -314,7 +409,14 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
         {list
           .filter((m) => visited.includes(m.id))
           .map((m) => (
-            <MachinePane key={m.id} m={m} hidden={m.id !== active?.id} full={full} onFullscreen={toggleFull} />
+            <MachinePane
+              key={m.id}
+              m={m}
+              hidden={m.id !== active?.id}
+              full={full}
+              onFullscreen={toggleFull}
+              pointsExhausted={Boolean(livePoints?.exhausted)}
+            />
           ))}
       </div>
 
@@ -339,11 +441,13 @@ function MachinePane({
   hidden,
   full,
   onFullscreen,
+  pointsExhausted,
 }: {
   m: Machine;
   hidden: boolean;
   full: boolean;
   onFullscreen: () => void;
+  pointsExhausted: boolean;
 }) {
   const act = useMachineAction(m);
   const up = m.status === 'running' || m.status === 'paused';
@@ -357,7 +461,13 @@ function MachinePane({
           <MachineStatus m={m} pending={act.pending} className="text-sm text-night-ink-2" />
         </div>
         <div className="ml-auto flex items-center gap-1">
-          <MachineActions m={m} act={act} tone="night" />
+          <MachineActions
+            m={m}
+            act={act}
+            tone="night"
+            startDisabled={pointsExhausted}
+            startDisabledReason="0 points remaining — ask your instructor to add points"
+          />
           <span className="mx-1 h-5 w-px bg-night-line" aria-hidden />
           <Button
             size="icon"
@@ -409,8 +519,9 @@ function MachinePane({
           <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
             <p className="text-night-ink-2">
               <span className="font-medium text-night-ink">{m.name}</span> is {act.pending ? 'starting' : 'powered off'}.
+              {pointsExhausted && <span className="mt-1 block text-sm text-night-danger">0 points remaining — ask your instructor to add points.</span>}
             </p>
-            <Button variant="night" disabled={act.pending !== null} onClick={() => act.run('start')}>
+            <Button variant="night" disabled={act.pending !== null || pointsExhausted} onClick={() => act.run('start')}>
               {act.pending ? <Loader2 className="animate-spin" /> : <Play />}
               {act.pending ? 'Starting…' : `Start ${m.name}`}
             </Button>

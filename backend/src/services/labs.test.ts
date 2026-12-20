@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applySdn, editNic, ensureVnet, expiredLabs, machineConfig, placeLabs, poolName, removeVnet, vnetId } from './labs.js';
+import { applySdn, editNic, ensureVnet, expiredLabs, machineConfig, pickLabsToReclaim, placeLabs, poolName, removeVnet, selectNodesForLabs, vnetId, withNodeSdnLock } from './labs.js';
 import { normalizeSpec } from './blueprints.js';
 import type { NodeInfo, TemplateInfo } from './readiness.js';
 
@@ -83,6 +83,50 @@ test('placement needs every template on one online node and spreads by assigned 
   assert.throws(() => placeLabs(1, spec(), [t(9100, 'a'), t(9000, 'b')], [n('a', GiB), n('b', GiB)], new Map()), /one node/);
   assert.throws(() => placeLabs(1, spec(), [t(9000, 'a')], [n('a', GiB)], new Map()), /utility \(template 9100\)/);
   assert.throws(() => placeLabs(1, spec(), here, [n('a', GiB, 'offline')], new Map()), /online/);
+});
+
+test('selectNodesForLabs priority bin-packs Primary first, skips draining nodes, and flags unplaced labs in strictCapacity mode', () => {
+  // spec() uses 256 + 2048 + 2048 = 4352 MiB (~4.25 GiB) per lab
+  const t = (vmid: number, node: string): TemplateInfo => ({
+    vmid,
+    node,
+    name: `t${vmid}`,
+    type: 'qemu',
+    storages: ['local-lvm'],
+    linkedClone: true,
+    agent: true,
+    cloudinit: true,
+  });
+  const templates = [
+    t(9100, 'primary'), t(9000, 'primary'),
+    t(9100, 'worker-1'), t(9000, 'worker-1'),
+    t(9100, 'worker-2'), t(9000, 'worker-2'),
+    t(9100, 'worker-draining'), t(9000, 'worker-draining'),
+  ];
+  const nodes: NodeInfo[] = [
+    // Primary fits 2 labs (10 GiB * 0.9 = 9 GiB budget -> 2 * 4.25 GiB = 8.5 GiB)
+    { node: 'primary', nodeId: 1, pveNode: 'pve', isPrimary: true, priority: 10, maxRamRatio: 0.9, status: 'online', cpu: 0, maxcpu: 8, mem: 0, maxmem: 10 * GiB },
+    // Worker 2 has MUCH more free RAM (64 GiB), but higher priority number (30) than Worker 1 (20)!
+    { node: 'worker-2', nodeId: 3, pveNode: 'pve', isPrimary: false, priority: 30, maxRamRatio: 0.9, status: 'online', cpu: 0, maxcpu: 16, mem: 0, maxmem: 64 * GiB },
+    // Worker 1 fits 2 labs (10 GiB * 0.9 = 9 GiB) with priority 20
+    { node: 'worker-1', nodeId: 2, pveNode: 'pve', isPrimary: false, priority: 20, maxRamRatio: 0.9, status: 'online', cpu: 0, maxcpu: 8, mem: 0, maxmem: 10 * GiB },
+    // Draining worker has highest priority 15, must be skipped!
+    { node: 'worker-draining', nodeId: 4, pveNode: 'pve', isPrimary: false, priority: 15, schedState: 'draining', status: 'online', cpu: 0, maxcpu: 16, mem: 0, maxmem: 64 * GiB },
+  ];
+
+  // Placing 5 labs bin-packs: 2 on primary, then 2 on worker-1 (priority 20), then 1 on worker-2 (priority 30)!
+  const res = selectNodesForLabs(5, spec(), templates, nodes, new Map(), { strictCapacity: true });
+  assert.equal(res.unplaced, 0);
+  assert.deepEqual(
+    res.placements.map((p) => p.node),
+    ['primary', 'primary', 'worker-1', 'worker-1', 'worker-2'],
+  );
+
+  // When only primary is online (fits 2 labs) and 4 students launch labs in strictCapacity mode: 2 placed, 2 unplaced (triggers Scale-Up!)
+  const onlyPrimary = [nodes[0]];
+  const burst = selectNodesForLabs(4, spec(), templates, onlyPrimary, new Map(), { strictCapacity: true });
+  assert.deepEqual(burst.placements.map((p) => p.node), ['primary', 'primary']);
+  assert.equal(burst.unplaced, 2);
 });
 
 test('class actions skip machines already in place, and rebuild stops before rolling back', async () => {
@@ -277,4 +321,40 @@ test('ensureVnet attaches per-student SDN subnet + gateway and removeVnet delete
     { method: 'DELETE', path: 'cluster/sdn/vnets/l0002/subnets/examlab-172.24.1.0-24' },
     { method: 'DELETE', path: 'cluster/sdn/vnets/l0002' },
   ]);
+});
+
+test('pickLabsToReclaim reclaims only ready, non-pinned, non-busy labs stopped past reclaimAfterMinutes', () => {
+  const now = Date.parse('2027-02-01T12:00:00Z');
+  const min = 60_000;
+  const base = { id: 1, status: 'ready' as const, pinned: false, node_id: 2, stopped_since: new Date(now - 31 * min).toISOString(), job_status: null };
+
+  assert.deepEqual(pickLabsToReclaim([base], now, 30).map((l) => l.id), [1]);
+  assert.deepEqual(pickLabsToReclaim([base], now, 0), [], '0 disables auto-reclaim');
+  assert.deepEqual(pickLabsToReclaim([{ ...base, pinned: true }], now, 30), [], 'pinned labs stay on their node');
+  assert.deepEqual(pickLabsToReclaim([{ ...base, stopped_since: new Date(now - 29 * min).toISOString() }], now, 30), [], 'under threshold');
+  assert.deepEqual(pickLabsToReclaim([{ ...base, stopped_since: null }], now, 30), [], 'still running');
+  assert.deepEqual(pickLabsToReclaim([{ ...base, job_status: 'running' }], now, 30), [], 'locked by admin job');
+});
+
+test('withNodeSdnLock serializes SDN operations per standalone node while allowing parallel runs across different nodes', async () => {
+  const trace: string[] = [];
+  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  await Promise.all([
+    withNodeSdnLock('worker-1', async () => {
+      trace.push('w1-a-start');
+      await delay(25);
+      trace.push('w1-a-end');
+    }),
+    withNodeSdnLock('worker-1', async () => {
+      trace.push('w1-b-start');
+      trace.push('w1-b-end');
+    }),
+    withNodeSdnLock('worker-2', async () => {
+      trace.push('w2-start');
+    }),
+  ]);
+
+  assert.ok(trace.indexOf('w1-a-end') < trace.indexOf('w1-b-start'), 'worker-1 operations run sequentially');
+  assert.ok(trace.includes('w2-start'));
 });

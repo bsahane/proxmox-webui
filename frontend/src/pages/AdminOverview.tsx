@@ -42,7 +42,15 @@ export default function AdminOverview() {
         </Button>
       </Section>
 
-      <Section title="Nodes" current={`${nodes.length} in cluster`} help="Memory is what limits how many labs can run at once.">
+      <Section
+        title="Nodes"
+        current={
+          <Link to="/admin/nodes" className="text-accent underline underline-offset-2">
+            {nodes.filter((n) => n.status === 'online').length} of {nodes.length} online · Manage nodes
+          </Link>
+        }
+        help="Memory across online Proxmox servers determines how many labs can run simultaneously. Extra nodes can wake and power off automatically."
+      >
         <NodesTable nodes={nodes} />
       </Section>
 
@@ -133,9 +141,31 @@ function NodesTable({ nodes }: { nodes: NodeInfo[] }) {
         {nodes.map((n) => {
           const used = n.maxmem ? n.mem / n.maxmem : 0;
           return (
-            <tr key={n.node}>
-              <td className={cn(td, 'data font-medium')}>{n.node}</td>
-              <td className={td}>{n.status === 'online' ? 'Online' : <span className="text-danger">{n.status}</span>}</td>
+            <tr key={`${n.node}-${n.nodeId ?? ''}`}>
+              <td className={cn(td, 'data font-medium')}>
+                {n.nodeName ? (
+                  <>
+                    <span className="font-sans">{n.nodeName}</span> <span className="text-xs text-ink-2">({n.node})</span>
+                  </>
+                ) : (
+                  n.node
+                )}
+              </td>
+              <td className={td}>
+                {n.status === 'online' ? (
+                  n.schedState === 'draining' ? (
+                    <span className="text-warn-ink">Draining</span>
+                  ) : (
+                    'Online'
+                  )
+                ) : n.status === 'offline' ? (
+                  <span className="text-ink-2">Offline (standby)</span>
+                ) : n.status === 'waking' ? (
+                  <span className="text-warn-ink">Waking…</span>
+                ) : (
+                  <span className="text-danger">{n.status}</span>
+                )}
+              </td>
               <td className={cn(td, 'data')}>
                 {Math.round(n.cpu * 100)}% of {n.maxcpu}
               </td>
@@ -178,7 +208,7 @@ function TemplatesTable({ templates }: { templates: TemplateInfo[] }) {
         </thead>
         <tbody className="divide-y divide-line">
           {templates.map((t) => (
-            <tr key={t.vmid}>
+            <tr key={`${t.node}-${t.vmid}`}>
               <td className={td}>
                 <span className="font-medium">{t.name}</span>{' '}
                 <span className="data text-ink-2">

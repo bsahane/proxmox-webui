@@ -21,7 +21,7 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '^/(api2|pve2|pwt|novnc|xtermjs)': pve,
         '/__console__': { ...pve, rewrite: (p: string) => p.replace(/^\/__console__/, '/') },
-        '/api/': { target: env.BACKEND_URL || 'http://localhost:3000', changeOrigin: true },
+        '/api/': { target: env.BACKEND_URL || 'http://localhost:3000', changeOrigin: true, ws: true },
       },
     },
     build: {

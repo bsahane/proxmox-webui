@@ -28,6 +28,7 @@ WORKDIR /app
 # Install production dependencies only
 RUN apk add --no-cache \
     ca-certificates \
+    ipmitool \
     tzdata \
     tini
 

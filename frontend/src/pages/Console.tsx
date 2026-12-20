@@ -11,7 +11,9 @@ export default function Console() {
   const { node = '', type = 'qemu', vmid = '' } = useParams();
   const [params] = useSearchParams();
   const machines = useMachines();
-  const m = machines.data?.find((x) => x.vmid === Number(vmid));
+  const m =
+    machines.data?.find((x) => x.vmid === Number(vmid) && (x.node === node || x.pveNode === node)) ??
+    machines.data?.find((x) => x.vmid === Number(vmid));
 
   useEffect(() => {
     document.title = `${m?.name ?? params.get('name') ?? `VM ${vmid}`} · Console`;

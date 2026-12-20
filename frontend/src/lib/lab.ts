@@ -2,9 +2,14 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
-import type { Machine, PowerAction, Schedules } from '@/types/proxmox';
+import type { Machine, PowerAction, Schedules, StudentPointsSummary } from '@/types/proxmox';
 
 export type LabAction = PowerAction | 'rebuild';
+
+/** 1 point = 15 minutes (900 seconds); 4 points = 1 hour; default 300 hours = 1,200 points per VM. */
+export const SECONDS_PER_POINT = 900;
+export const POINTS_PER_HOUR = 4;
+export const DEFAULT_HOURS_PER_VM = 300;
 
 /** Default auto-stop applied when a machine is started and no lab timer exists yet. */
 export const DEFAULT_AUTOSTOP_MIN = 120;
@@ -29,12 +34,25 @@ export function statusOf(m: Machine, pending: LabAction | null) {
   return { label: m.status || 'Unknown', dot: 'bg-idle', busy: false };
 }
 
-export function useMachines() {
+export function useMyFleet() {
   return useQuery({
     queryKey: ['machines'],
-    queryFn: () => proxmoxApi.machines(),
-    refetchInterval: 15_000,
+    queryFn: () => proxmoxApi.myFleet(),
+    refetchInterval: (q) => {
+      const busy = q.state.data?.labs.some((l) =>
+        l.status === 'waiting_for_node' || l.status === 'provisioning' || l.status === 'reclaiming',
+      );
+      return busy ? 3_000 : 15_000;
+    },
   });
+}
+
+export function useMachines() {
+  const fleet = useMyFleet();
+  return {
+    ...fleet,
+    data: fleet.data?.machines,
+  };
 }
 
 export function usePublicSettings() {
@@ -156,11 +174,45 @@ export function formatClock(totalSeconds: number): string {
   return `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
+export function formatPoints(points: number): string {
+  const n = Math.max(0, Number(points) || 0);
+  if (Number.isInteger(n)) return n.toLocaleString();
+  return n.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+}
+
+/**
+ * Smooth client-side point & time interpolation between 15s `/api/labs/mine` polls
+ * while any VM is running, freezing immediately when all VMs are stopped.
+ */
+export function computeLivePoints(
+  points: StudentPointsSummary | null | undefined,
+  runningVms: number,
+  dataUpdatedAt: number,
+  nowMs: number,
+) {
+  if (!points) return null;
+  const elapsedSec = runningVms > 0 && dataUpdatedAt > 0 ? Math.max(0, Math.floor((nowMs - dataUpdatedAt) / 1000)) : 0;
+  const balanceSeconds = Math.max(0, points.balance_seconds - elapsedSec * runningVms);
+  const livePoints = Math.round((balanceSeconds / SECONDS_PER_POINT) * 100) / 100;
+  const vmHours = Math.round((balanceSeconds / 3600) * 10) / 10;
+  const wallSeconds = runningVms > 0 ? Math.floor(balanceSeconds / runningVms) : null;
+  return {
+    balanceSeconds,
+    points: livePoints,
+    vmHours,
+    runningVms,
+    burnPointsPerHour: runningVms * POINTS_PER_HOUR,
+    wallSeconds,
+    exhausted: balanceSeconds <= 0,
+    low: balanceSeconds > 0 && balanceSeconds <= 3600, // <= 1 VM-hour (4 points)
+  };
+}
+
 export function openConsoleWindow(m: Pick<Machine, 'node' | 'type' | 'vmid' | 'name'>) {
   const q = new URLSearchParams({ name: m.name });
   window.open(
     `/console/${encodeURIComponent(m.node)}/${m.type}/${m.vmid}?${q}`,
-    `console-${m.vmid}`,
+    `console-${m.node}-${m.vmid}`,
     'width=1280,height=860,resizable=yes',
   );
 }

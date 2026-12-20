@@ -1,33 +1,41 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Clock, Loader2, Minus, MonitorPlay, Play, Plus, Power, Search, Server } from 'lucide-react';
+import { AlertCircle, Clock, Coins, Loader2, Minus, MonitorPlay, PauseCircle, Play, Plus, Power, Search, Server } from 'lucide-react';
 import { Masthead } from '@/components/masthead';
 import { ActionError, ConfirmDialog, MachineActions, MachineStatus } from '@/components/machine';
 import { Button } from '@/components/ui/button';
 import {
   DEFAULT_AUTOSTOP_MIN,
   MAX_AUTOSTOP_MIN,
+  computeLivePoints,
   formatBytes,
+  formatClock,
   formatDuration,
+  formatPoints,
   labDeadline,
   openConsoleWindow,
   useLabNetworks,
   useMachineAction,
-  useMachines,
+  useMyFleet,
   useNow,
   useSchedules,
 } from '@/lib/lab';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { Machine } from '@/types/proxmox';
+import type { Machine, StudentLabSummary } from '@/types/proxmox';
 
 const isUp = (m: Machine) => m.status === 'running' || m.status === 'paused';
 
 export default function Dashboard() {
-  const machines = useMachines();
-  const schedules = useSchedules(machines.data);
-  const networks = useLabNetworks(machines.data);
+  const fleet = useMyFleet();
+  const list = useMemo(() => fleet.data?.machines ?? [], [fleet.data?.machines]);
+  const assignedLabs = useMemo(() => fleet.data?.labs ?? [], [fleet.data?.labs]);
+  const pendingLabs = useMemo(
+    () => assignedLabs.filter((l) => l.status !== 'ready' || !list.some((m) => m.pool === l.pool)),
+    [assignedLabs, list],
+  );
+  const schedules = useSchedules(list.length ? list : undefined);
+  const networks = useLabNetworks(list.length ? list : undefined);
   const [filter, setFilter] = useState('');
-  const list = useMemo(() => machines.data ?? [], [machines.data]);
 
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -42,6 +50,9 @@ export default function Dashboard() {
   }, [shown]);
 
   const running = list.filter(isUp).length;
+  const now = useNow(running > 0 ? 1000 : 15_000);
+  const livePoints = computeLivePoints(fleet.data?.points, running, fleet.dataUpdatedAt, now);
+  const labByPool = useMemo(() => new Map(assignedLabs.map((l) => [l.pool, l])), [assignedLabs]);
 
   return (
     <div className="min-h-screen">
@@ -51,15 +62,26 @@ export default function Dashboard() {
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">Lab environment</h1>
             <p className="mt-1 text-ink-2">
-              {machines.isLoading
-                ? 'Loading your machines…'
-                : `${list.length} ${list.length === 1 ? 'machine' : 'machines'} · ${running} running`}
+              {fleet.isLoading
+                ? 'Loading your labs…'
+                : list.length === 0 && pendingLabs.length > 0
+                  ? `${pendingLabs.length} on-demand ${pendingLabs.length === 1 ? 'lab' : 'labs'} ready to launch`
+                  : `${list.length} ${list.length === 1 ? 'machine' : 'machines'} · ${running} running`}
             </p>
           </div>
-          {list.length > 0 && <LabControls machines={list} />}
+          {list.length > 0 && <LabControls machines={list} pointsExhausted={Boolean(livePoints?.exhausted)} />}
         </div>
 
+        {livePoints && <PointsBanner live={livePoints} />}
         {list.length > 0 && <AutoStop machines={list} schedules={schedules} />}
+
+        {pendingLabs.length > 0 && (
+          <section className="mt-6 space-y-3" aria-label="On-demand labs">
+            {pendingLabs.map((lab) => (
+              <OnDemandLabCard key={lab.id} lab={lab} pointsExhausted={Boolean(livePoints?.exhausted)} />
+            ))}
+          </section>
+        )}
 
         {list.length > 8 && (
           <div className="relative mt-6 max-w-xs">
@@ -75,21 +97,22 @@ export default function Dashboard() {
           </div>
         )}
 
+        {(fleet.isLoading || fleet.isError || list.length > 0 || pendingLabs.length === 0) && (
         <section className="mt-6 overflow-hidden rounded-lg border border-line bg-surface shadow-panel" aria-label="Machines">
-          {machines.isLoading ? (
+          {fleet.isLoading ? (
             <SkeletonRows />
-          ) : machines.isError ? (
+          ) : fleet.isError ? (
             <Notice
               icon={<AlertCircle className="h-5 w-5 text-danger" />}
               title="Couldn’t load your machines"
-              body={explain(machines.error)}
-              action={<Button onClick={() => machines.refetch()}>Try again</Button>}
+              body={explain(fleet.error)}
+              action={<Button onClick={() => fleet.refetch()}>Try again</Button>}
             />
           ) : list.length === 0 ? (
             <Notice
               icon={<Server className="h-5 w-5 text-ink-2" />}
               title="No lab machines yet"
-              body="Your account can’t see any machines. Ask your instructor to add you to a lab pool, then refresh this page."
+              body="Your account doesn’t have any labs assigned yet. Ask your instructor to assign a blueprint, then refresh this page."
             />
           ) : shown.length === 0 ? (
             <Notice
@@ -112,14 +135,30 @@ export default function Dashboard() {
               {groups.map(([pool, ms]) => {
                 const net = pool ? networks.data?.[pool] : undefined;
                 const prefix = net?.cidr.split('/')[1] ?? null;
+                const labInfo = pool ? labByPool.get(pool) : undefined;
+                const labCapExhausted =
+                  labInfo?.quota_seconds !== null &&
+                  labInfo?.quota_seconds !== undefined &&
+                  (labInfo.used_seconds ?? 0) >= labInfo.quota_seconds;
+                const blockStart = Boolean(livePoints?.exhausted || labCapExhausted);
+                const blockReason = livePoints?.exhausted
+                  ? '0 points remaining — ask your instructor to add points'
+                  : labCapExhausted
+                    ? 'This lab has reached its allocated point limit'
+                    : undefined;
                 return (
                   <tbody key={pool} className="divide-y divide-line border-b border-line last:border-b-0">
-                    {(groups.length > 1 || net) && (
+                    {(groups.length > 1 || net || labInfo?.quota_points != null) && (
                       <tr className="bg-canvas">
                         <th colSpan={4} scope="rowgroup" className="px-4 py-2 text-sm font-semibold sm:px-5">
                           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
                             <span>
                               {pool || 'No pool'} <span className="font-normal text-ink-2">· {ms.length}</span>
+                              {labInfo?.quota_points != null && (
+                                <span className={`data ml-2 text-xs font-normal ${labCapExhausted ? 'text-danger' : 'text-ink-2'}`}>
+                                  · lab quota {formatPoints(labInfo.used_points ?? 0)} / {formatPoints(labInfo.quota_points)} pts used
+                                </span>
+                              )}
                             </span>
                             {net && (
                               <span className="data text-xs font-normal text-ink-2">
@@ -132,7 +171,15 @@ export default function Dashboard() {
                       </tr>
                     )}
                     {ms.map((m) => (
-                      <MachineRow key={m.id} m={m} ip={net?.machines[m.name] ?? null} prefix={prefix} domain={net?.domain ?? null} />
+                      <MachineRow
+                        key={m.id}
+                        m={m}
+                        ip={net?.machines[m.name] ?? null}
+                        prefix={prefix}
+                        domain={net?.domain ?? null}
+                        startDisabled={blockStart}
+                        startDisabledReason={blockReason}
+                      />
                     ))}
                   </tbody>
                 );
@@ -140,12 +187,150 @@ export default function Dashboard() {
             </table>
           )}
         </section>
+        )}
       </main>
     </div>
   );
 }
 
-function MachineRow({ m, ip, prefix, domain }: { m: Machine; ip: string | null; prefix: string | null; domain: string | null }) {
+function PointsBanner({ live }: { live: NonNullable<ReturnType<typeof computeLivePoints>> }) {
+  const toneClass = live.exhausted
+    ? 'border-danger bg-danger-soft text-danger'
+    : live.low
+      ? 'border-warn bg-warn-soft'
+      : 'border-line bg-surface';
+
+  return (
+    <div className={`mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-4 py-3 text-sm sm:px-5 ${toneClass}`}>
+      <span className="flex items-center gap-2 font-medium">
+        {live.runningVms > 0 ? (
+          <Coins className={`h-4 w-4 ${live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-accent'}`} aria-hidden />
+        ) : (
+          <PauseCircle className={`h-4 w-4 ${live.exhausted ? 'text-danger' : 'text-ok'}`} aria-hidden />
+        )}
+        Points
+      </span>
+
+      <span className="data font-semibold">
+        {formatPoints(live.points)} pts
+        <span className={`font-normal ${live.exhausted ? 'text-danger' : 'text-ink-2'}`}>
+          {' '}
+          ({formatDuration(live.balanceSeconds)} VM time · 1 pt = 15 min)
+        </span>
+      </span>
+
+      <span className={`flex-1 ${live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-ink-2'}`}>
+        {live.exhausted ? (
+          'Out of points — running machines shut down automatically. Ask your instructor to add points.'
+        ) : live.runningVms > 0 ? (
+          <>
+            Burning <strong className="data font-medium text-ink">{live.burnPointsPerHour} pts/hr</strong> across {live.runningVms} running{' '}
+            {live.runningVms === 1 ? 'VM' : 'VMs'} (<strong className="data font-medium text-ink">{formatClock(live.wallSeconds ?? 0)}</strong>{' '}
+            left at current usage). Stop unused VMs to save points.
+          </>
+        ) : (
+          'Paused — all VMs are stopped, saving your points and remaining lab time.'
+        )}
+      </span>
+    </div>
+  );
+}
+
+function OnDemandLabCard({ lab, pointsExhausted }: { lab: StudentLabSummary; pointsExhausted: boolean }) {
+  const qc = useQueryClient();
+  const launch = useMutation({
+    mutationFn: () => proxmoxApi.launchLab(lab.id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['machines'] }),
+  });
+
+  const labCapExhausted = lab.quota_seconds != null && (lab.used_seconds ?? 0) >= lab.quota_seconds;
+  const blockedByPoints = pointsExhausted || labCapExhausted;
+  const busy = launch.isPending || lab.status === 'provisioning' || lab.status === 'waiting_for_node' || lab.status === 'reclaiming';
+  const statusMsg =
+    lab.status === 'waiting_for_node'
+      ? 'Starting an additional Proxmox lab server — your machines will launch automatically once it comes online (usually 2–3 minutes).'
+      : lab.status === 'provisioning'
+        ? `Preparing your isolated network and cloning ${lab.planned_machines.length} machines${lab.node_name ? ` on ${lab.node_name}` : ''} (about 15–30 seconds)…`
+        : lab.status === 'reclaiming'
+          ? 'Cleaning up previous session…'
+          : null;
+
+  return (
+    <div className="rounded-lg border border-line bg-surface p-4 shadow-panel sm:px-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h2 className="text-base font-semibold">{lab.blueprint_name}</h2>
+            <span className="data text-xs text-ink-2">{lab.pool}</span>
+          </div>
+          <p className="data text-xs text-ink-2">
+            {lab.network.cidr} · {lab.network.domain}
+            {lab.network.gateway ? ` · gw ${lab.network.gateway}` : ''}
+          </p>
+          <div className="flex flex-wrap gap-1.5 pt-1.5">
+            {lab.planned_machines.map((pm) => (
+              <span key={pm.name} className="data rounded border border-line bg-surface-2 px-2 py-0.5 text-xs text-ink-2">
+                <span className="font-medium text-ink">{pm.name}</span>
+                {pm.ip ? ` · ${pm.ip}` : ' · unconfigured'}
+                {` · ${Math.round((pm.memory / 1024) * 10) / 10} GiB`}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <Button
+          variant="primary"
+          disabled={busy || blockedByPoints}
+          title={
+            pointsExhausted
+              ? '0 points remaining — ask your instructor to add points'
+              : labCapExhausted
+                ? 'This lab has reached its allocated point limit'
+                : undefined
+          }
+          onClick={() => launch.mutate()}
+        >
+          {busy ? <Loader2 className="animate-spin" /> : <Play />}
+          {lab.status === 'waiting_for_node'
+            ? 'Waking server…'
+            : lab.status === 'provisioning' || launch.isPending
+              ? 'Launching…'
+              : lab.status === 'failed'
+                ? 'Retry launch'
+                : 'Launch lab'}
+        </Button>
+      </div>
+
+      {statusMsg && (
+        <p className="mt-3 flex items-center gap-2 text-sm text-ink-2">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" aria-hidden />
+          {statusMsg}
+        </p>
+      )}
+      {(launch.isError || (lab.status === 'failed' && lab.launch_error)) && (
+        <p role="alert" className="mt-3 text-sm text-danger">
+          {launch.isError ? explain(launch.error) : lab.launch_error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function MachineRow({
+  m,
+  ip,
+  prefix,
+  domain,
+  startDisabled,
+  startDisabledReason,
+}: {
+  m: Machine;
+  ip: string | null;
+  prefix: string | null;
+  domain: string | null;
+  startDisabled?: boolean;
+  startDisabledReason?: string;
+}) {
   const act = useMachineAction(m);
   const up = isUp(m);
   return (
@@ -193,7 +378,7 @@ function MachineRow({ m, ip, prefix, domain }: { m: Machine; ip: string | null; 
               <MonitorPlay />
               <span className="sr-only sm:not-sr-only">Console</span>
             </Button>
-            <MachineActions m={m} act={act} compact />
+            <MachineActions m={m} act={act} compact startDisabled={startDisabled} startDisabledReason={startDisabledReason} />
           </div>
         </td>
       </tr>
@@ -209,7 +394,7 @@ function MachineRow({ m, ip, prefix, domain }: { m: Machine; ip: string | null; 
 }
 
 /** Start or shut down the whole lab at once. */
-function LabControls({ machines }: { machines: Machine[] }) {
+function LabControls({ machines, pointsExhausted }: { machines: Machine[]; pointsExhausted: boolean }) {
   const qc = useQueryClient();
   const [confirmStop, setConfirmStop] = useState(false);
   const stopped = machines.filter((m) => m.status === 'stopped');
@@ -242,7 +427,11 @@ function LabControls({ machines }: { machines: Machine[] }) {
   return (
     <div className="flex flex-col items-end gap-2">
       <div className="flex gap-2">
-        <Button disabled={bulk.isPending || stopped.length === 0} onClick={() => bulk.mutate('start')}>
+        <Button
+          disabled={bulk.isPending || stopped.length === 0 || pointsExhausted}
+          title={pointsExhausted ? '0 points remaining — ask your instructor to add points' : undefined}
+          onClick={() => bulk.mutate('start')}
+        >
           {bulk.isPending && bulk.variables === 'start' ? <Loader2 className="animate-spin" /> : <Play />}
           Start all
         </Button>

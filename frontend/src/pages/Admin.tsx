@@ -24,11 +24,14 @@ export default function AdminLayout() {
   return (
     <div className="min-h-screen">
       <Masthead />
-      <main className="mx-auto max-w-4xl px-4 pb-16 pt-8 sm:px-6">
+      <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:px-6">
         <h1 className="text-2xl font-semibold tracking-tight">Admin</h1>
         <nav className="mt-4 flex gap-6 overflow-x-auto overflow-y-hidden border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Admin">
           <NavLink to="/admin" end className={tab}>
             Overview
+          </NavLink>
+          <NavLink to="/admin/nodes" className={tab}>
+            Nodes
           </NavLink>
           <NavLink to="/admin/students" className={tab}>
             Students
@@ -67,6 +70,7 @@ export function AdminSettings() {
         <div className="mt-6 space-y-6">
           <HostSection s={settings.data} />
           <TokenSection s={settings.data} />
+          <DefaultPointsSection s={settings.data} />
           <SnapshotSection s={settings.data} />
         </div>
       )}
@@ -208,6 +212,58 @@ function TokenSection({ s }: { s: Settings }) {
             </Button>
           )}
         </div>
+      </form>
+    </Section>
+  );
+}
+
+function DefaultPointsSection({ s }: { s: Settings }) {
+  const [hours, setHours] = useState(String(s.defaultHoursPerVm ?? 300));
+  const save = useSave();
+  const parsed = Number(hours) || 0;
+  const pts = parsed * 4;
+  return (
+    <Section
+      title="Default student points"
+      current={
+        <span className="data">
+          {s.defaultHoursPerVm} h / VM ({(s.defaultHoursPerVm * 4).toLocaleString()} pts)
+        </span>
+      }
+      help="1 point equals 15 minutes of single-VM runtime (4 points = 1 hour). New students start with this many hours per VM by default, and running machines shut down automatically when points reach 0. You can override hours per VM on each course blueprint, lab assignment, or student account."
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate({ defaultHoursPerVm: Number(hours) });
+        }}
+        className="space-y-4"
+      >
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor="default-hours-vm" className="field-label">
+              Default hours per VM
+            </label>
+            <input
+              id="default-hours-vm"
+              type="number"
+              min={1}
+              max={10000}
+              className="field data w-36"
+              value={hours}
+              onChange={(e) => setHours(e.target.value.replace(/\D/g, ''))}
+              required
+            />
+          </div>
+          <p className="pb-2 text-sm text-ink-2">
+            = <span className="data font-medium text-ink">{pts.toLocaleString()} points</span> per VM (1 pt = 15 min)
+          </p>
+        </div>
+        <Status save={save} />
+        <Button type="submit" variant="primary" disabled={save.isPending || parsed < 1 || parsed === s.defaultHoursPerVm}>
+          {save.isPending && <Loader2 className="animate-spin" />}
+          Save
+        </Button>
       </form>
     </Section>
   );
@@ -407,7 +463,7 @@ function CopyBlock({ text }: { text: string }) {
 function useSave() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: { labSnapshot?: string; apiToken?: string }) => proxmoxApi.saveSettings(patch),
+    mutationFn: (patch: { labSnapshot?: string; apiToken?: string; defaultHoursPerVm?: number }) => proxmoxApi.saveSettings(patch),
     onSuccess: (data) => {
       qc.setQueryData(['adminSettings'], data);
       qc.invalidateQueries({ queryKey: ['publicSettings'] });

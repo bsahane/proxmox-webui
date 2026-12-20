@@ -1,6 +1,7 @@
 import { settings } from './settings.js';
 import { query } from '../database/index.js';
-import { pveError, waitTask, type Pve } from './proxmox.js';
+import { pveError, waitTask, type AdminSession, type Pve } from './proxmox.js';
+import { asNodeClient, listNodes, type ProxmoxNode } from './nodes.js';
 
 /** What a student may do on their own lab pool. No VM.Config.*, so nobody can move a NIC to another lab's network. */
 export const LAB_ROLE = 'LabStudent';
@@ -21,6 +22,9 @@ export interface TemplateInfo {
   vmid: number;
   name: string;
   node: string;
+  pveNode?: string;
+  nodeId?: number;
+  nodeSlug?: string;
   type: 'qemu' | 'lxc';
   storages: string[];
   linkedClone: boolean;
@@ -32,6 +36,16 @@ export interface TemplateInfo {
 
 export interface NodeInfo {
   node: string;
+  pveNode?: string;
+  nodeId?: number;
+  nodeSlug?: string;
+  nodeName?: string;
+  isPrimary?: boolean;
+  priority?: number;
+  schedState?: string;
+  powerState?: string;
+  maxRamRatio?: number;
+  minStorageAvailBytes?: number;
   status: string;
   cpu: number;
   maxcpu: number;
@@ -157,8 +171,127 @@ export async function inventory(api: Pve): Promise<{ templates: TemplateInfo[]; 
   return { templates, nodes };
 }
 
-export async function readiness(api: Pve) {
-  const { templates, nodes } = await inventory(api);
+/**
+ * Aggregate templates and node capacity across all registered standalone Proxmox servers.
+ * Sleeping/offline worker nodes appear with their cached capacity and `status = power_state`,
+ * while online nodes are queried live in parallel.
+ */
+export async function fleetInventory(
+  adminFallback?: Pick<AdminSession, 'ticket' | 'csrf'>,
+): Promise<{ templates: TemplateInfo[]; nodes: NodeInfo[]; registered: ProxmoxNode[] }> {
+  const registered = await listNodes();
+  if (!registered.length && adminFallback) {
+    const single = await inventory((await import('./proxmox.js')).asAdmin(adminFallback));
+    return { ...single, registered: [] };
+  }
+
+  const allTemplates: TemplateInfo[] = [];
+  const allNodes: NodeInfo[] = [];
+
+  await Promise.all(
+    registered.map(async (reg) => {
+      if (reg.power_state === 'offline' || reg.power_state === 'shutting_down' || reg.power_state === 'waking') {
+        allNodes.push({
+          node: reg.slug,
+          pveNode: reg.pve_node,
+          nodeId: reg.id,
+          nodeSlug: reg.slug,
+          nodeName: reg.name,
+          isPrimary: reg.is_primary,
+          priority: reg.priority,
+          schedState: reg.sched_state,
+          powerState: reg.power_state,
+          maxRamRatio: reg.max_ram_ratio,
+          status: reg.power_state,
+          cpu: reg.cached_cpu,
+          maxcpu: reg.cached_maxcpu,
+          mem: reg.cached_mem,
+          maxmem: reg.cached_maxmem,
+        });
+        return;
+      }
+
+      try {
+        const api = asNodeClient(reg, adminFallback, 10000);
+        const resources: Record<string, any>[] = (await api.get('cluster/resources')).data.data ?? [];
+        const storageRows = resources.filter((r) => r.type === 'storage' && (!r.node || r.node === reg.pve_node));
+        const storageTypes = new Map<string, string>(storageRows.map((r) => [r.storage as string, r.plugintype as string]));
+        const storageAvail = new Map<string, number>(
+          storageRows.map((r) => [r.storage as string, Number(r.maxdisk ? (r.maxdisk - (r.disk ?? 0)) : (r.avail ?? Infinity))]),
+        );
+
+        const tplRows = resources.filter((r) => (r.type === 'qemu' || r.type === 'lxc') && r.template && r.node === reg.pve_node);
+        const tpls: TemplateInfo[] = await Promise.all(
+          tplRows.map(async (r) => {
+            const cfg = (await api.get(`nodes/${r.node}/${r.type}/${r.vmid}/config`)).data.data;
+            return {
+              vmid: r.vmid,
+              name: r.name ?? `${r.type}-${r.vmid}`,
+              node: reg.slug,
+              pveNode: r.node,
+              nodeId: reg.id,
+              nodeSlug: reg.slug,
+              type: r.type,
+              ...analyzeTemplate(r.type, cfg, storageTypes),
+              placeholder: String(r.tags ?? '').split(/[;,\s]+/).includes('examlab-placeholder'),
+            };
+          }),
+        );
+        allTemplates.push(...tpls);
+
+        const usedStorages = [...new Set(tpls.flatMap((t) => t.storages))];
+        const minStorageAvailBytes = usedStorages.length
+          ? Math.min(...usedStorages.map((s) => storageAvail.get(s) ?? Infinity))
+          : Math.max(0, ...storageRows.map((r) => Number(r.maxdisk ? r.maxdisk - (r.disk ?? 0) : 0)));
+
+        const pveRow = resources.find((r) => r.type === 'node' && r.node === reg.pve_node) ?? resources.find((r) => r.type === 'node');
+        allNodes.push({
+          node: reg.slug,
+          pveNode: String(pveRow?.node ?? reg.pve_node),
+          nodeId: reg.id,
+          nodeSlug: reg.slug,
+          nodeName: reg.name,
+          isPrimary: reg.is_primary,
+          priority: reg.priority,
+          schedState: reg.sched_state,
+          powerState: pveRow?.status === 'online' ? 'online' : reg.power_state,
+          maxRamRatio: reg.max_ram_ratio,
+          minStorageAvailBytes: Number.isFinite(minStorageAvailBytes) ? minStorageAvailBytes : undefined,
+          status: reg.sched_state === 'maintenance' ? 'maintenance' : String(pveRow?.status ?? 'online'),
+          cpu: Number(pveRow?.cpu ?? reg.cached_cpu),
+          maxcpu: Number(pveRow?.maxcpu ?? reg.cached_maxcpu),
+          mem: Number(pveRow?.mem ?? reg.cached_mem),
+          maxmem: Number(pveRow?.maxmem ?? reg.cached_maxmem),
+        });
+      } catch {
+        allNodes.push({
+          node: reg.slug,
+          pveNode: reg.pve_node,
+          nodeId: reg.id,
+          nodeSlug: reg.slug,
+          nodeName: reg.name,
+          isPrimary: reg.is_primary,
+          priority: reg.priority,
+          schedState: reg.sched_state,
+          powerState: 'offline',
+          maxRamRatio: reg.max_ram_ratio,
+          status: 'offline',
+          cpu: 0,
+          maxcpu: reg.cached_maxcpu,
+          mem: 0,
+          maxmem: reg.cached_maxmem,
+        });
+      }
+    }),
+  );
+
+  allTemplates.sort((a, b) => (a.node.localeCompare(b.node)) || (a.vmid - b.vmid));
+  allNodes.sort((a, b) => (Number(b.isPrimary ?? 0) - Number(a.isPrimary ?? 0)) || ((a.priority ?? 100) - (b.priority ?? 100)) || a.node.localeCompare(b.node));
+  return { templates: allTemplates, nodes: allNodes, registered };
+}
+
+export async function readiness(api: Pve, adminFallback?: Pick<AdminSession, 'ticket' | 'csrf'>) {
+  const { templates, nodes } = await fleetInventory(adminFallback);
   const checks = [await roleCheck(api), await zoneCheck(api), await tokenCheck(), templatesCheck(templates)];
   return { checks, templates, nodes };
 }

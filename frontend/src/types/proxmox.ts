@@ -13,12 +13,15 @@ export interface Ticket {
   username: string;
 }
 
-/** One row of GET /cluster/resources?type=vm */
+/** One guest machine across any registered Proxmox server. */
 export interface Machine {
-  id: string; // "qemu/101"
+  id: string; // "<nodeSlug>/<type>/<vmid>"
   vmid: number;
   name: string;
-  node: string;
+  node: string; // unique node slug ("primary", "worker-1")
+  pveNode?: string; // internal Proxmox node ("pve")
+  nodeId?: number;
+  labId?: number | null;
   type: 'qemu' | 'lxc';
   status: 'running' | 'stopped' | 'paused' | string;
   pool?: string;
@@ -42,6 +45,7 @@ export interface Schedules {
 export interface PublicSettings {
   configured: boolean;
   labSnapshot: string;
+  defaultHoursPerVm?: number;
 }
 
 /** GET /api/settings — admins only. The token secret never leaves the server. */
@@ -49,7 +53,34 @@ export interface AdminSettings {
   host: string;
   port: number;
   labSnapshot: string;
+  defaultHoursPerVm: number;
   tokenId: string | null;
+}
+
+export interface StudentPointsSummary {
+  userid: string;
+  balance_seconds: number;
+  points: number;
+  hours_remaining: number;
+  wall_seconds_remaining: number | null;
+  running_vms: number;
+  burn_points_per_hour: number;
+  total_granted_seconds: number;
+  total_used_seconds: number;
+  seconds_per_point: number;
+}
+
+export interface PointLedgerEntry {
+  id: string;
+  at: string;
+  userid: string;
+  delta_seconds: number;
+  delta_points: number;
+  balance_after: number;
+  balance_after_points: number;
+  reason: string;
+  actor: string;
+  lab_id: number | null;
 }
 
 export interface HostChange {
@@ -72,6 +103,9 @@ export interface TemplateInfo {
   vmid: number;
   name: string;
   node: string;
+  pveNode?: string;
+  nodeId?: number;
+  nodeSlug?: string;
   type: 'qemu' | 'lxc';
   storages: string[];
   linkedClone: boolean;
@@ -83,6 +117,15 @@ export interface TemplateInfo {
 
 export interface NodeInfo {
   node: string;
+  pveNode?: string;
+  nodeId?: number;
+  nodeSlug?: string;
+  nodeName?: string;
+  isPrimary?: boolean;
+  priority?: number;
+  schedState?: string;
+  powerState?: string;
+  maxRamRatio?: number;
   status: string;
   cpu: number;
   maxcpu: number;
@@ -113,6 +156,7 @@ export interface Student {
   expire: number; // epoch seconds, 0 = never
   cohort: string;
   groups: string[];
+  points?: StudentPointsSummary;
 }
 
 export interface NewStudent {
@@ -141,6 +185,7 @@ export interface BulkResult {
 export interface BlueprintMachine {
   name: string;
   template: number;
+  template_name?: string | null;
   ip: string | null; // null = student configures networking
   cores: number;
   memory: number; // MiB
@@ -163,6 +208,7 @@ export interface BlueprintSpec {
   machines: BlueprintMachine[];
   clone: 'linked' | 'full';
   autostop_minutes: number;
+  hours_per_vm?: number;
 }
 
 /** GET /api/labs/networks: resolved per-student network & machine IPs for one pool. */
@@ -194,10 +240,17 @@ export interface BlueprintCheck {
   capacity: { node: string; online: boolean; fitsNow: number; fitsEmpty: number; templatesHere: boolean }[];
 }
 
-export type LabStatus = 'provisioning' | 'ready' | 'failed' | 'destroying';
+export type LabStatus =
+  | 'assigned'
+  | 'waiting_for_node'
+  | 'provisioning'
+  | 'ready'
+  | 'reclaiming'
+  | 'failed'
+  | 'destroying';
 export type JobStatus = 'queued' | 'running' | 'waiting_for_admin' | 'done' | 'failed' | 'cancelled';
 
-/** GET /api/admin/labs: one blueprint cloned for one student, with its machines live from Proxmox. */
+/** GET /api/admin/labs: one blueprint assigned/cloned for one student, with its machines live from Proxmox. */
 export interface Lab {
   id: number;
   username: string;
@@ -210,8 +263,14 @@ export interface Lab {
   vnet: string;
   subnet_index: number;
   network: BlueprintNetwork & { addressing: NetworkAddressing };
-  node: string;
+  node: string | null;
+  node_id: number | null;
+  node_slug?: string | null;
+  node_name?: string | null;
   status: LabStatus;
+  pinned: boolean;
+  stopped_since?: string | null;
+  launch_error?: string | null;
   job_id: string | null;
   job_status: JobStatus | null;
   created_at: string;
@@ -221,10 +280,123 @@ export interface Lab {
   autostop_at: string | null;
   /** When the lab ends: machines are shut down then, and deletion is offered a grace period later. */
   ends_at: string | null;
+  quota_seconds?: number | null;
+  quota_points?: number | null;
+  used_seconds?: number;
+  used_points?: number;
+  course_hours_per_vm?: number;
+  course_points?: number;
+  student_points?: number;
+  student_balance_seconds?: number;
   machines: { vmid: number; name: string; type: 'qemu' | 'lxc'; status: string; node: string; ip: string | null }[];
 }
 
-export type LabAction = 'destroy' | 'reprovision' | 'start' | 'stop' | 'rebuild' | 'autostop' | 'setEnd';
+export type LabAction =
+  | 'destroy'
+  | 'reprovision'
+  | 'start'
+  | 'stop'
+  | 'rebuild'
+  | 'autostop'
+  | 'setEnd'
+  | 'prewarm'
+  | 'reclaim'
+  | 'pin'
+  | 'unpin'
+  | 'grantPoints'
+  | 'setQuota';
+
+export interface StudentLabSummary {
+  id: number;
+  username: string;
+  blueprint_id: number;
+  slug: string;
+  blueprint_name: string;
+  pool: string;
+  subnet_index: number;
+  node: string | null;
+  node_slug: string | null;
+  node_name: string | null;
+  node_power_state: string | null;
+  status: LabStatus;
+  pinned: boolean;
+  ends_at: string | null;
+  launch_error: string | null;
+  quota_seconds?: number | null;
+  quota_points?: number | null;
+  used_seconds?: number;
+  used_points?: number;
+  network: {
+    cidr: string;
+    domain: string;
+    dns: string | null;
+    gateway: string | null;
+    mode: 'isolated' | 'nat';
+    addressing: NetworkAddressing;
+  };
+  planned_machines: { name: string; ip: string | null; cores: number; memory: number }[];
+}
+
+export interface StudentFleetResponse {
+  labs: StudentLabSummary[];
+  machines: Machine[];
+  points: StudentPointsSummary | null;
+}
+
+export type NodeSchedState = 'online' | 'draining' | 'maintenance';
+export type NodePowerState = 'online' | 'waking' | 'shutting_down' | 'offline' | 'error';
+export type PowerDriver = 'none' | 'wol' | 'redfish' | 'ipmi' | 'webhook';
+
+export interface ProxmoxNodeItem {
+  id: number;
+  slug: string;
+  name: string;
+  host: string;
+  port: number;
+  pve_node: string;
+  token_id: string | null;
+  has_token: boolean;
+  is_primary: boolean;
+  priority: number;
+  sched_state: NodeSchedState;
+  power_state: NodePowerState;
+  max_ram_ratio: number;
+  power_driver: PowerDriver;
+  power_summary: Record<string, any> | null;
+  cached_maxmem: number;
+  cached_mem: number;
+  cached_maxcpu: number;
+  cached_cpu: number;
+  foreign_guests: number;
+  last_error: string | null;
+  last_seen_at: string | null;
+  last_boot_at: string | null;
+  wake_sent_at: string | null;
+  idle_since: string | null;
+  labs: { total: number; ready: number; provisioning: number };
+  templates_count: number;
+  ready_blueprints: string[];
+}
+
+export interface AutoscaleSettings {
+  enabled: boolean;
+  scaleUpRamPct: number;
+  scaleDownRamPct: number;
+  minFreeLabSlots: number;
+  minOnlineNodes: number;
+  reclaimAfterMinutes: number;
+  idleShutdownMinutes: number;
+  minUptimeMinutes: number;
+  bootTimeoutSeconds: number;
+}
+
+export interface NodesFleetResponse {
+  nodes: ProxmoxNodeItem[];
+  waiting_labs: number;
+  assigned_labs: number;
+  autoscale: AutoscaleSettings;
+  controllerSetup: string;
+}
 
 /** GET /api/admin/labs/idle: a ready lab nobody has started for N days; null = never started. */
 export interface IdleLab {

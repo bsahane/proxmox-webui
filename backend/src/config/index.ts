@@ -31,6 +31,9 @@ export const config = {
   // Snapshot that "Rebuild" rolls back to
   labSnapshot: process.env.LAB_SNAPSHOT || 'initial',
 
+  // Key for AES-256-GCM encryption of per-node API tokens & power credentials
+  tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || '',
+
   // Logging
   logLevel: process.env.LOG_LEVEL || 'info',
 

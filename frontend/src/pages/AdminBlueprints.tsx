@@ -155,7 +155,7 @@ function BlueprintCard({ b }: { b: Blueprint }) {
         <div>
           <h2 className="font-semibold">{b.name}</h2>
           <p className="data text-sm text-ink-2">
-            {b.slug} · v{b.version} · {b.spec.machines.length} machines · {b.spec.machines.map((m) => m.name).join(', ')}
+            {b.slug} · v{b.version} · {b.spec.machines.length} machines · {(b.spec.hours_per_vm ?? 300)}h/VM ({((b.spec.hours_per_vm ?? 300) * Math.max(1, b.spec.machines.length) * 4).toLocaleString()} pts) · {b.spec.machines.map((m) => m.name).join(', ')}
           </p>
         </div>
         <div className="flex gap-1">
@@ -222,7 +222,13 @@ const toRows = (s: BlueprintSpec): Row[] =>
     disks: (m.extra_disks ?? []).join(', '),
   }));
 
-const toSpec = (net: BlueprintSpec['network'], rows: Row[], clone: BlueprintSpec['clone'], autostop: string): BlueprintSpec => ({
+const toSpec = (
+  net: BlueprintSpec['network'],
+  rows: Row[],
+  clone: BlueprintSpec['clone'],
+  autostop: string,
+  hoursPerVm: string,
+): BlueprintSpec => ({
   network: { ...net, addressing: net.addressing === 'per_student' ? 'per_student' : 'shared', dns: net.dns || null, gateway: net.gateway || null },
   machines: rows.map((r) => ({
     name: r.name.trim(),
@@ -234,6 +240,7 @@ const toSpec = (net: BlueprintSpec['network'], rows: Row[], clone: BlueprintSpec
   })),
   clone,
   autostop_minutes: Number(autostop),
+  hours_per_vm: Number(hoursPerVm) || 300,
 });
 
 function previewShifted(net: BlueprintSpec['network'], rows: Row[], index: number): { cidr: string; domain: string; sample: string[] } | null {
@@ -302,8 +309,9 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
   const [rows, setRows] = useState<Row[]>(() => toRows(initial.spec));
   const [clone, setClone] = useState<BlueprintSpec['clone']>(initial.spec.clone === 'full' ? 'full' : 'linked');
   const [autostop, setAutostop] = useState(String(initial.spec.autostop_minutes ?? 120));
+  const [hoursPerVm, setHoursPerVm] = useState(String(initial.spec.hours_per_vm ?? 300));
 
-  const spec = toSpec(net, rows, clone, autostop);
+  const spec = toSpec(net, rows, clone, autostop, hoursPerVm);
   const debounced = useDebounced(JSON.stringify(spec));
   const check = useQuery({
     queryKey: ['blueprint-check', debounced],
@@ -371,6 +379,19 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
           </Field>
           <Field label="Auto-stop after (minutes)" id="bp-autostop">
             <input id="bp-autostop" className="field data" inputMode="numeric" value={autostop} onChange={(e) => setAutostop(e.target.value.replace(/\D/g, ''))} />
+          </Field>
+          <Field
+            label="Course hours per VM"
+            id="bp-hours-vm"
+            hint={`${Math.max(1, rows.length)} VM${rows.length === 1 ? '' : 's'} × ${Number(hoursPerVm) || 0} h = ${((Number(hoursPerVm) || 0) * Math.max(1, rows.length)).toLocaleString()} VM-hours (${((Number(hoursPerVm) || 0) * Math.max(1, rows.length) * 4).toLocaleString()} pts · 1 pt = 15 min)`}
+          >
+            <input
+              id="bp-hours-vm"
+              className="field data"
+              inputMode="numeric"
+              value={hoursPerVm}
+              onChange={(e) => setHoursPerVm(e.target.value.replace(/\D/g, ''))}
+            />
           </Field>
         </div>
       </Panel>
@@ -464,7 +485,7 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
       <Panel title="Machines" help="Leave IP empty when configuring the network is part of the task. Extra disks (GiB, comma-separated) are for LVM, swap and Stratis tasks.">
         <datalist id="bp-templates">
           {templates.map((t) => (
-            <option key={t.vmid} value={t.vmid}>
+            <option key={`${t.node}-${t.vmid}`} value={t.vmid}>
               {t.name} ({t.type === 'qemu' ? 'VM' : 'CT'} on {t.node})
             </option>
           ))}

@@ -2,9 +2,10 @@ import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AxiosError } from 'axios';
-import { Copy, Download, KeyRound, Loader2, Plus, Trash2, UserPlus } from 'lucide-react';
+import { Coins, Copy, Download, KeyRound, Loader2, Plus, Trash2, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
+import { formatPoints, POINTS_PER_HOUR, usePublicSettings } from '@/lib/lab';
 import { cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Alert, Loading } from '@/pages/Admin';
@@ -311,6 +312,7 @@ function StudentTable({
               Cohort
             </th>
           )}
+          <th scope="col" className={th}>Points</th>
           <th scope="col" className={th}>Status</th>
           <th scope="col" className={cn(th, 'hidden sm:table-cell')}>Expires</th>
           <th scope="col" className={th}>
@@ -335,9 +337,30 @@ function StudentTable({
               </td>
               <td className={cn(td, 'hidden text-ink-2 md:table-cell')}>{s.email || '–'}</td>
               {showCohort && <td className={cn(td, 'data hidden whitespace-nowrap text-ink-2 sm:table-cell')}>{s.cohort}</td>}
+              <td className={cn(td, 'whitespace-nowrap')}>
+                <span
+                  className={cn(
+                    'data font-medium',
+                    (s.points?.balance_seconds ?? 1) <= 0
+                      ? 'text-danger'
+                      : (s.points?.balance_seconds ?? Infinity) <= 3600
+                        ? 'text-warn-ink'
+                        : 'text-ink',
+                  )}
+                >
+                  {formatPoints(s.points?.points ?? 0)} pts
+                </span>
+                <span className="data block text-xs text-ink-2">
+                  {s.points ? `${s.points.hours_remaining}h` : '–'}
+                  {(s.points?.running_vms ?? 0) > 0 && (
+                    <span className="text-accent"> · {s.points!.running_vms} running</span>
+                  )}
+                </span>
+              </td>
               <td className={cn(td, st.tone)}>{st.label}</td>
               <td className={cn(td, 'hidden whitespace-nowrap sm:table-cell')}>{formatDate(s.expire)}</td>
               <td className={cn(td, 'whitespace-nowrap pr-2 text-right sm:pr-3')}>
+                <ManageStudentPoints s={s} />
                 <ResetPassword s={s} />
                 <DeleteStudent s={s} />
               </td>
@@ -376,6 +399,7 @@ function BulkBar({ userids, cohorts, onDone }: { userids: string[]; cohorts: Coh
       <Button size="sm" disabled={run.isPending} onClick={() => run.mutate({ enable: false })}>
         Disable
       </Button>
+      <BulkPointsModal userids={userids} onDone={onDone} />
       <span className="flex items-center gap-1">
         <label htmlFor="bulk-expiry" className="sr-only">
           Expiry date
@@ -439,13 +463,17 @@ type Problems = { row: number; username: string; problems: string[] }[];
 
 function AddStudents({ cohorts, defaultCohort }: { cohorts: Cohort[]; defaultCohort: string | null }) {
   const qc = useQueryClient();
+  const pub = usePublicSettings();
+  const defaultHours = pub.data?.defaultHoursPerVm ?? 300;
   const [open, setOpen] = useState(false);
   const [cohort, setCohort] = useState('');
   const [expiry, setExpiry] = useState('');
+  const [startHours, setStartHours] = useState(String(defaultHours));
   const [text, setText] = useState('');
   const rows = useMemo(() => parseStudents(text), [text]);
+  const startPoints = Math.max(0, Math.round((Number(startHours) || 0) * POINTS_PER_HOUR));
   const create = useMutation({
-    mutationFn: () => proxmoxApi.createStudents(cohort, expireFromDate(expiry), rows),
+    mutationFn: () => proxmoxApi.createStudents(cohort, expireFromDate(expiry), rows, startPoints),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['students'] }),
   });
   const problems = (create.error as AxiosError<{ problems?: Problems }> | null)?.response?.data?.problems;
@@ -456,6 +484,7 @@ function AddStudents({ cohorts, defaultCohort }: { cohorts: Cohort[]; defaultCoh
       setCohort(defaultCohort ?? cohorts[0]?.id ?? '');
       setText('');
       setExpiry('');
+      setStartHours(String(pub.data?.defaultHoursPerVm ?? 300));
       create.reset();
     }
   };
@@ -480,7 +509,7 @@ function AddStudents({ cohorts, defaultCohort }: { cohorts: Cohort[]; defaultCoh
         <Created result={create.data} cohort={cohort} onClose={() => reset(false)} />
       ) : (
         <form onSubmit={submit} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label htmlFor="add-cohort" className="field-label">
                 Cohort
@@ -492,6 +521,22 @@ function AddStudents({ cohorts, defaultCohort }: { cohorts: Cohort[]; defaultCoh
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label htmlFor="add-hours" className="field-label">
+                Starting hours (1 VM)
+              </label>
+              <input
+                id="add-hours"
+                type="number"
+                min={0}
+                max={250000}
+                className="field data"
+                value={startHours}
+                onChange={(e) => setStartHours(e.target.value)}
+                required
+              />
+              <p className="mt-1 text-xs text-ink-2">= {startPoints.toLocaleString()} pts (1 pt = 15m)</p>
             </div>
             <div>
               <label htmlFor="add-expiry" className="field-label">
@@ -620,6 +665,322 @@ function Created({ result, cohort, onClose }: { result: CreateStudentsResult; co
 }
 
 /* ── Row actions ────────────────────────────────────────────────────────── */
+
+const POINT_PRESETS = [
+  { label: '+1h (4 pts)', pts: 4 },
+  { label: '+10h (40 pts)', pts: 40 },
+  { label: '+100h (400 pts)', pts: 400 },
+  { label: '+300h (1,200 pts)', pts: 1200 },
+];
+
+function PointsFormFields({
+  mode,
+  setMode,
+  pointsStr,
+  setPointsStr,
+  reason,
+  setReason,
+}: {
+  mode: 'add' | 'deduct' | 'set';
+  setMode: (m: 'add' | 'deduct' | 'set') => void;
+  pointsStr: string;
+  setPointsStr: (v: string) => void;
+  reason: string;
+  setReason: (v: string) => void;
+}) {
+  const ptsNum = Number(pointsStr);
+  const hoursStr = Number.isFinite(ptsNum) && pointsStr !== '' ? String(Math.round((ptsNum / POINTS_PER_HOUR) * 100) / 100) : '';
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Adjustment mode">
+        {(
+          [
+            ['add', 'Add points (+)'],
+            ['deduct', 'Deduct (−)'],
+            ['set', 'Set exact (=)'],
+          ] as const
+        ).map(([val, label]) => (
+          <button
+            key={val}
+            type="button"
+            role="radio"
+            aria-checked={mode === val}
+            onClick={() => setMode(val)}
+            className={cn(
+              'h-8 rounded-md border px-3 text-sm font-medium transition-colors',
+              mode === val ? 'border-accent bg-accent-soft text-ink' : 'border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === 'add' && (
+        <div className="flex flex-wrap gap-1.5">
+          {POINT_PRESETS.map((p) => (
+            <Button key={p.pts} type="button" size="sm" variant="ghost" onClick={() => setPointsStr(String(p.pts))}>
+              {p.label}
+            </Button>
+          ))}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label htmlFor="pts-amount" className="field-label">
+            Points <span className="font-normal text-ink-2">(1 pt = 15 min)</span>
+          </label>
+          <input
+            id="pts-amount"
+            type="number"
+            min={mode === 'set' ? 0 : 0.25}
+            max={1000000}
+            step="any"
+            className="field data"
+            value={pointsStr}
+            onChange={(e) => setPointsStr(e.target.value)}
+            required
+          />
+        </div>
+        <div>
+          <label htmlFor="pts-hours" className="field-label">
+            VM-hours <span className="font-normal text-ink-2">(1 h = 4 pts)</span>
+          </label>
+          <input
+            id="pts-hours"
+            type="number"
+            min={0}
+            max={250000}
+            step="any"
+            className="field data"
+            value={hoursStr}
+            onChange={(e) => {
+              const h = e.target.value;
+              if (h === '') setPointsStr('');
+              else setPointsStr(String(Math.round((Number(h) || 0) * POINTS_PER_HOUR * 100) / 100));
+            }}
+          />
+        </div>
+      </div>
+
+      <div>
+        <label htmlFor="pts-reason" className="field-label">
+          Note <span className="font-normal text-ink-2">(optional, saved in ledger & audit log)</span>
+        </label>
+        <input
+          id="pts-reason"
+          className="field"
+          maxLength={200}
+          placeholder="Extra lab practice hours"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </div>
+    </div>
+  );
+}
+
+function BulkPointsModal({ userids, onDone }: { userids: string[]; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<'add' | 'deduct' | 'set'>('add');
+  const [pointsStr, setPointsStr] = useState('40');
+  const [reason, setReason] = useState('');
+
+  const save = useMutation({
+    mutationFn: () =>
+      proxmoxApi.adjustStudentPoints(userids, {
+        mode,
+        points: Number(pointsStr),
+        reason: reason.trim() || undefined,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['students'] });
+      qc.invalidateQueries({ queryKey: ['labs'] });
+      setOpen(false);
+      onDone();
+    },
+  });
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) {
+          setMode('add');
+          setPointsStr('40');
+          setReason('');
+          save.reset();
+        }
+      }}
+      trigger={
+        <Button size="sm">
+          <Coins aria-hidden /> Points…
+        </Button>
+      }
+      title={`Adjust points for ${plural(userids.length, 'student')}`}
+    >
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <PointsFormFields
+          mode={mode}
+          setMode={setMode}
+          pointsStr={pointsStr}
+          setPointsStr={setPointsStr}
+          reason={reason}
+          setReason={setReason}
+        />
+        {save.isError && <Alert>{explain(save.error)}</Alert>}
+        <div className="flex justify-end gap-2">
+          <Dialog.Close asChild>
+            <Button type="button">Cancel</Button>
+          </Dialog.Close>
+          <Button type="submit" variant="primary" disabled={save.isPending || pointsStr === ''}>
+            {save.isPending && <Loader2 className="animate-spin" />}
+            Apply to {plural(userids.length, 'student')}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ManageStudentPoints({ s }: { s: Student }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<'add' | 'deduct' | 'set'>('add');
+  const [pointsStr, setPointsStr] = useState('40');
+  const [reason, setReason] = useState('');
+
+  const detail = useQuery({
+    queryKey: ['student-points', s.userid],
+    queryFn: () => proxmoxApi.studentPoints(s.userid),
+    enabled: open,
+  });
+
+  const save = useMutation({
+    mutationFn: () =>
+      proxmoxApi.adjustStudentPoints([s.userid], {
+        mode,
+        points: Number(pointsStr),
+        reason: reason.trim() || undefined,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['students'] });
+      qc.invalidateQueries({ queryKey: ['student-points', s.userid] });
+      qc.invalidateQueries({ queryKey: ['labs'] });
+      setReason('');
+    },
+  });
+
+  const cur = detail.data?.points ?? s.points;
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) {
+          setMode('add');
+          setPointsStr('40');
+          setReason('');
+          save.reset();
+        }
+      }}
+      trigger={
+        <Button variant="ghost" size="icon" aria-label={`Adjust points for ${s.username}`} title="Add or adjust points">
+          <Coins aria-hidden />
+        </Button>
+      }
+      title={`Points for ${s.username}`}
+    >
+      <div className="space-y-5">
+        {cur && (
+          <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-md border border-line bg-surface-2 px-3 py-2.5 text-sm">
+            <div>
+              <span className="text-ink-2">Balance: </span>
+              <strong className="data text-base font-semibold text-ink">{formatPoints(cur.points)} pts</strong>
+              <span className="data text-ink-2"> ({cur.hours_remaining} VM-hours)</span>
+            </div>
+            <span className="data text-xs text-ink-2">
+              Used {formatPoints(Math.round((cur.total_used_seconds / 900) * 100) / 100)} pts
+              {cur.running_vms > 0 && ` · ${cur.running_vms} VM running`}
+            </span>
+          </div>
+        )}
+
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          <PointsFormFields
+            mode={mode}
+            setMode={setMode}
+            pointsStr={pointsStr}
+            setPointsStr={setPointsStr}
+            reason={reason}
+            setReason={setReason}
+          />
+          {save.isError && <Alert>{explain(save.error)}</Alert>}
+          <div className="flex justify-end gap-2">
+            <Dialog.Close asChild>
+              <Button type="button">Close</Button>
+            </Dialog.Close>
+            <Button type="submit" variant="primary" disabled={save.isPending || pointsStr === ''}>
+              {save.isPending && <Loader2 className="animate-spin" />}
+              {mode === 'add' ? 'Add points' : mode === 'deduct' ? 'Deduct points' : 'Set balance'}
+            </Button>
+          </div>
+        </form>
+
+        {detail.data && detail.data.ledger.length > 0 && (
+          <div>
+            <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-2">Recent point history</h3>
+            <div className="max-h-44 overflow-y-auto rounded-md border border-line text-xs">
+              <table className="w-full text-left">
+                <thead className="sticky top-0 bg-surface-2 text-ink-2">
+                  <tr>
+                    <th className="px-2.5 py-1.5 font-medium">When</th>
+                    <th className="px-2.5 py-1.5 font-medium">Change</th>
+                    <th className="px-2.5 py-1.5 font-medium">Balance</th>
+                    <th className="px-2.5 py-1.5 font-medium">Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {detail.data.ledger.map((e) => (
+                    <tr key={e.id}>
+                      <td className="data whitespace-nowrap px-2.5 py-1.5 text-ink-2">
+                        {new Date(e.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}{' '}
+                        {new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </td>
+                      <td className={cn('data whitespace-nowrap px-2.5 py-1.5 font-medium', e.delta_points >= 0 ? 'text-ok' : 'text-danger')}>
+                        {e.delta_points >= 0 ? '+' : ''}
+                        {formatPoints(e.delta_points)}
+                      </td>
+                      <td className="data whitespace-nowrap px-2.5 py-1.5">{formatPoints(e.balance_after_points)}</td>
+                      <td className="px-2.5 py-1.5 text-ink-2">{e.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
 
 function ResetPassword({ s }: { s: Student }) {
   const [open, setOpen] = useState(false);

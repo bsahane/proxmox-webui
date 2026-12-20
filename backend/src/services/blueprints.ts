@@ -10,6 +10,7 @@ import type { NodeInfo, TemplateInfo } from './readiness.js';
 export interface Machine {
   name: string;
   template: number; // VMID of a Proxmox template; VM or CT comes from the template itself
+  template_name?: string | null; // optional name fallback when standalone nodes use different VMIDs
   ip: string | null; // null = boots unconfigured (configuring it is the exam task)
   cores: number;
   memory: number; // MiB
@@ -31,6 +32,8 @@ export interface BlueprintSpec {
   machines: Machine[];
   clone: 'linked' | 'full';
   autostop_minutes: number;
+  /** Course default VM-hours granted per machine in this blueprint (1 hour = 4 points; defaults to 300 h / 1,200 pts per VM). */
+  hours_per_vm?: number;
 }
 
 export interface Blueprint {
@@ -168,6 +171,7 @@ export function normalizeSpec(raw: any): BlueprintSpec {
     machines: (Array.isArray(raw?.machines) ? raw.machines : []).map((m: any) => ({
       name: str(m?.name).toLowerCase(),
       template: int(m?.template, NaN),
+      ...(str(m?.template_name) ? { template_name: str(m?.template_name) } : {}),
       ip: str(m?.ip) || null,
       cores: int(m?.cores, 1),
       memory: int(m?.memory, 1024),
@@ -175,6 +179,9 @@ export function normalizeSpec(raw: any): BlueprintSpec {
     })),
     clone: raw?.clone === 'full' ? 'full' : 'linked',
     autostop_minutes: int(raw?.autostop_minutes, 120),
+    ...(raw?.hours_per_vm !== undefined && raw?.hours_per_vm !== null && raw?.hours_per_vm !== ''
+      ? { hours_per_vm: int(raw.hours_per_vm, 300) }
+      : {}),
   };
 }
 
@@ -216,32 +223,68 @@ export function specErrors(s: BlueprintSpec): string[] {
     if (m.extra_disks.some((d) => !between(d, 1, 500))) e.push(`${who}: extra disks must be 1–500 GiB each.`);
   });
   if (!between(s.autostop_minutes, 15, 1440)) e.push('Auto-stop must be 15–1440 minutes.');
+  if (s.hours_per_vm !== undefined && !between(s.hours_per_vm, 1, 10_000)) {
+    e.push('Course hours per VM must be 1–10000 hours.');
+  }
   return e;
 }
 
-/** Problems found by comparing the spec with the templates that exist in Proxmox right now. */
+/** Match a blueprint machine's template on one specific node (by VMID first, then optional template_name). */
+export function matchTemplateOnNode(m: Pick<Machine, 'template' | 'template_name'>, nodeKey: string, templates: TemplateInfo[]): TemplateInfo | undefined {
+  const onNode = templates.filter((t) => t.node === nodeKey || (t.nodeSlug && t.nodeSlug === nodeKey) || (t.pveNode && t.pveNode === nodeKey));
+  const byVmid = onNode.find((t) => t.vmid === m.template);
+  if (byVmid) return byVmid;
+  if (m.template_name) {
+    const want = m.template_name.trim().toLowerCase();
+    return onNode.find((t) => t.name.trim().toLowerCase() === want);
+  }
+  return undefined;
+}
+
+/** Find any template across the fleet matching `m` (used for general template warnings). */
+export function matchAnyTemplate(m: Pick<Machine, 'template' | 'template_name'>, templates: TemplateInfo[]): TemplateInfo[] {
+  const byVmid = templates.filter((t) => t.vmid === m.template);
+  if (byVmid.length) return byVmid;
+  if (m.template_name) {
+    const want = m.template_name.trim().toLowerCase();
+    return templates.filter((t) => t.name.trim().toLowerCase() === want);
+  }
+  return [];
+}
+
+/** Problems found by comparing the spec with the templates that exist across registered Proxmox nodes right now. */
 export function templateWarnings(s: BlueprintSpec, templates: TemplateInfo[]): string[] {
   const w: string[] = [];
-  const byId = new Map(templates.map((t) => [t.vmid, t]));
-  const nodes = new Set<string>();
+  const nodeKeys = [...new Set(templates.map((t) => t.node))];
+  const touchedNodes = new Set<string>();
+
   for (const m of s.machines) {
-    const t = byId.get(m.template);
-    if (!t) {
-      w.push(`${m.name}: template ${m.template} doesn’t exist yet (or isn’t converted to a template).`);
+    const matches = matchAnyTemplate(m, templates);
+    if (!matches.length) {
+      const label = m.template_name ? `${m.template} (“${m.template_name}”)` : String(m.template);
+      w.push(`${m.name}: template ${label} doesn’t exist yet (or isn’t converted to a template).`);
       continue;
     }
-    nodes.add(t.node);
+    for (const t of matches) touchedNodes.add(t.node);
+    const t = matches[0];
     if (t.type === 'lxc' && m.extra_disks.length) w.push(`${m.name}: extra disks only apply to VMs; ${t.name} is a container.`);
-    if (t.type === 'qemu' && m.ip && t.cloudinit === false) w.push(`${m.name}: ${t.name} has no cloud-init drive, so its IP can’t be set.`);
-    if (t.type === 'lxc' && !t.linkedClone)
+    if (t.type === 'qemu' && m.ip && matches.some((x) => x.cloudinit === false))
+      w.push(`${m.name}: ${t.name} has no cloud-init drive, so its IP can’t be set.`);
+    if (t.type === 'lxc' && matches.some((x) => !x.linkedClone))
       w.push(
         t.placeholder
           ? `${m.name}: ${t.name} is a temporary container on storage without snapshots, so its lab can’t be provisioned. Replace it with a VM below.`
           : `${m.name}: ${t.name} is a container on storage without snapshots, so its lab can’t be provisioned (no Rebuild point). Use a VM, or move it to LVM-thin or ZFS.`,
       );
-    else if (s.clone === 'linked' && !t.linkedClone) w.push(`${m.name}: ${t.name}’s storage can’t make linked clones; each lab gets full copies.`);
+    else if (s.clone === 'linked' && matches.some((x) => !x.linkedClone))
+      w.push(`${m.name}: ${t.name}’s storage can’t make linked clones; each lab gets full copies.`);
   }
-  if (nodes.size > 1) w.push(`Templates are spread over ${[...nodes].join(', ')}; every machine of a lab must live on one node.`);
+
+  const anyCompleteNode =
+    s.machines.length > 0 && nodeKeys.some((nk) => s.machines.every((m) => Boolean(matchTemplateOnNode(m, nk, templates))));
+  if (!anyCompleteNode && touchedNodes.size > 1) {
+    w.push(`Templates are spread over ${[...touchedNodes].join(', ')}; every machine of a lab must live on one node.`);
+  }
   return w;
 }
 
@@ -249,18 +292,20 @@ export const labMemoryMiB = (s: BlueprintSpec) => s.machines.reduce((sum, m) => 
 
 /**
  * How many copies of this lab fit per node, running at once.
- * ponytail: memory only, ignores KSM/ballooning savings and disk; good enough to spot "this node fits 1".
+ * Respects `maxRamRatio` when present on registered nodes, while keeping raw memory counts for bare NodeInfo.
  */
 export function capacity(s: BlueprintSpec, templates: TemplateInfo[], nodes: NodeInfo[]) {
   const need = labMemoryMiB(s) * 1024 * 1024;
-  const byId = new Map(templates.map((t) => [t.vmid, t]));
-  return nodes.map((n) => ({
-    node: n.node,
-    online: n.status === 'online',
-    fitsNow: need ? Math.floor(Math.max(0, n.maxmem - n.mem) / need) : 0,
-    fitsEmpty: need ? Math.floor(n.maxmem / need) : 0,
-    templatesHere: s.machines.length > 0 && s.machines.every((m) => byId.get(m.template)?.node === n.node),
-  }));
+  return nodes.map((n) => {
+    const ceiling = Math.floor(n.maxmem * (n.maxRamRatio ?? 1));
+    return {
+      node: n.node,
+      online: n.status === 'online' && (n.schedState ?? 'online') === 'online',
+      fitsNow: need ? Math.floor(Math.max(0, ceiling - n.mem) / need) : 0,
+      fitsEmpty: need ? Math.floor(ceiling / need) : 0,
+      templatesHere: s.machines.length > 0 && s.machines.every((m) => Boolean(matchTemplateOnNode(m, n.node, templates))),
+    };
+  });
 }
 
 /* ── Storage ──────────────────────────────────────────────────────────── */

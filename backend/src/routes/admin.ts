@@ -2,11 +2,37 @@ import { Router, type Response } from 'express';
 import { requireAdmin, wrap } from '../middleware/admin.js';
 import { asAdmin, pveError } from '../services/proxmox.js';
 import { cancel, enqueue, getJob, listJobs, resume } from '../services/jobs.js';
-import { busyLabs, claimLabs, guestsByPool, insertLabs, labCount, lastStarted, listLabs, placeLabs, plannedMemory, setEndDate } from '../services/labs.js';
+import {
+  busyLabs,
+  claimLabs,
+  guestsByPool,
+  insertLabs,
+  labCount,
+  lastStarted,
+  listLabs,
+  plannedMemory,
+  selectNodesForLabs,
+  setEndDate,
+  setLabsPinned,
+} from '../services/labs.js';
 import { audit, listAudit } from '../services/audit.js';
-import { settings } from '../services/settings.js';
+import { autoscaleErrors, normalizeAutoscale, saveSettings, settings } from '../services/settings.js';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
-import { fixRole, fixZone, inventory, readiness } from '../services/readiness.js';
+import { fixRole, fixZone, fleetInventory, readiness } from '../services/readiness.js';
+import {
+  CONTROLLER_SHELL,
+  asNodeClient,
+  createNode,
+  deleteNode,
+  ensureNodeSdnZone,
+  getNode,
+  listNodes,
+  nodeDecryptedToken,
+  refreshNodeStatus,
+  toPublicNode,
+  updateNode,
+} from '../services/nodes.js';
+import { safeShutdownProxmoxNode, wakeProxmoxNode } from '../services/powerDrivers.js';
 import { PLACEHOLDER_PASSWORD, planPlaceholders } from '../services/placeholders.js';
 import {
   SLUG_RE, capacity, deleteBlueprint, getBlueprint, insertBlueprint, labMemoryMiB, listBlueprints, normalizeSpec, resolveLabNetwork, specErrors,
@@ -16,6 +42,21 @@ import {
   COHORT_RE, USERID_RE, createCohort, createStudents, deleteCohort, deleteStudent, listCohorts, listStudents,
   resetPassword, studentProblems, updateStudent, type NewStudent,
 } from '../services/students.js';
+import {
+  POINTS_PER_HOUR,
+  adjustStudentPoints,
+  courseBudgetSeconds,
+  deleteStudentPoints,
+  ensureStudentPoints,
+  getStudentPoints,
+  listPointLedger,
+  pointsToSeconds,
+  secondsToHours,
+  secondsToPoints,
+  setLabsQuota,
+  triggerPointsMeterNow,
+  type PointsAdjustMode,
+} from '../services/points.js';
 
 export const adminRouter = Router();
 
@@ -27,7 +68,7 @@ const pve = (res: Response) => asAdmin(res.locals as { ticket: string; csrf: str
 const session = (res: Response) => ({ username: res.locals.admin as string, ticket: res.locals.ticket as string, csrf: res.locals.csrf as string });
 
 adminRouter.get('/readiness', wrap(async (_req, res) => {
-  res.json(await readiness(pve(res)));
+  res.json(await readiness(pve(res), session(res)));
 }));
 
 const fixes = { role: fixRole, 'sdn-zone': fixZone } as const;
@@ -41,6 +82,178 @@ adminRouter.post('/readiness/:check/fix', wrap(async (req, res) => {
   await fixes[check](pve(res));
   await audit(res.locals.admin, 'readiness.fix', check);
   res.status(204).end();
+}));
+
+/* ── Proxmox Nodes & Autoscaling Policy ───────────────────────────────── */
+
+const nodeIdParam = (raw: string) => (/^\d{1,9}$/.test(raw) ? Number(raw) : null);
+
+adminRouter.get('/nodes', wrap(async (_req, res) => {
+  const [nodes, labs, blueprints, inv] = await Promise.all([
+    listNodes(),
+    listLabs(),
+    listBlueprints(),
+    fleetInventory(session(res)),
+  ]);
+  const labsByNode = new Map<number, { total: number; ready: number; provisioning: number }>();
+  for (const l of labs) {
+    if (!l.node_id) continue;
+    const cur = labsByNode.get(l.node_id) ?? { total: 0, ready: 0, provisioning: 0 };
+    cur.total++;
+    if (l.status === 'ready') cur.ready++;
+    if (l.status === 'provisioning') cur.provisioning++;
+    labsByNode.set(l.node_id, cur);
+  }
+  res.json({
+    nodes: nodes.map((n) => {
+      const live = inv.nodes.find((x) => x.nodeId === n.id);
+      const nodeTemplates = inv.templates.filter((t) => t.nodeId === n.id);
+      const readyBlueprints = blueprints
+        .filter((bp) => bp.spec.machines.length > 0 && bp.spec.machines.every((m) => nodeTemplates.some((t) => t.vmid === m.template || ((m as any).template_name && t.name === (m as any).template_name))))
+        .map((bp) => bp.slug);
+      return {
+        ...toPublicNode(n),
+        ...(live && {
+          cached_mem: live.mem,
+          cached_maxmem: live.maxmem || n.cached_maxmem,
+          cached_cpu: live.cpu,
+          cached_maxcpu: live.maxcpu || n.cached_maxcpu,
+        }),
+        labs: labsByNode.get(n.id) ?? { total: 0, ready: 0, provisioning: 0 },
+        templates_count: nodeTemplates.length,
+        ready_blueprints: readyBlueprints,
+      };
+    }),
+    waiting_labs: labs.filter((l) => l.status === 'waiting_for_node').length,
+    assigned_labs: labs.filter((l) => l.status === 'assigned').length,
+    autoscale: settings().autoscale,
+    controllerSetup: CONTROLLER_SHELL,
+  });
+}));
+
+adminRouter.post('/nodes', wrap(async (req, res) => {
+  try {
+    const created = await createNode(req.body ?? {});
+    await audit(res.locals.admin, 'node.create', created.slug, { host: created.host, port: created.port, priority: created.priority, isPrimary: created.is_primary });
+    res.status(201).json(toPublicNode(created));
+  } catch (e) {
+    res.status(400).json({ message: (e as Error).message });
+  }
+}));
+
+adminRouter.patch('/nodes/:id', wrap(async (req, res) => {
+  const id = nodeIdParam(req.params.id);
+  if (id === null) {
+    res.status(404).json({ message: 'No such Proxmox node.' });
+    return;
+  }
+  try {
+    const updated = await updateNode(id, req.body ?? {});
+    await audit(res.locals.admin, 'node.update', updated.slug, {
+      host: updated.host,
+      port: updated.port,
+      priority: updated.priority,
+      schedState: updated.sched_state,
+      powerDriver: updated.power_driver,
+      isPrimary: updated.is_primary,
+    });
+    res.json(toPublicNode(updated));
+  } catch (e) {
+    const msg = (e as Error).message;
+    res.status(msg === 'No such Proxmox node.' ? 404 : 400).json({ message: msg });
+  }
+}));
+
+adminRouter.post('/nodes/:id/probe', wrap(async (req, res) => {
+  const id = nodeIdParam(req.params.id);
+  const node = id !== null ? await getNode(id) : null;
+  if (!node) {
+    res.status(404).json({ message: 'No such Proxmox node.' });
+    return;
+  }
+  const refreshed = await refreshNodeStatus(node, session(res));
+  if (refreshed.power_state === 'online' && req.body?.ensureSdn) {
+    try {
+      await ensureNodeSdnZone(asNodeClient(refreshed, session(res)));
+    } catch (e) {
+      res.status(400).json({ message: pveError(e) });
+      return;
+    }
+  }
+  await audit(res.locals.admin, 'node.probe', refreshed.slug, { powerState: refreshed.power_state });
+  res.json(toPublicNode(refreshed));
+}));
+
+adminRouter.post('/nodes/:id/wake', wrap(async (req, res) => {
+  const id = nodeIdParam(req.params.id);
+  const node = id !== null ? await getNode(id) : null;
+  if (!node) {
+    res.status(404).json({ message: 'No such Proxmox node.' });
+    return;
+  }
+  try {
+    const woken = await wakeProxmoxNode(node);
+    await audit(res.locals.admin, 'node.wake', woken.slug, { driver: woken.power_driver });
+    res.json(toPublicNode(woken));
+  } catch (e) {
+    res.status(400).json({ message: (e as Error).message });
+  }
+}));
+
+adminRouter.post('/nodes/:id/shutdown', wrap(async (req, res) => {
+  const id = nodeIdParam(req.params.id);
+  const node = id !== null ? await getNode(id) : null;
+  if (!node) {
+    res.status(404).json({ message: 'No such Proxmox node.' });
+    return;
+  }
+  if (req.body?.drainFirst) {
+    try {
+      const drained = await updateNode(node.id, { schedState: 'draining' });
+      await audit(res.locals.admin, 'node.drain', drained.slug);
+      res.json({ message: `${drained.name} is now draining (no new labs will be placed here).`, node: toPublicNode(drained) });
+    } catch (e) {
+      res.status(400).json({ message: (e as Error).message });
+    }
+    return;
+  }
+  try {
+    const result = await safeShutdownProxmoxNode(node, { allowPinned: true });
+    await audit(res.locals.admin, 'node.shutdown', node.slug);
+    res.json({ message: result.message, node: toPublicNode(result.node) });
+  } catch (e) {
+    const msg = (e as Error).message;
+    res.status(/blocked|Primary/i.test(msg) ? 409 : 400).json({ message: msg });
+  }
+}));
+
+adminRouter.delete('/nodes/:id', wrap(async (req, res) => {
+  const id = nodeIdParam(req.params.id);
+  if (id === null) {
+    res.status(404).json({ message: 'No such Proxmox node.' });
+    return;
+  }
+  try {
+    const removed = await deleteNode(id);
+    await audit(res.locals.admin, 'node.delete', removed.slug, { host: removed.host });
+    res.status(204).end();
+  } catch (e) {
+    const msg = (e as Error).message;
+    const status = msg === 'No such Proxmox node.' ? 404 : /still hosts|Promote another/i.test(msg) ? 409 : 400;
+    res.status(status).json({ message: msg });
+  }
+}));
+
+adminRouter.put('/autoscale', wrap(async (req, res) => {
+  const autoscale = normalizeAutoscale(req.body);
+  const errors = autoscaleErrors(autoscale);
+  if (errors.length) {
+    res.status(400).json({ message: errors[0], errors });
+    return;
+  }
+  const saved = await saveSettings({ autoscale });
+  await audit(res.locals.admin, 'autoscale.update', null, { ...saved.autoscale });
+  res.json(saved.autoscale);
 }));
 
 /* ── Cohorts (Proxmox groups named cohort-<id>) ───────────────────────── */
@@ -90,17 +303,25 @@ async function findStudent(res: Response, userid: string) {
 }
 
 adminRouter.get('/students', wrap(async (_req, res) => {
-  res.json(await listStudents(pve(res)));
+  const students = await listStudents(pve(res));
+  const pointsByUser = await ensureStudentPoints(students.map((s) => s.userid));
+  res.json(students.map((s) => ({ ...s, points: pointsByUser.get(s.userid)! })));
 }));
 
 adminRouter.post('/students', wrap(async (req, res) => {
-  const { cohort, expire = 0, users } = req.body ?? {};
+  const { cohort, expire = 0, users, initialPoints } = req.body ?? {};
   if (!Array.isArray(users) || !users.length || users.length > MAX_IMPORT) {
     res.status(400).json({ message: `Send between 1 and ${MAX_IMPORT} students at a time.` });
     return;
   }
   if (!validExpire(expire)) {
     res.status(400).json({ message: 'Expiry must be a date or empty.' });
+    return;
+  }
+  const defaultPts = settings().defaultHoursPerVm * POINTS_PER_HOUR;
+  const startPts = initialPoints === undefined || initialPoints === null || initialPoints === '' ? defaultPts : Number(initialPoints);
+  if (!Number.isFinite(startPts) || startPts < 0 || startPts > 1_000_000) {
+    res.status(400).json({ message: 'Starting points must be between 0 and 1,000,000.' });
     return;
   }
   if (!(await listCohorts(pve(res))).some((c) => c.id === cohort)) {
@@ -128,8 +349,72 @@ adminRouter.post('/students', wrap(async (req, res) => {
   }
 
   const result = await createStudents(pve(res), cohort, expire, rows);
-  await audit(res.locals.admin, 'student.create', cohort, { created: result.created.map((c) => c.userid), failed: result.failed });
+  if (result.created.length) {
+    const startSec = pointsToSeconds(startPts);
+    await ensureStudentPoints(
+      result.created.map((c) => c.userid),
+      {
+        initialSecondsOverride: startSec,
+        actor: res.locals.admin,
+        reason: `Initial student allocation (${secondsToHours(startSec)}h · ${secondsToPoints(startSec)} pts)`,
+      },
+    );
+  }
+  await audit(res.locals.admin, 'student.create', cohort, {
+    created: result.created.map((c) => c.userid),
+    initialPoints: startPts,
+    failed: result.failed,
+  });
   res.status(201).json(result);
+}));
+
+adminRouter.get('/students/:userid/points', wrap(async (req, res) => {
+  const s = await findStudent(res, req.params.userid);
+  if (!s) return;
+  const [points, ledger] = await Promise.all([getStudentPoints(s.userid), listPointLedger(s.userid, 50)]);
+  res.json({ points, ledger });
+}));
+
+adminRouter.post('/students/points', wrap(async (req, res) => {
+  const { userids, mode, points: rawPoints, reason } = req.body ?? {};
+  if (!Array.isArray(userids) || !userids.length || userids.length > MAX_IMPORT) {
+    res.status(400).json({ message: `Pick between 1 and ${MAX_IMPORT} students.` });
+    return;
+  }
+  if (mode !== 'add' && mode !== 'deduct' && mode !== 'set') {
+    res.status(400).json({ message: 'Point adjustment mode must be add, deduct, or set.' });
+    return;
+  }
+  const pts = Number(rawPoints);
+  if (!Number.isFinite(pts) || pts < 0 || pts > 1_000_000 || ((mode === 'add' || mode === 'deduct') && pts <= 0)) {
+    res.status(400).json({ message: mode === 'set' ? 'Points must be between 0 and 1,000,000.' : 'Points to add or deduct must be greater than 0.' });
+    return;
+  }
+  const known = new Set((await listStudents(pve(res))).map((s) => s.userid));
+  const targets = [...new Set(userids.map(String))].filter((id) => known.has(id));
+  if (!targets.length) {
+    res.status(404).json({ message: 'None of the selected users is a student here.' });
+    return;
+  }
+  const sec = pointsToSeconds(pts);
+  const label = mode === 'add' ? `+${pts} pts` : mode === 'deduct' ? `-${pts} pts` : `set to ${pts} pts`;
+  const note = typeof reason === 'string' && reason.trim() ? reason.trim() : `Admin adjustment (${label})`;
+  const updated = await adjustStudentPoints({
+    userids: targets,
+    mode: mode as PointsAdjustMode,
+    seconds: sec,
+    reason: note,
+    actor: res.locals.admin,
+  });
+  triggerPointsMeterNow();
+  await audit(res.locals.admin, 'student.points', targets.length === 1 ? targets[0] : `${targets.length} students`, {
+    mode,
+    points: pts,
+    hours: secondsToHours(sec),
+    reason: note,
+    users: targets,
+  });
+  res.json({ updated });
 }));
 
 adminRouter.patch('/students', wrap(async (req, res) => {
@@ -193,6 +478,7 @@ adminRouter.delete('/students/:userid', wrap(async (req, res) => {
     return;
   }
   await deleteStudent(pve(res), s.userid);
+  await deleteStudentPoints(s.userid);
   await audit(res.locals.admin, 'student.delete', s.userid);
   res.status(204).end();
 }));
@@ -223,7 +509,7 @@ adminRouter.get('/blueprints', wrap(async (_req, res) => {
 /** Dry run for the editor: structural errors, live template warnings and per-node capacity. Saves nothing. */
 adminRouter.post('/blueprints/check', wrap(async (req, res) => {
   const spec = normalizeSpec(req.body?.spec);
-  const { templates, nodes } = await inventory(pve(res));
+  const { templates, nodes } = await fleetInventory(session(res));
   res.json({
     errors: specErrors(spec),
     warnings: templateWarnings(spec, templates),
@@ -313,7 +599,21 @@ adminRouter.delete('/blueprints/:id', wrap(async (req, res) => {
 
 /* ── Labs (a blueprint cloned for one student) ────────────────────────── */
 
-const LAB_ACTIONS = { destroy: 'Delete', reprovision: 'Re-provision', start: 'Start', stop: 'Stop', rebuild: 'Rebuild', autostop: 'Auto-stop', setEnd: 'End date' } as const;
+const LAB_ACTIONS = {
+  destroy: 'Delete',
+  reprovision: 'Re-provision',
+  prewarm: 'Pre-warm',
+  reclaim: 'Reclaim to on-demand',
+  start: 'Start',
+  stop: 'Stop',
+  rebuild: 'Rebuild',
+  autostop: 'Auto-stop',
+  setEnd: 'End date',
+  pin: 'Pin',
+  unpin: 'Unpin',
+  grantPoints: 'Grant points',
+  setQuota: 'Lab point quota',
+} as const;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const MAX_END_DAYS = 2 * 365;
 
@@ -328,31 +628,86 @@ function readEndsAt(raw: unknown): Date | null | { error: string } {
 }
 const isError = (v: unknown): v is { error: string } => typeof v === 'object' && v !== null && 'error' in v;
 
+/** Query guestsByPool across every online registered node so multi-node labs show live machines. */
+async function fleetGuestsByNodeAndPool(res: Response) {
+  const nodes = await listNodes();
+  const byNodeId = new Map<number, Map<string, any[]>>();
+  if (!nodes.length) {
+    byNodeId.set(0, await guestsByPool(pve(res)));
+    return { nodes, byNodeId };
+  }
+  await Promise.all(
+    nodes.map(async (n) => {
+      if (n.power_state !== 'online') return;
+      try {
+        const api = asNodeClient(n, session(res), 10_000);
+        byNodeId.set(n.id, await guestsByPool(api));
+      } catch {
+        /* node temporarily unreachable */
+      }
+    }),
+  );
+  return { nodes, byNodeId };
+}
+
 adminRouter.get('/labs', wrap(async (_req, res) => {
-  const [labs, pools, students] = await Promise.all([listLabs(), guestsByPool(pve(res)), listStudents(pve(res))]);
+  const [labs, { nodes, byNodeId }, students] = await Promise.all([listLabs(), fleetGuestsByNodeAndPool(res), listStudents(pve(res))]);
+  const pointsByUser = await ensureStudentPoints(labs.map((l) => l.username));
+  const primary = nodes.find((n) => n.is_primary);
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const cohorts = new Map(students.map((s) => [s.userid, s.cohort]));
-  const vmids = [...pools.values()].flat().map((g) => g.vmid);
-  const stops = new Map((await AutoStopScheduleModel.getPendingFor(vmids)).map((s) => [s.vmid, new Date(s.stop_at).getTime()]));
+
+  const allGuests: { nodeSlug: string; vmid: number }[] = [];
+  for (const [nid, pools] of byNodeId) {
+    const slug = nodeById.get(nid)?.slug ?? 'primary';
+    for (const gs of pools.values()) for (const g of gs) allGuests.push({ nodeSlug: slug, vmid: g.vmid });
+  }
+  const vmids = [...new Set(allGuests.map((g) => g.vmid))];
+  const stops = new Map(
+    (await AutoStopScheduleModel.getPendingFor(vmids)).map((s) => [`${s.node_slug}:${s.vmid}`, new Date(s.stop_at).getTime()]),
+  );
+
   res.json(
     labs.map(({ spec, ...l }) => {
-      const guests = pools.get(l.pool) ?? [];
-      const due = guests.map((g) => stops.get(g.vmid)).filter((t): t is number => t !== undefined);
+      const targetNodeId = l.node_id ?? (l.status !== 'assigned' && l.status !== 'waiting_for_node' ? (primary?.id ?? 0) : null);
+      const targetSlug = (targetNodeId ? nodeById.get(targetNodeId)?.slug : null) ?? 'primary';
+      const pools = targetNodeId !== null ? byNodeId.get(targetNodeId) : undefined;
+      const guests = pools?.get(l.pool) ?? [];
+      const due = guests.map((g) => stops.get(`${targetSlug}:${g.vmid}`)).filter((t): t is number => t !== undefined);
       const resolved = resolveLabNetwork(spec, l.subnet_index);
       const ipByName = new Map(resolved.machines.map((m) => [m.name, m.ip]));
+      const quotaSec = l.quota_seconds !== null && l.quota_seconds !== undefined ? Number(l.quota_seconds) : null;
+      const usedSec = Math.max(0, Number(l.used_seconds) || 0);
+      const userPts = pointsByUser.get(l.username);
       return {
         ...l,
+        quota_seconds: quotaSec,
+        quota_points: quotaSec !== null ? secondsToPoints(quotaSec) : null,
+        used_seconds: usedSec,
+        used_points: secondsToPoints(usedSec),
+        course_hours_per_vm: spec.hours_per_vm ?? settings().defaultHoursPerVm,
+        course_points: secondsToPoints(courseBudgetSeconds(spec)),
+        student_points: userPts?.points ?? 0,
+        student_balance_seconds: userPts?.balance_seconds ?? 0,
         network: resolved.network,
         cohort: cohorts.get(l.username) ?? null,
         autostop_at: due.length ? new Date(Math.min(...due)).toISOString() : null,
         machines: guests
-          .map(({ vmid, name, type, status, node }) => ({ vmid, name, type, status, node, ip: ipByName.get(name) ?? null }))
+          .map(({ vmid, name, type, status }) => ({
+            vmid,
+            name,
+            type,
+            status,
+            node: targetSlug,
+            ip: ipByName.get(name) ?? null,
+          }))
           .sort((a, b) => a.vmid - b.vmid),
       };
     }),
   );
 }));
 
-/** Ready labs nobody has started for `days` days (or ever), for reclaiming. */
+/** Ready labs nobody has started for `days` days (or ever) across all online nodes, for reclaiming. */
 adminRouter.get('/labs/idle', wrap(async (req, res) => {
   const days = Number(req.query.days ?? 14);
   if (!Number.isInteger(days) || days < 1 || days > 365) {
@@ -360,7 +715,23 @@ adminRouter.get('/labs/idle', wrap(async (req, res) => {
     return;
   }
   const labs = (await listLabs()).filter((l) => l.status === 'ready');
-  const last = await lastStarted(pve(res), labs.map((l) => l.pool));
+  const nodes = await listNodes();
+  const primary = nodes.find((n) => n.is_primary);
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const last = new Map<string, number | null>();
+
+  const byNode = new Map<number, string[]>();
+  for (const l of labs) {
+    const nid = l.node_id ?? primary?.id ?? 0;
+    byNode.set(nid, [...(byNode.get(nid) ?? []), l.pool]);
+  }
+  for (const [nid, pools] of byNode) {
+    const reg = nodeById.get(nid);
+    const api = reg ? asNodeClient(reg, session(res), 15_000) : pve(res);
+    const resMap = await lastStarted(api, pools);
+    for (const [pool, ts] of resMap) last.set(pool, ts);
+  }
+
   const cutoff = Date.now() - days * 86_400_000;
   res.json(
     labs
@@ -370,9 +741,24 @@ adminRouter.get('/labs/idle', wrap(async (req, res) => {
   );
 }));
 
-/** Assign a blueprint to students (or a whole cohort): reserve a lab per student, then provision them in one job. */
+/**
+ * Assign a blueprint to students (or a cohort).
+ * Defaults to `onDemand = true` (reserves `status = 'assigned'` rows immediately with 0 VMs cloned;
+ * machines materialize onto any online node when the student clicks Launch Lab).
+ * Pass `onDemand = false` to pre-provision immediately onto online nodes in a background job.
+ */
 adminRouter.post('/labs', wrap(async (req, res) => {
-  const { blueprintId: rawId, users, cohort, endsAt: rawEnd } = req.body ?? {};
+  const {
+    blueprintId: rawId,
+    users,
+    cohort,
+    endsAt: rawEnd,
+    onDemand = true,
+    pinned = false,
+    pointsMode = 'ensure_course',
+    points: rawPoints,
+    labQuotaPoints,
+  } = req.body ?? {};
   const endsAt = readEndsAt(rawEnd);
   if (isError(endsAt)) {
     res.status(400).json({ message: endsAt.error });
@@ -382,6 +768,25 @@ adminRouter.post('/labs', wrap(async (req, res) => {
   if (!bp) {
     res.status(400).json({ message: 'Pick a blueprint.' });
     return;
+  }
+  if (!['ensure_course', 'add', 'set', 'none'].includes(pointsMode)) {
+    res.status(400).json({ message: 'Invalid points allocation mode.' });
+    return;
+  }
+  const defaultCoursePts = secondsToPoints(courseBudgetSeconds(bp.spec));
+  const grantPts = rawPoints === undefined || rawPoints === null || rawPoints === '' ? defaultCoursePts : Number(rawPoints);
+  if (pointsMode !== 'none' && (!Number.isFinite(grantPts) || grantPts < 0 || grantPts > 1_000_000)) {
+    res.status(400).json({ message: 'Course points must be between 0 and 1,000,000.' });
+    return;
+  }
+  let quotaSeconds: number | null = null;
+  if (labQuotaPoints !== undefined && labQuotaPoints !== null && labQuotaPoints !== '') {
+    const qp = Number(labQuotaPoints);
+    if (!Number.isFinite(qp) || qp <= 0 || qp > 1_000_000) {
+      res.status(400).json({ message: 'Lab point cap must be greater than 0 (or empty for no separate cap).' });
+      return;
+    }
+    quotaSeconds = pointsToSeconds(qp);
   }
   const students = await listStudents(pve(res));
   let targets: string[];
@@ -405,23 +810,75 @@ adminRouter.post('/labs', wrap(async (req, res) => {
     res.status(400).json({ message: `The blueprint has problems: ${errors[0]}` });
     return;
   }
-  const { templates, nodes } = await inventory(pve(res));
-  let placement: string[];
+
+  const applyAssignmentPoints = async (assignedUsers: string[]) => {
+    if (pointsMode === 'none' || !assignedUsers.length) return;
+    await adjustStudentPoints({
+      userids: assignedUsers,
+      mode: pointsMode === 'ensure_course' ? 'ensure_min' : pointsMode,
+      seconds: pointsToSeconds(grantPts),
+      reason: `Course lab assigned: ${bp.name} (${bp.slug})`,
+      actor: res.locals.admin,
+    });
+  };
+
+  if (onDemand) {
+    const { ids, skipped } = await insertLabs(
+      bp,
+      targets.map((userid) => ({ userid, node: null, nodeId: null })),
+      endsAt,
+      { status: 'assigned', pinned: Boolean(pinned), quotaSeconds },
+    );
+    if (!ids.length) {
+      res.status(409).json({ message: 'Every selected student already has this blueprint.', skipped });
+      return;
+    }
+    const assignedUsers = targets.filter((u) => !skipped.includes(u));
+    await applyAssignmentPoints(assignedUsers);
+    await audit(res.locals.admin, 'lab.assign', bp.slug, {
+      users: assignedUsers,
+      mode: 'on_demand',
+      pointsMode,
+      ...(pointsMode !== 'none' && { points: grantPts }),
+      ...(quotaSeconds !== null && { labQuotaPoints: secondsToPoints(quotaSeconds) }),
+      ...(endsAt && { endsAt }),
+    });
+    res.status(201).json({ jobId: null, onDemand: true, created: ids.length, skipped });
+    return;
+  }
+
+  const { templates, nodes } = await fleetInventory(session(res));
+  let placements;
   try {
-    placement = placeLabs(targets.length, bp.spec, templates, nodes, await plannedMemory());
+    placements = selectNodesForLabs(targets.length, bp.spec, templates, nodes, await plannedMemory()).placements;
   } catch (e) {
     res.status(400).json({ message: (e as Error).message });
     return;
   }
-  const { ids, skipped } = await insertLabs(bp, targets.map((userid, i) => ({ userid, node: placement[i] })), endsAt);
+  const { ids, skipped } = await insertLabs(
+    bp,
+    targets.map((userid, i) => ({ userid, node: placements[i].pveNode, nodeId: placements[i].nodeId })),
+    endsAt,
+    { status: 'provisioning', pinned: Boolean(pinned), quotaSeconds },
+  );
   if (!ids.length) {
     res.status(409).json({ message: 'Every selected student already has this blueprint.', skipped });
     return;
   }
+  const assignedUsers = targets.filter((u) => !skipped.includes(u));
+  await applyAssignmentPoints(assignedUsers);
   const jobId = await enqueue('provision', { labIds: ids, summary: `${bp.slug} for ${plural(ids.length, 'student')}` }, session(res));
   await claimLabs(ids, jobId);
-  await audit(res.locals.admin, 'lab.assign', bp.slug, { users: targets.filter((u) => !skipped.includes(u)), jobId, ...(endsAt && { endsAt }) });
-  res.status(202).json({ jobId, created: ids.length, skipped });
+  await audit(res.locals.admin, 'lab.assign', bp.slug, {
+    users: assignedUsers,
+    mode: 'preprovision',
+    jobId,
+    pointsMode,
+    ...(pointsMode !== 'none' && { points: grantPts }),
+    ...(quotaSeconds !== null && { labQuotaPoints: secondsToPoints(quotaSeconds) }),
+    ...(endsAt && { endsAt }),
+  });
+  res.status(202).json({ jobId, onDemand: false, created: ids.length, skipped });
 }));
 
 const MAX_AUTOSTOP_MINUTES = 24 * 60;
@@ -443,7 +900,6 @@ adminRouter.post('/labs/actions', wrap(async (req, res) => {
   }
   const verb = LAB_ACTIONS[action as keyof typeof LAB_ACTIONS];
 
-  // An end date is just a row change, applied at once to labs in any state; the scheduler acts on it.
   if (action === 'setEnd') {
     const endsAt = readEndsAt(rawEnd);
     if (isError(endsAt)) {
@@ -455,13 +911,130 @@ adminRouter.post('/labs/actions', wrap(async (req, res) => {
     res.json({ labs: labs.length, endsAt });
     return;
   }
-  // Class actions touch only machines, never the lab itself, so they skip unfinished labs instead of
-  // waiting on them, and they don't lock labs: jobs run one at a time, so Rebuild then Start queue in order.
+
+  if (action === 'pin' || action === 'unpin') {
+    const pinned = action === 'pin';
+    await setLabsPinned(ids, pinned);
+    await audit(res.locals.admin, `lab.${action}`, labs.map((l) => l.pool).join(','));
+    res.json({ labs: labs.length, pinned });
+    return;
+  }
+
+  if (action === 'setQuota') {
+    const { quotaPoints, resetUsed } = req.body ?? {};
+    let quotaSec: number | null = null;
+    if (quotaPoints !== null && quotaPoints !== undefined && quotaPoints !== '') {
+      const qp = Number(quotaPoints);
+      if (!Number.isFinite(qp) || qp < 0 || qp > 1_000_000) {
+        res.status(400).json({ message: 'Lab point cap must be between 0 and 1,000,000 (or empty to remove cap).' });
+        return;
+      }
+      quotaSec = pointsToSeconds(qp);
+    }
+    await setLabsQuota(ids, quotaSec, Boolean(resetUsed));
+    triggerPointsMeterNow();
+    await audit(res.locals.admin, 'lab.quota', labs.map((l) => l.pool).join(','), {
+      quotaPoints: quotaSec !== null ? secondsToPoints(quotaSec) : null,
+      resetUsed: Boolean(resetUsed),
+    });
+    res.json({ labs: labs.length, quotaPoints: quotaSec !== null ? secondsToPoints(quotaSec) : null });
+    return;
+  }
+
+  if (action === 'grantPoints') {
+    const { pointsMode = 'add', points: rawPts, reason } = req.body ?? {};
+    if (!['add', 'deduct', 'set', 'ensure_course'].includes(pointsMode)) {
+      res.status(400).json({ message: 'Points mode must be add, deduct, set, or ensure_course.' });
+      return;
+    }
+    const targetPools = labs.map((l) => l.pool).join(',');
+    if (pointsMode === 'ensure_course') {
+      const minByUser = new Map<string, number>();
+      for (const l of labs) {
+        minByUser.set(l.username, (minByUser.get(l.username) ?? 0) + courseBudgetSeconds(l.spec));
+      }
+      for (const [userid, sec] of minByUser) {
+        await adjustStudentPoints({
+          userids: [userid],
+          mode: 'ensure_min',
+          seconds: sec,
+          reason: typeof reason === 'string' && reason.trim() ? reason.trim() : 'Course lab point budget restored',
+          actor: res.locals.admin,
+        });
+      }
+      triggerPointsMeterNow();
+      await audit(res.locals.admin, 'lab.points', targetPools, { mode: 'ensure_course', students: minByUser.size });
+      res.json({ labs: labs.length, students: minByUser.size });
+      return;
+    }
+
+    const pts = Number(rawPts);
+    if (!Number.isFinite(pts) || pts < 0 || pts > 1_000_000 || ((pointsMode === 'add' || pointsMode === 'deduct') && pts <= 0)) {
+      res.status(400).json({ message: pointsMode === 'set' ? 'Points must be 0–1,000,000.' : 'Points must be greater than 0.' });
+      return;
+    }
+    const uniqueUsers = [...new Set(labs.map((l) => l.username))];
+    const note =
+      typeof reason === 'string' && reason.trim()
+        ? reason.trim()
+        : `Lab points ${pointsMode === 'add' ? `+${pts}` : pointsMode === 'deduct' ? `-${pts}` : `set to ${pts}`}`;
+    const updated = await adjustStudentPoints({
+      userids: uniqueUsers,
+      mode: pointsMode as PointsAdjustMode,
+      seconds: pointsToSeconds(pts),
+      reason: note,
+      actor: res.locals.admin,
+      labId: labs.length === 1 ? labs[0].id : null,
+    });
+    triggerPointsMeterNow();
+    await audit(res.locals.admin, 'lab.points', targetPools, { mode: pointsMode, points: pts, students: updated.length, reason: note });
+    res.json({ labs: labs.length, students: updated.length });
+    return;
+  }
+
+  if (action === 'prewarm') {
+    const targets = labs.filter((l) => l.status === 'assigned' || l.status === 'waiting_for_node' || l.status === 'failed');
+    if (!targets.length) {
+      res.status(409).json({ message: 'All selected labs are already provisioned on a node.' });
+      return;
+    }
+    const busy = await busyLabs(targets.map((l) => l.id));
+    if (busy.length) {
+      res.status(409).json({ message: `${plural(busy.length, 'lab')} already belong to a running job.` });
+      return;
+    }
+    const tIds = targets.map((l) => l.id);
+    const jobId = await enqueue('provision', { labIds: tIds, summary: `Pre-warm ${plural(tIds.length, 'lab')}` }, session(res));
+    await claimLabs(tIds, jobId);
+    await audit(res.locals.admin, 'lab.prewarm', targets.map((l) => l.pool).join(','), { jobId });
+    res.status(202).json({ jobId, skipped: labs.length - targets.length });
+    return;
+  }
+
+  if (action === 'reclaim') {
+    const targets = labs.filter((l) => l.status === 'ready' || l.status === 'failed');
+    if (!targets.length) {
+      res.status(409).json({ message: 'None of the selected labs has machines on a node to reclaim.' });
+      return;
+    }
+    const busy = await busyLabs(targets.map((l) => l.id));
+    if (busy.length) {
+      res.status(409).json({ message: `${plural(busy.length, 'lab')} still belong to a running or paused job.` });
+      return;
+    }
+    const tIds = targets.map((l) => l.id);
+    const jobId = await enqueue('reclaim', { labIds: tIds, summary: `Reclaim ${plural(tIds.length, 'lab')} to on-demand` }, session(res));
+    await claimLabs(tIds, jobId);
+    await audit(res.locals.admin, 'lab.reclaim', targets.map((l) => l.pool).join(','), { jobId });
+    res.status(202).json({ jobId, skipped: labs.length - targets.length });
+    return;
+  }
+
   if (action !== 'destroy' && action !== 'reprovision') {
     const ready = labs.filter((l) => l.status === 'ready');
     const skipped = labs.length - ready.length;
     if (!ready.length) {
-      res.status(409).json({ message: 'None of those labs is ready yet.' });
+      res.status(409).json({ message: 'None of those labs is ready yet (pre-warm or launch on-demand labs first).' });
       return;
     }
     const target = ready.map((l) => l.pool).join(',');
@@ -471,17 +1044,36 @@ adminRouter.post('/labs/actions', wrap(async (req, res) => {
         res.status(400).json({ message: `Auto-stop takes 1 to ${MAX_AUTOSTOP_MINUTES} minutes.` });
         return;
       }
-      if (!settings().apiToken) {
-        res.status(503).json({ message: 'Auto-stop needs an API token. Add one under Settings.' });
+      const { nodes, byNodeId } = await fleetGuestsByNodeAndPool(res);
+      if (!settings().apiToken && !nodes.some((n) => Boolean(nodeDecryptedToken(n)))) {
+        res.status(503).json({ message: 'Auto-stop needs an API token under Admin → Nodes or Settings.' });
         return;
       }
-      const pools = await guestsByPool(pve(res));
+      const primary = nodes.find((n) => n.is_primary);
+      const nodeById = new Map(nodes.map((n) => [n.id, n]));
       const stopAt = new Date(Date.now() + mins * 60_000);
-      const guests = ready.flatMap((l) => pools.get(l.pool) ?? []);
-      for (const g of guests)
-        await AutoStopScheduleModel.create({ vmid: g.vmid, node_name: g.node, vm_name: g.name, vm_type: g.type, stop_at: stopAt, created_by: res.locals.admin });
+      let machineCount = 0;
+      for (const l of ready) {
+        const nid = l.node_id ?? primary?.id ?? 0;
+        const reg = nodeById.get(nid);
+        const slug = reg?.slug ?? 'primary';
+        const guests = byNodeId.get(nid)?.get(l.pool) ?? [];
+        for (const g of guests) {
+          await AutoStopScheduleModel.create({
+            vmid: g.vmid,
+            node_id: reg?.id ?? null,
+            node_slug: slug,
+            node_name: g.node,
+            vm_name: g.name,
+            vm_type: g.type,
+            stop_at: stopAt,
+            created_by: res.locals.admin,
+          });
+          machineCount++;
+        }
+      }
       await audit(res.locals.admin, 'lab.autostop', target, { minutes: mins });
-      res.json({ machines: guests.length, stopAt, skipped });
+      res.json({ machines: machineCount, stopAt, skipped });
       return;
     }
     const jobId = await enqueue(action, { labIds: ready.map((l) => l.id), summary: `${verb} ${plural(ready.length, 'lab')}` }, session(res));

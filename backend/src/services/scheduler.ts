@@ -1,49 +1,61 @@
 import cron from 'node-cron';
-import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
-import { asToken, pveError, shutdownVm } from './proxmox.js';
+import { AutoStopScheduleModel, type AutoStopSchedule } from '../models/AutoStopSchedule.js';
+import { pveError, shutdownVmOn } from './proxmox.js';
+import { asNodeToken, getNode, getNodeBySlug, getPrimaryNode, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
 import { logger } from '../utils/logger.js';
 import { config } from '../config/index.js';
-import { settings } from './settings.js';
 import { proposeJob } from './jobs.js';
 import { audit } from './audit.js';
 import { END_GRACE_DAYS, claimLabs, endedLabs, expiredLabs, guestsByPool, tagged } from './labs.js';
 
 let schedulerTask: cron.ScheduledTask | null = null;
 
-async function stopVM(node: string, vmid: number, type: 'qemu' | 'lxc'): Promise<boolean> {
+async function resolveScheduleNode(s: Pick<AutoStopSchedule, 'node_id' | 'node_slug' | 'node_name'>): Promise<ProxmoxNode | null> {
+  if (s.node_id) {
+    const byId = await getNode(s.node_id);
+    if (byId) return byId;
+  }
+  if (s.node_slug) {
+    const bySlug = await getNodeBySlug(s.node_slug);
+    if (bySlug) return bySlug;
+  }
+  const all = await listNodes();
+  return all.find((n) => n.pve_node === s.node_name) ?? getPrimaryNode();
+}
+
+async function stopVM(schedule: AutoStopSchedule): Promise<boolean> {
   try {
-    await shutdownVm(node, type, vmid);
-    logger.info(`Shutdown sent to ${type} ${vmid} on ${node}`);
+    const node = await resolveScheduleNode(schedule);
+    if (!node || !nodeDecryptedToken(node)) return false;
+    if (node.power_state === 'offline') return true; // host is already powered off
+    const api = asNodeToken(node);
+    await shutdownVmOn(api, schedule.node_name || node.pve_node, schedule.vm_type, schedule.vmid);
+    logger.info(`Shutdown sent to ${schedule.vm_type} ${schedule.vmid} on ${node.slug} (${schedule.node_name})`);
     return true;
   } catch (error: any) {
-    logger.error(`Failed to stop VM ${vmid}: ${error.response?.status ?? ''} ${error.message}`);
+    logger.error(`Failed to stop VM ${schedule.vmid}: ${error.response?.status ?? ''} ${error.message}`);
     return false;
   }
 }
 
-// Process pending schedules
+// Process pending schedules across all registered nodes
 async function processPendingSchedules() {
-  if (!settings().apiToken) return; // admin hasn't set a token yet; keep schedules pending
   try {
     const pendingSchedules = await AutoStopScheduleModel.getPendingSchedules();
+    if (pendingSchedules.length === 0) return;
 
-    if (pendingSchedules.length === 0) {
-      return;
-    }
+    const nodes = await listNodes();
+    if (!nodes.some((n) => Boolean(nodeDecryptedToken(n)))) return; // no node token set yet; keep schedules pending
 
     logger.info(`Processing ${pendingSchedules.length} pending auto-stop schedule(s)`);
 
     for (const schedule of pendingSchedules) {
       try {
         logger.info(
-          `Executing auto-stop for VM ${schedule.vmid} (${schedule.vm_name}) on node ${schedule.node_name}`
+          `Executing auto-stop for VM ${schedule.vmid} (${schedule.vm_name}) on ${schedule.node_slug || schedule.node_name}`,
         );
 
-        const success = await stopVM(
-          schedule.node_name,
-          schedule.vmid,
-          schedule.vm_type
-        );
+        const success = await stopVM(schedule);
 
         if (success) {
           await AutoStopScheduleModel.markAsExecuted(schedule.id);
@@ -51,15 +63,12 @@ async function processPendingSchedules() {
         } else {
           await AutoStopScheduleModel.markAsFailed(
             schedule.id,
-            'Failed to send shutdown command to Proxmox'
+            'Failed to send shutdown command to Proxmox (missing token or unreachable node)',
           );
         }
       } catch (error: any) {
         logger.error(`Error processing schedule ${schedule.id}`, error);
-        await AutoStopScheduleModel.markAsFailed(
-          schedule.id,
-          error.message || 'Unknown error'
-        );
+        await AutoStopScheduleModel.markAsFailed(schedule.id, error.message || 'Unknown error');
       }
     }
   } catch (error) {
@@ -69,35 +78,51 @@ async function processPendingSchedules() {
 
 /* ── Lab end dates ───────────────────────────────────────────────────── */
 
-// A shutdown takes up to 2 min (then a hard stop), and a guest keeps reporting "running" meanwhile:
-// don't send it again every tick. Memory only; a restart just sends one more.
 const RESEND_MS = 5 * 60_000;
-const shutdownSent = new Map<number, number>();
+const shutdownSent = new Map<string, number>();
 export const SYSTEM_ACTOR = 'Exam Lab (end dates)';
 
-/** Every tick: turn off machines of labs past their end date; after the grace period, propose deleting them. */
+/** Every tick: turn off machines of labs past their end date across all nodes; after grace, propose deleting them. */
 async function processEndedLabs() {
   try {
     const labs = await endedLabs();
     if (!labs.length) return;
     const { toStop, toDelete } = expiredLabs(labs, Date.now(), END_GRACE_DAYS);
 
-    // Stopping uses the auto-stop token (VM.PowerMgmt, plus VM.Audit to see the machines). No token: the Overview warns.
-    const api = asToken();
-    if (api && toStop.length) {
-      const pools = await guestsByPool(api);
+    if (toStop.length) {
+      const nodes = await listNodes();
+      const primary = nodes.find((n) => n.is_primary);
+      const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+      const byNode = new Map<number, typeof toStop>();
       for (const lab of toStop) {
-        const guests = pools.get(lab.pool) ?? [];
-        // Only machines Exam Lab created; anything else in the pool is left alone.
-        for (const g of guests.filter((x) => x.status === 'running' && tagged(x))) {
-          if (Date.now() - (shutdownSent.get(g.vmid) ?? 0) < RESEND_MS) continue;
-          shutdownSent.set(g.vmid, Date.now());
-          try {
-            await shutdownVm(g.node, g.type, g.vmid);
-            logger.info(`Lab ${lab.pool} has ended: shutdown sent to ${g.name} (${g.vmid})`);
-          } catch (e) {
-            logger.error(`Lab ${lab.pool} has ended, but ${g.name} (${g.vmid}) didn't accept a shutdown: ${pveError(e)}`);
+        const nid = (lab as any).node_id ?? primary?.id;
+        if (!nid) continue;
+        byNode.set(nid, [...(byNode.get(nid) ?? []), lab]);
+      }
+
+      for (const [nid, nodeLabs] of byNode) {
+        const node = nodeById.get(nid);
+        if (!node || !nodeDecryptedToken(node) || node.power_state !== 'online') continue;
+        try {
+          const api = asNodeToken(node);
+          const pools = await guestsByPool(api);
+          for (const lab of nodeLabs) {
+            const guests = pools.get(lab.pool) ?? [];
+            for (const g of guests.filter((x) => x.status === 'running' && tagged(x))) {
+              const key = `${node.slug}:${g.vmid}`;
+              if (Date.now() - (shutdownSent.get(key) ?? 0) < RESEND_MS) continue;
+              shutdownSent.set(key, Date.now());
+              try {
+                await shutdownVmOn(api, g.node || node.pve_node, g.type, g.vmid);
+                logger.info(`Lab ${lab.pool} has ended: shutdown sent to ${g.name} (${g.vmid}) on ${node.slug}`);
+              } catch (e) {
+                logger.error(`Lab ${lab.pool} has ended, but ${g.name} (${g.vmid}) on ${node.slug} didn't accept a shutdown: ${pveError(e)}`);
+              }
+            }
           }
+        } catch (e) {
+          logger.warn(`Ended-labs check skipped on node ${node.slug}: ${pveError(e)}`);
         }
       }
     }

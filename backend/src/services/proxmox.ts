@@ -3,11 +3,13 @@ import https from 'https';
 import { settings } from './settings.js';
 
 // Proxmox ships a self-signed cert by default; the host is set by a verified admin, not by students.
-const agent = new https.Agent({ rejectUnauthorized: false });
+export const pveHttpsAgent = new https.Agent({ rejectUnauthorized: false });
 
-function pve(host = settings().host, port = settings().port) {
-  return axios.create({ baseURL: `https://${host}:${port}/api2/json/`, httpsAgent: agent, timeout: 10000 });
+export function pveClient(host = settings().host, port = settings().port, timeout = 10000) {
+  return axios.create({ baseURL: `https://${host}:${port}/api2/json/`, httpsAgent: pveHttpsAgent, timeout });
 }
+
+const pve = pveClient;
 
 export const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
 // Hostname or IPv4 only: it ends up in nginx's proxy_pass.
@@ -59,20 +61,69 @@ export interface AdminSession {
 export type Pve = ReturnType<typeof pve>;
 
 /** A Proxmox client that acts as the signed-in admin (their cookie + CSRF token), so Proxmox checks every call. */
-export function asAdmin(s: Pick<AdminSession, 'ticket' | 'csrf'>): Pve {
-  const api = pve();
+export function asAdminOn(host: string, port: number, s: Pick<AdminSession, 'ticket' | 'csrf'>): Pve {
+  const api = pve(host, port);
   api.defaults.headers.common.Cookie = `PVEAuthCookie=${encodeURIComponent(s.ticket)}`;
   if (s.csrf) api.defaults.headers.common.CSRFPreventionToken = s.csrf;
   return api;
 }
 
+export const asAdmin = (s: Pick<AdminSession, 'ticket' | 'csrf'>): Pve => asAdminOn(settings().host, settings().port, s);
+
+export function asTokenFor(host: string, port: number, token: string, timeout = 15000): Pve {
+  const api = pve(host, port, timeout);
+  api.defaults.headers.common.Authorization = `PVEAPIToken=${token}`;
+  return api;
+}
+
 /** A Proxmox client acting as the scheduler's API token (no admin signed in). Null when none is set. */
 export function asToken(): Pve | null {
-  const { apiToken } = settings();
-  if (!apiToken) return null;
-  const api = pve();
-  api.defaults.headers.common.Authorization = `PVEAPIToken=${apiToken}`;
-  return api;
+  const { host, port, apiToken } = settings();
+  if (!host || !apiToken) return null;
+  return asTokenFor(host, port, apiToken);
+}
+
+/* ── Short-lived Primary Ticket Verification Cache ───────────────────── */
+
+export interface VerifiedTicket {
+  username: string;
+  isAdmin: boolean;
+  checkedAt: number;
+}
+
+const TICKET_CACHE_TTL_MS = 30_000;
+const ticketCache = new Map<string, VerifiedTicket>();
+
+/**
+ * Cryptographically verify a caller's PVEAuthCookie against the Primary Proxmox host.
+ * Cached for 30s so student dashboard & console proxy checks stay instant.
+ */
+export async function verifyTicketIdentity(ticket: string): Promise<VerifiedTicket | null> {
+  if (!ticket || !settings().host) return null;
+  const now = Date.now();
+  const hit = ticketCache.get(ticket);
+  if (hit && now - hit.checkedAt < TICKET_CACHE_TTL_MS) return hit;
+
+  try {
+    const res = await pve().get('access/permissions', {
+      params: { path: '/' },
+      headers: { Cookie: `PVEAuthCookie=${encodeURIComponent(ticket)}` },
+    });
+    const rootPerms = res.data?.data?.['/'] ?? {};
+    const entry: VerifiedTicket = {
+      username: usernameFromTicket(ticket),
+      isAdmin: rootPerms['Sys.Modify'] !== undefined,
+      checkedAt: now,
+    };
+    if (ticketCache.size > 500) {
+      for (const [k, v] of ticketCache) if (now - v.checkedAt >= TICKET_CACHE_TTL_MS) ticketCache.delete(k);
+    }
+    ticketCache.set(ticket, entry);
+    return entry;
+  } catch {
+    ticketCache.delete(ticket);
+    return null;
+  }
 }
 
 /** Swap a ticket for a fresh one (Proxmox accepts the old ticket as the password). Tickets last 2 h. */
@@ -151,13 +202,17 @@ export async function checkToken(token: string): Promise<string> {
   return version;
 }
 
-/** Graceful shutdown that falls back to a hard stop after 2 minutes. Uses the scheduler's API token. */
-export async function shutdownVm(node: string, type: 'qemu' | 'lxc', vmid: number): Promise<void> {
-  const { apiToken } = settings();
-  if (!apiToken) throw new Error('No auto-stop API token is configured');
-  await pve().post(
+/** Graceful shutdown on a given Proxmox client that falls back to a hard stop after 2 minutes. */
+export async function shutdownVmOn(api: Pve, node: string, type: 'qemu' | 'lxc', vmid: number): Promise<void> {
+  await api.post(
     `nodes/${node}/${type}/${vmid}/status/shutdown`,
     new URLSearchParams({ forceStop: '1', timeout: '120' }),
-    { headers: { Authorization: `PVEAPIToken=${apiToken}` } },
   );
+}
+
+/** Graceful shutdown on the primary host using the primary scheduler token. */
+export async function shutdownVm(node: string, type: 'qemu' | 'lxc', vmid: number): Promise<void> {
+  const api = asToken();
+  if (!api) throw new Error('No auto-stop API token is configured');
+  await shutdownVmOn(api, node, type, vmid);
 }

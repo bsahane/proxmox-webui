@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, Loader2, Play, Plus, RefreshCw, RotateCcw, Square, Timer, Trash2 } from 'lucide-react';
+import { CalendarClock, Coins, Flame, Loader2, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Square, Timer, Trash2, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, StatusDot } from '@/components/machine';
 import { cn } from '@/lib/utils';
-import { openConsoleWindow } from '@/lib/lab';
+import { formatPoints, openConsoleWindow, POINTS_PER_HOUR, usePublicSettings } from '@/lib/lab';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Alert, Loading } from '@/pages/Admin';
 import { Modal } from '@/pages/AdminStudents';
@@ -19,10 +19,13 @@ const gib = (mib: number) => `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB`;
 const jobActive = (l: Lab) => l.job_status === 'queued' || l.job_status === 'running';
 
 function labState(l: Lab): { label: string; tone: string; dot: string; busy?: boolean } {
+  if (l.status === 'assigned') return { label: 'On-demand', tone: 'text-ink-2', dot: 'bg-idle' };
+  if (l.status === 'waiting_for_node') return { label: 'Waking node…', tone: 'text-warn-ink', dot: 'bg-warn', busy: true };
+  if (l.status === 'reclaiming') return { label: 'Reclaiming…', tone: 'text-warn-ink', dot: 'bg-warn', busy: true };
   if (l.status === 'ready') return { label: 'Ready', tone: '', dot: 'bg-ok' };
   if (l.status === 'failed') return { label: 'Failed', tone: 'text-danger', dot: 'bg-danger' };
   const doing = l.status === 'destroying' ? 'Deleting' : 'Provisioning';
-  if (jobActive(l)) return { label: `${doing}…`, tone: 'text-warn-ink', dot: 'bg-warn', busy: true };
+  if (jobActive(l) || !l.job_id) return { label: `${doing}…`, tone: 'text-warn-ink', dot: 'bg-warn', busy: true };
   if (l.job_status === 'waiting_for_admin') return { label: `${doing} paused`, tone: 'text-warn-ink', dot: 'bg-warn' };
   return { label: `${doing} stopped`, tone: 'text-danger', dot: 'bg-danger' };
 }
@@ -166,6 +169,7 @@ export default function AdminLabs() {
                 <th scope="col" className={th}>Student</th>
                 <th scope="col" className={th}>Blueprint</th>
                 <th scope="col" className={th}>Machines</th>
+                <th scope="col" className={cn(th, 'whitespace-nowrap')}>Points</th>
                 <th scope="col" className={cn(th, 'whitespace-nowrap')}>Auto-stop</th>
                 <th scope="col" className={th}>Ends</th>
                 <th scope="col" className={cn(th, 'hidden sm:table-cell')}>Network</th>
@@ -213,6 +217,16 @@ export default function AdminLabs() {
                         <span className="text-ink-2">none yet</span>
                       )}
                     </td>
+                    <td className={cn(td, 'data whitespace-nowrap')}>
+                      <span className={cn('font-medium', (l.student_balance_seconds ?? 1) <= 0 ? 'text-danger' : 'text-ink')}>
+                        {formatPoints(l.student_points ?? 0)} pts
+                      </span>
+                      <span className="block text-xs text-ink-2">
+                        {l.quota_points != null
+                          ? `lab ${formatPoints(l.used_points ?? 0)} / ${formatPoints(l.quota_points)} pts`
+                          : `used ${formatPoints(l.used_points ?? 0)} pts`}
+                      </span>
+                    </td>
                     <td className={cn(td, 'data whitespace-nowrap text-ink-2')}>{l.autostop_at ? clock(l.autostop_at) : '—'}</td>
                     <td className={cn(td, 'data whitespace-nowrap', l.ends_at && Date.parse(l.ends_at) <= Date.now() ? 'text-danger' : 'text-ink-2')}>
                       {l.ends_at ? (
@@ -228,14 +242,22 @@ export default function AdminLabs() {
                       <span className="text-ink">{l.network.cidr}</span>
                       <span className="block text-xs">{l.network.domain}</span>
                       <span className="block text-xs">
-                        {l.vnet} on {l.node}
+                        {l.vnet} · {l.node_slug || l.node || 'on-demand'}
                       </span>
                     </td>
                     <td className={cn(td, 'whitespace-nowrap', st.tone)}>
                       <span className="inline-flex items-center gap-2">
                         <StatusDot className={st.dot} busy={st.busy} />
                         {st.label}
+                        {l.pinned && (
+                          <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-ink-2" title="Pinned: exempt from automatic idle reclamation">
+                            Pinned
+                          </span>
+                        )}
                       </span>
+                      {l.status === 'failed' && l.launch_error && (
+                        <span className="block max-w-xs whitespace-normal text-xs text-danger">{l.launch_error}</span>
+                      )}
                       {idleOnly && idleById.has(l.id) && <span className="block text-xs text-ink-2">{lastUsed(idleById.get(l.id)!)}</span>}
                       {l.status !== 'ready' && l.job_id && (
                         <Link to="/admin/jobs" className="block text-xs text-ink-2 underline hover:text-ink">
@@ -256,9 +278,9 @@ export default function AdminLabs() {
 
 /* ── Bulk actions ───────────────────────────────────────────────────────── */
 
-type Confirmable = 'destroy' | 'reprovision' | 'rebuild' | 'stop';
+type Confirmable = 'destroy' | 'reprovision' | 'rebuild' | 'stop' | 'reclaim';
 
-/** Exam day: Rebuild → Start → Auto-stop on one selection; class actions keep it so they can be chained. */
+/** Exam day: Pre-warm → Rebuild → Start → Auto-stop on one selection; class actions keep it so they can be chained. */
 function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -269,13 +291,41 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
   const [endOpen, setEndOpen] = useState(false);
   const [endDate, setEndDate] = useState('');
   const [noEnd, setNoEnd] = useState(false);
+  const [ptsOpen, setPtsOpen] = useState(false);
+  const [ptsTab, setPtsTab] = useState<'student' | 'quota'>('student');
+  const [ptsMode, setPtsMode] = useState<'add' | 'deduct' | 'set' | 'ensure_course'>('add');
+  const [ptsAmount, setPtsAmount] = useState('40');
+  const [ptsReason, setPtsReason] = useState('');
+  const [quotaAmount, setQuotaAmount] = useState('');
+  const [noQuota, setNoQuota] = useState(false);
+  const [resetUsed, setResetUsed] = useState(false);
   const run = useMutation({
-    mutationFn: ({ action, minutes, endsAt }: { action: LabAction; minutes?: number; endsAt?: string | null }) =>
-      proxmoxApi.labAction(ids, action, { minutes, endsAt }),
+    mutationFn: ({
+      action,
+      minutes,
+      endsAt,
+      pointsMode,
+      points,
+      reason,
+      quotaPoints,
+      resetUsed: resetLabUsed,
+    }: {
+      action: LabAction;
+      minutes?: number;
+      endsAt?: string | null;
+      pointsMode?: 'add' | 'deduct' | 'set' | 'ensure_course';
+      points?: number;
+      reason?: string;
+      quotaPoints?: number | null;
+      resetUsed?: boolean;
+    }) =>
+      proxmoxApi.labAction(ids, action, { minutes, endsAt, pointsMode, points, reason, quotaPoints, resetUsed: resetLabUsed }),
     onSuccess: (r, { action, endsAt }) => {
       qc.invalidateQueries({ queryKey: ['labs'] });
+      qc.invalidateQueries({ queryKey: ['students'] });
       qc.invalidateQueries({ queryKey: ['jobs'] });
-      if (action === 'destroy' || action === 'reprovision') {
+      qc.invalidateQueries({ queryKey: ['admin-nodes'] });
+      if (action === 'destroy' || action === 'reprovision' || action === 'prewarm' || action === 'reclaim') {
         onDone();
         navigate('/admin/jobs');
         return;
@@ -283,8 +333,21 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
       const skipped = r.skipped ? ` ${r.skipped} lab${r.skipped === 1 ? ' isn’t' : 's aren’t'} ready and ${r.skipped === 1 ? 'was' : 'were'} skipped.` : '';
       setStopOpen(false);
       setEndOpen(false);
+      setPtsOpen(false);
+      if (action === 'grantPoints') {
+        setNote(`Updated points for ${r.students ?? ids.length} student${(r.students ?? ids.length) === 1 ? '' : 's'}.`);
+        return;
+      }
+      if (action === 'setQuota') {
+        setNote(r.quotaPoints != null ? `Set per-lab point cap to ${formatPoints(r.quotaPoints)} pts on ${n}.` : `Removed per-lab point cap on ${n}.`);
+        return;
+      }
       if (action === 'setEnd') {
         setNote(endsAt ? `${n} end on ${shortDate(endsAt)}. Their machines shut down that night.` : `${n} no longer have an end date.`);
+        return;
+      }
+      if (action === 'pin' || action === 'unpin') {
+        setNote(action === 'pin' ? `${n} pinned against automatic idle reclamation.` : `${n} unpinned (idle labs can reclaim back to on-demand).`);
         return;
       }
       setNote(
@@ -294,7 +357,18 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
       );
     },
   });
-  const act = (action: LabAction, opts: { minutes?: number; endsAt?: string | null } = {}) => {
+  const act = (
+    action: LabAction,
+    opts: {
+      minutes?: number;
+      endsAt?: string | null;
+      pointsMode?: 'add' | 'deduct' | 'set' | 'ensure_course';
+      points?: number;
+      reason?: string;
+      quotaPoints?: number | null;
+      resetUsed?: boolean;
+    } = {},
+  ) => {
     setNote(null);
     run.mutate({ action, ...opts });
   };
@@ -309,6 +383,11 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
       title: `Stop ${n}?`,
       body: 'Every machine is powered off at once, like pulling the plug. Unsaved work inside them is lost.',
       label: 'Stop machines',
+    },
+    reclaim: {
+      title: `Reclaim ${n} back to on-demand?`,
+      body: 'Cloned machines, pools and networks on the Proxmox node are deleted to free memory and allow extra nodes to shut off. Students keep their lab assignment and IP layout and can click Launch Lab again anytime.',
+      label: 'Reclaim to on-demand',
     },
     reprovision: {
       title: `Re-provision ${n}?`,
@@ -325,6 +404,9 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
   return (
     <div className={cn(panel, 'flex w-full flex-wrap items-center gap-2 px-3 py-2')} role="toolbar" aria-label="Selected labs">
       <span className="mr-1 text-sm font-medium">{ids.length} selected</span>
+      <Button size="sm" disabled={run.isPending} onClick={() => act('prewarm')} title="Materialize on-demand labs onto online nodes ahead of an exam">
+        <Flame aria-hidden /> Pre-warm
+      </Button>
       <Button size="sm" disabled={run.isPending} onClick={() => setConfirm('rebuild')}>
         <RotateCcw aria-hidden /> Rebuild
       </Button>
@@ -382,6 +464,200 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
         <Square aria-hidden /> Stop
       </Button>
       <Modal
+        open={ptsOpen}
+        onOpenChange={(o) => {
+          setPtsOpen(o);
+          if (o) {
+            setPtsTab('student');
+            setPtsMode('add');
+            setPtsAmount('40');
+            setPtsReason('');
+            setQuotaAmount('');
+            setNoQuota(false);
+            setResetUsed(false);
+            run.reset();
+          }
+        }}
+        title={`Points & quota for ${n}`}
+        trigger={
+          <Button size="sm" disabled={run.isPending}>
+            <Coins aria-hidden /> Points…
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex gap-2 border-b border-line pb-2 text-sm">
+            <button
+              type="button"
+              onClick={() => setPtsTab('student')}
+              className={cn(
+                'rounded-md px-3 py-1.5 font-medium',
+                ptsTab === 'student' ? 'bg-accent-soft text-ink' : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
+              )}
+            >
+              Student points
+            </button>
+            <button
+              type="button"
+              onClick={() => setPtsTab('quota')}
+              className={cn(
+                'rounded-md px-3 py-1.5 font-medium',
+                ptsTab === 'quota' ? 'bg-accent-soft text-ink' : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
+              )}
+            >
+              Per-lab point cap
+            </button>
+          </div>
+
+          {ptsTab === 'student' ? (
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                act('grantPoints', {
+                  pointsMode: ptsMode,
+                  ...(ptsMode !== 'ensure_course' && { points: Number(ptsAmount) }),
+                  reason: ptsReason.trim() || undefined,
+                });
+              }}
+            >
+              <div>
+                <label htmlFor="lab-pts-mode" className="field-label">
+                  Action on lab owner(s)
+                </label>
+                <select
+                  id="lab-pts-mode"
+                  className="field"
+                  value={ptsMode}
+                  onChange={(e) => setPtsMode(e.target.value as typeof ptsMode)}
+                >
+                  <option value="add">Add points (+)</option>
+                  <option value="ensure_course">Ensure at least course budget (hours/VM × machines)</option>
+                  <option value="set">Set exact point balance (=)</option>
+                  <option value="deduct">Deduct points (−)</option>
+                </select>
+              </div>
+              {ptsMode !== 'ensure_course' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="lab-pts-val" className="field-label">
+                      Points (1 pt = 15 min)
+                    </label>
+                    <input
+                      id="lab-pts-val"
+                      type="number"
+                      min={ptsMode === 'set' ? 0 : 0.25}
+                      max={1000000}
+                      step="any"
+                      className="field data"
+                      value={ptsAmount}
+                      onChange={(e) => setPtsAmount(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lab-hrs-val" className="field-label">
+                      VM-hours (1 h = 4 pts)
+                    </label>
+                    <input
+                      id="lab-hrs-val"
+                      type="number"
+                      min={0}
+                      max={250000}
+                      step="any"
+                      className="field data"
+                      value={ptsAmount === '' ? '' : String(Math.round(((Number(ptsAmount) || 0) / POINTS_PER_HOUR) * 100) / 100)}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setPtsAmount(v === '' ? '' : String(Math.round((Number(v) || 0) * POINTS_PER_HOUR * 100) / 100));
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+              <div>
+                <label htmlFor="lab-pts-note" className="field-label">
+                  Note <span className="font-normal text-ink-2">(optional)</span>
+                </label>
+                <input
+                  id="lab-pts-note"
+                  className="field"
+                  placeholder="Course lab adjustment"
+                  value={ptsReason}
+                  onChange={(e) => setPtsReason(e.target.value)}
+                />
+              </div>
+              {run.isError && <Alert>{explain(run.error)}</Alert>}
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="ghost" onClick={() => setPtsOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" disabled={run.isPending || (ptsMode !== 'ensure_course' && ptsAmount === '')}>
+                  {run.isPending && <Loader2 className="animate-spin" />}
+                  Apply points
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                act('setQuota', {
+                  quotaPoints: noQuota || quotaAmount === '' ? null : Number(quotaAmount),
+                  resetUsed,
+                });
+              }}
+            >
+              <div>
+                <label htmlFor="lab-quota-pts" className="field-label">
+                  Max points allowed on {ids.length === 1 ? 'this lab' : 'each selected lab'}
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="lab-quota-pts"
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    step="any"
+                    className="field data w-36"
+                    disabled={noQuota}
+                    required={!noQuota}
+                    placeholder="e.g. 400"
+                    value={quotaAmount}
+                    onChange={(e) => setQuotaAmount(e.target.value)}
+                  />
+                  <span className="text-sm text-ink-2">
+                    points ({Math.round(((Number(quotaAmount) || 0) / POINTS_PER_HOUR) * 10) / 10} VM-hours)
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-ink-2">
+                  Useful when a student has multiple courses and you want to cap how many points this specific lab can spend.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={noQuota} onChange={(e) => setNoQuota(e.target.checked)} />
+                No separate lab cap (use student’s full point balance)
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={resetUsed} onChange={(e) => setResetUsed(e.target.checked)} />
+                Reset lab’s “used points” counter to 0
+              </label>
+              {run.isError && <Alert>{explain(run.error)}</Alert>}
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="ghost" onClick={() => setPtsOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" disabled={run.isPending}>
+                  {run.isPending && <Loader2 className="animate-spin" />}
+                  {noQuota ? 'Remove lab cap' : 'Save lab cap'}
+                </Button>
+              </div>
+            </form>
+          )}
+        </div>
+      </Modal>
+      <Modal
         open={endOpen}
         onOpenChange={(o) => {
           setEndOpen(o);
@@ -438,6 +714,15 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
         </form>
       </Modal>
       <span className="mx-1 h-5 w-px bg-line" aria-hidden />
+      <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => act('pin')} title="Exempt from automatic idle reclamation">
+        <Pin aria-hidden /> Pin
+      </Button>
+      <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => act('unpin')}>
+        <PinOff aria-hidden /> Unpin
+      </Button>
+      <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => setConfirm('reclaim')} title="Free node VMs and return to on-demand">
+        <Undo2 aria-hidden /> Reclaim
+      </Button>
       <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => setConfirm('reprovision')}>
         <RefreshCw aria-hidden /> Re-provision
       </Button>
@@ -453,7 +738,7 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
           {note}
         </span>
       )}
-      {run.isError && !stopOpen && !endOpen && <span className="w-full text-sm text-danger">{explain(run.error)}</span>}
+      {run.isError && !stopOpen && !endOpen && !ptsOpen && <span className="w-full text-sm text-danger">{explain(run.error)}</span>}
       {confirm && (
         <ConfirmDialog
           tone="day"
@@ -474,17 +759,28 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
 function AssignBlueprint({ labs }: { labs: Lab[] }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const pub = usePublicSettings();
+  const defaultHoursPerVm = pub.data?.defaultHoursPerVm ?? 300;
   const [open, setOpen] = useState(false);
   const [blueprintId, setBlueprintId] = useState<number | null>(null);
   const [mode, setMode] = useState<'cohort' | 'students'>('cohort');
   const [cohort, setCohort] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [endDate, setEndDate] = useState('');
+  const [onDemand, setOnDemand] = useState(true);
+  const [pinned, setPinned] = useState(false);
+  const [pointsMode, setPointsMode] = useState<'ensure_course' | 'add' | 'set' | 'none'>('ensure_course');
+  const [customPoints, setCustomPoints] = useState<string | null>(null);
+  const [labQuotaPts, setLabQuotaPts] = useState('');
 
   const blueprints = useQuery({ queryKey: ['blueprints'], queryFn: () => proxmoxApi.blueprints(), enabled: open });
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students(), enabled: open });
   const cohorts = useQuery({ queryKey: ['cohorts'], queryFn: () => proxmoxApi.cohorts(), enabled: open });
   const bp = blueprints.data?.find((b) => b.id === blueprintId) ?? blueprints.data?.[0];
+  const bpHoursPerVm = bp?.spec.hours_per_vm ?? defaultHoursPerVm;
+  const bpVmCount = Math.max(1, bp?.spec.machines.length ?? 1);
+  const defaultCoursePts = bpHoursPerVm * bpVmCount * POINTS_PER_HOUR;
+  const effectivePtsStr = customPoints ?? String(defaultCoursePts);
   const check = useQuery({ queryKey: ['blueprint-check', bp?.id, bp?.version], queryFn: () => proxmoxApi.checkBlueprint(bp!.spec), enabled: open && Boolean(bp) });
 
   const has = new Set(labs.filter((l) => l.blueprint_id === bp?.id).map((l) => l.username));
@@ -493,13 +789,24 @@ function AssignBlueprint({ labs }: { labs: Lab[] }) {
   const assign = useMutation({
     mutationFn: () => {
       const endsAt = endDate ? endOfDay(endDate) : null;
-      return proxmoxApi.assignLabs(mode === 'cohort' ? { blueprintId: bp!.id, cohort, endsAt } : { blueprintId: bp!.id, users: targets, endsAt });
+      const ptsPayload = {
+        pointsMode,
+        ...(pointsMode !== 'none' && { points: Number(effectivePtsStr) }),
+        ...(labQuotaPts.trim() !== '' && { labQuotaPoints: Number(labQuotaPts) }),
+      };
+      return proxmoxApi.assignLabs(
+        mode === 'cohort'
+          ? { blueprintId: bp!.id, cohort, endsAt, onDemand, pinned, ...ptsPayload }
+          : { blueprintId: bp!.id, users: targets, endsAt, onDemand, pinned, ...ptsPayload },
+      );
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['labs'] });
+      qc.invalidateQueries({ queryKey: ['students'] });
       qc.invalidateQueries({ queryKey: ['jobs'] });
+      qc.invalidateQueries({ queryKey: ['admin-nodes'] });
       setOpen(false);
-      navigate('/admin/jobs');
+      if (res.jobId) navigate('/admin/jobs');
     },
   });
 
@@ -509,6 +816,11 @@ function AssignBlueprint({ labs }: { labs: Lab[] }) {
       setPicked(new Set());
       setCohort('');
       setEndDate('');
+      setOnDemand(true);
+      setPinned(false);
+      setPointsMode('ensure_course');
+      setCustomPoints(null);
+      setLabQuotaPts('');
       assign.reset();
     }
   };
@@ -552,7 +864,15 @@ function AssignBlueprint({ labs }: { labs: Lab[] }) {
             <label htmlFor="assign-bp" className="field-label">
               Blueprint
             </label>
-            <select id="assign-bp" className="field" value={bp?.id} onChange={(e) => setBlueprintId(Number(e.target.value))}>
+            <select
+              id="assign-bp"
+              className="field"
+              value={bp?.id}
+              onChange={(e) => {
+                setBlueprintId(Number(e.target.value));
+                setCustomPoints(null);
+              }}
+            >
               {blueprints.data!.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name} ({b.slug}, {b.spec.machines.length} machines)
@@ -613,6 +933,104 @@ function AssignBlueprint({ labs }: { labs: Lab[] }) {
             <input id="assign-end" type="date" className="field w-48" min={today()} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
             <p className="mt-1 text-xs text-ink-2">Machines shut down at the end of that day. Leave empty to keep the labs until you delete them.</p>
           </div>
+
+          <fieldset className="space-y-3 rounded-md border border-line p-3 text-sm">
+            <legend className="px-1 text-xs font-medium uppercase tracking-wide text-ink-2">Course points & lab limit</legend>
+            <div>
+              <label htmlFor="assign-pts-mode" className="field-label">
+                Student point allocation ({bpVmCount} {bpVmCount === 1 ? 'VM' : 'VMs'} × {bpHoursPerVm}h = {defaultCoursePts.toLocaleString()} pts)
+              </label>
+              <select
+                id="assign-pts-mode"
+                className="field"
+                value={pointsMode}
+                onChange={(e) => setPointsMode(e.target.value as typeof pointsMode)}
+              >
+                <option value="ensure_course">Ensure at least course budget (top up if lower)</option>
+                <option value="add">Add points on top of existing balance (+)</option>
+                <option value="set">Set exact student balance (=)</option>
+                <option value="none">Do not change student points</option>
+              </select>
+            </div>
+            {pointsMode !== 'none' && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="assign-pts-val" className="field-label">
+                    Points <span className="font-normal text-ink-2">(1 pt = 15m)</span>
+                  </label>
+                  <input
+                    id="assign-pts-val"
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    step="any"
+                    className="field data"
+                    value={effectivePtsStr}
+                    onChange={(e) => setCustomPoints(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="assign-hrs-val" className="field-label">
+                    Total VM-hours
+                  </label>
+                  <input
+                    id="assign-hrs-val"
+                    type="number"
+                    min={0}
+                    max={250000}
+                    step="any"
+                    className="field data"
+                    value={effectivePtsStr === '' ? '' : String(Math.round(((Number(effectivePtsStr) || 0) / POINTS_PER_HOUR) * 100) / 100)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setCustomPoints(v === '' ? '' : String(Math.round((Number(v) || 0) * POINTS_PER_HOUR * 100) / 100));
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+            <div>
+              <label htmlFor="assign-lab-cap" className="field-label">
+                Per-lab point cap <span className="font-normal text-ink-2">(optional)</span>
+              </label>
+              <input
+                id="assign-lab-cap"
+                type="number"
+                min={1}
+                max={1000000}
+                step="any"
+                className="field data w-48"
+                placeholder="No separate cap"
+                value={labQuotaPts}
+                onChange={(e) => setLabQuotaPts(e.target.value)}
+              />
+            </div>
+          </fieldset>
+
+          <fieldset className="space-y-2 rounded-md border border-line p-3 text-sm">
+            <legend className="px-1 text-xs font-medium uppercase tracking-wide text-ink-2">Placement & scaling</legend>
+            <label className="flex items-start gap-2">
+              <input type="radio" name="assign-ondemand" className="mt-1" checked={onDemand} onChange={() => setOnDemand(true)} />
+              <span>
+                <span className="font-medium">On-demand (recommended)</span>
+                <span className="block text-xs text-ink-2">
+                  Uses 0 RAM and 0 disk now. Each lab clones onto an available online node when the student clicks Launch Lab, and reclaims when idle so extra nodes can shut off.
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2">
+              <input type="radio" name="assign-ondemand" className="mt-1" checked={!onDemand} onChange={() => setOnDemand(false)} />
+              <span>
+                <span className="font-medium">Pre-provision onto online nodes now</span>
+                <span className="block text-xs text-ink-2">Clones every student’s machines immediately in a background job (good right before an exam).</span>
+              </span>
+            </label>
+            <label className="flex items-center gap-2 pt-1 text-xs text-ink-2">
+              <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
+              Pin labs on their node (do not auto-reclaim stopped VMs)
+            </label>
+          </fieldset>
 
           {check.data && (
             <div className="space-y-2 rounded-md bg-surface-2 px-3 py-2 text-sm">

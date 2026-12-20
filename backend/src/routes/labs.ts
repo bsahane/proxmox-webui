@@ -1,11 +1,16 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { authCookie, userCan } from '../services/proxmox.js';
-import { labsByPools } from '../services/labs.js';
+import { query } from '../database/index.js';
+import { authCookie, NODE_RE, pveError, userCan, verifyTicketIdentity, waitTask } from '../services/proxmox.js';
+import { labsByPools, launchLabOnDemand } from '../services/labs.js';
 import { resolveLabNetwork } from '../services/blueprints.js';
+import { authorizeGuestAccess, studentFleetView } from '../services/studentAccess.js';
+import { checkStudentCanRunVm, listPointLedger, triggerPointsMeterNow } from '../services/points.js';
+import { settings } from '../services/settings.js';
 
 export const labsRouter = Router();
 
 const POOL_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const POWER_ACTIONS = new Set(['start', 'shutdown', 'reboot', 'stop', 'reset']);
 type Handler = (req: Request, res: Response) => Promise<void>;
 const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
 
@@ -16,11 +21,137 @@ labsRouter.use((req: Request, res: Response, next: NextFunction) => {
     return;
   }
   res.locals.ticket = ticket;
+  res.locals.csrf = req.get('CSRFPreventionToken') ?? '';
   next();
 });
 
-/** Resolved network (CIDR, domain, gateway, DNS) and per-machine IPs for the pools the caller can audit in Proxmox. */
+/** Unified student/admin lab & machine view across all registered standalone Proxmox servers. */
+labsRouter.get('/mine', wrap(async (_req: Request, res: Response) => {
+  const view = await studentFleetView(res.locals.ticket, res.locals.csrf);
+  if (!view) {
+    res.status(401).json({ message: 'Your session has ended. Sign in again.' });
+    return;
+  }
+  res.json({ labs: view.labs, machines: view.machines, points: view.points });
+}));
+
+/** Current student point balance and recent point ledger entries. */
+labsRouter.get('/points', wrap(async (_req: Request, res: Response) => {
+  const view = await studentFleetView(res.locals.ticket, res.locals.csrf);
+  if (!view) {
+    res.status(401).json({ message: 'Your session has ended. Sign in again.' });
+    return;
+  }
+  const ledger = view.caller.isAdmin ? [] : await listPointLedger(view.caller.username, 25);
+  res.json({ points: view.points, ledger });
+}));
+
+/** Launch an assigned on-demand lab onto an available online node (or wake a standby server). */
+labsRouter.post('/launch/:labId', wrap(async (req: Request, res: Response) => {
+  const caller = await verifyTicketIdentity(res.locals.ticket);
+  if (!caller) {
+    res.status(401).json({ message: 'Your session has ended. Sign in again.' });
+    return;
+  }
+  const labId = Number(req.params.labId);
+  if (!Number.isInteger(labId) || labId < 1) {
+    res.status(400).json({ message: 'Invalid lab ID.' });
+    return;
+  }
+  try {
+    const result = await launchLabOnDemand(labId, caller);
+    res.status(202).json(result);
+  } catch (e) {
+    const msg = (e as Error).message;
+    const code = msg === 'No such lab.' ? 404 : /only launch your own/i.test(msg) ? 403 : 400;
+    res.status(code).json({ message: msg });
+  }
+}));
+
+/** Power action on one machine across any registered standalone node. */
+labsRouter.post('/machines/:nodeSlug/:type/:vmid/power', wrap(async (req: Request, res: Response) => {
+  const { nodeSlug, type } = req.params;
+  const vmid = Number(req.params.vmid);
+  const action = String(req.body?.action ?? '');
+  if (!NODE_RE.test(nodeSlug) || (type !== 'qemu' && type !== 'lxc') || !Number.isInteger(vmid) || vmid < 1 || !POWER_ACTIONS.has(action)) {
+    res.status(400).json({ message: 'Expected valid node, guest type, vmid and power action.' });
+    return;
+  }
+
+  const access = await authorizeGuestAccess(res.locals.ticket, nodeSlug, vmid, 'VM.PowerMgmt', res.locals.csrf);
+  if (!access || access.guest.type !== type) {
+    res.status(403).json({ message: 'Your account isn’t allowed to power this machine.' });
+    return;
+  }
+
+  if (!access.caller.isAdmin && (action === 'start' || action === 'reboot' || action === 'reset')) {
+    const blocked = await checkStudentCanRunVm(access.caller.username, access.labId);
+    if (blocked) {
+      res.status(403).json({ message: blocked });
+      return;
+    }
+  }
+
+  try {
+    const upid: string = (await access.api.post(`nodes/${access.pveNode}/${type}/${vmid}/status/${action}`, new URLSearchParams())).data.data;
+    if (upid && upid.startsWith('UPID:')) await waitTask(access.api, upid, 180_000);
+    if (access.labId) {
+      await query(
+        action === 'start' || action === 'reboot' || action === 'reset'
+          ? 'UPDATE labs SET last_active_at = NOW(), stopped_since = NULL WHERE id = $1'
+          : 'UPDATE labs SET last_active_at = NOW() WHERE id = $1',
+        [access.labId],
+      );
+    }
+    triggerPointsMeterNow();
+    res.status(204).end();
+  } catch (e) {
+    res.status(400).json({ message: pveError(e) });
+  }
+}));
+
+/** Roll one machine back to the configured `labSnapshot` across any registered standalone node. */
+labsRouter.post('/machines/:nodeSlug/:type/:vmid/rebuild', wrap(async (req: Request, res: Response) => {
+  const { nodeSlug, type } = req.params;
+  const vmid = Number(req.params.vmid);
+  if (!NODE_RE.test(nodeSlug) || (type !== 'qemu' && type !== 'lxc') || !Number.isInteger(vmid) || vmid < 1) {
+    res.status(400).json({ message: 'Invalid machine.' });
+    return;
+  }
+
+  const access = await authorizeGuestAccess(res.locals.ticket, nodeSlug, vmid, 'VM.Snapshot.Rollback', res.locals.csrf);
+  if (!access || access.guest.type !== type) {
+    res.status(403).json({ message: 'Your account isn’t allowed to rebuild this machine.' });
+    return;
+  }
+
+  const snapName = settings().labSnapshot;
+  try {
+    const snaps: { name: string }[] = (await access.api.get(`nodes/${access.pveNode}/${type}/${vmid}/snapshot`)).data.data ?? [];
+    if (!snaps.some((s) => s.name === snapName)) {
+      res.status(400).json({ message: `${access.guest.name} has no “${snapName}” snapshot to rebuild from. Ask your instructor to create one.` });
+      return;
+    }
+    const upid: string = (
+      await access.api.post(`nodes/${access.pveNode}/${type}/${vmid}/snapshot/${encodeURIComponent(snapName)}/rollback`, new URLSearchParams())
+    ).data.data;
+    if (upid && upid.startsWith('UPID:')) await waitTask(access.api, upid, 180_000);
+    if (access.labId) {
+      await query('UPDATE labs SET last_active_at = NOW() WHERE id = $1', [access.labId]);
+    }
+    res.status(204).end();
+  } catch (e) {
+    res.status(400).json({ message: pveError(e) });
+  }
+}));
+
+/** Resolved network (CIDR, domain, gateway, DNS) and per-machine IPs for pools the caller owns or can audit. */
 labsRouter.get('/networks', wrap(async (req: Request, res: Response) => {
+  const caller = await verifyTicketIdentity(res.locals.ticket);
+  if (!caller) {
+    res.status(401).json({ message: 'Sign in first.' });
+    return;
+  }
   const raw = String(req.query.pools ?? '')
     .split(',')
     .map((p) => p.trim())
@@ -31,10 +162,18 @@ labsRouter.get('/networks', wrap(async (req: Request, res: Response) => {
     return;
   }
 
-  const allowed = (
-    await Promise.all(unique.map(async (p) => ((await userCan(res.locals.ticket, `/pool/${p}`, 'VM.Audit')) ? p : null)))
+  // Allow pools owned by the caller in Postgres `labs`, plus any Primary-node pool Proxmox lets them audit.
+  const ownedRows: { pool: string }[] = caller.isAdmin
+    ? unique.map((pool) => ({ pool }))
+    : (await query('SELECT pool FROM labs WHERE username = $1 AND pool = ANY($2::text[])', [caller.username, unique])).rows;
+  const ownedSet = new Set(ownedRows.map((r) => r.pool));
+
+  const remaining = unique.filter((p) => !ownedSet.has(p));
+  const pveAllowed = (
+    await Promise.all(remaining.map(async (p) => ((await userCan(res.locals.ticket, `/pool/${p}`, 'VM.Audit')) ? p : null)))
   ).filter((p): p is string => p !== null);
 
+  const allowed = [...ownedSet, ...pveAllowed];
   const rows = await labsByPools(allowed);
   const out: Record<
     string,

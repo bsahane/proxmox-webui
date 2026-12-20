@@ -115,3 +115,39 @@ test('allocateSubnetIndex picks the lowest non-overlapping subnet index', () => 
   assert.equal(allocateSubnetIndex('172.24.0.0/24', ['172.24.0.0/24', '172.24.2.0/24']), 1);
   assert.equal(allocateSubnetIndex('172.24.0.0/24', ['172.24.0.0/23']), 2);
 });
+
+test('multi-node standalone templates: identical VMIDs across nodes or template_name fallbacks both work without false split warnings', () => {
+  const s = normalizeSpec({
+    network: { mode: 'isolated', cidr: '172.25.250.0/24', domain: 'lab.example.com', dns: '172.25.250.254' },
+    machines: [
+      { name: 'utility', template: 9100, template_name: 'tpl-utility', ip: '172.25.250.254', memory: 256 },
+      { name: 'servera', template: 9000, template_name: 'tpl-rhel9', ip: '172.25.250.10', cores: 2, memory: 2048 },
+    ],
+  });
+  const gib = 1024 ** 3;
+  // Node 1 has VMIDs 9000/9100; Node 2 has different VMIDs (501/502) with matching names!
+  const templates: TemplateInfo[] = [
+    tmpl(9100, { node: 'primary', name: 'tpl-utility' }),
+    tmpl(9000, { node: 'primary', name: 'tpl-rhel9' }),
+    tmpl(501, { node: 'worker-1', name: 'tpl-utility' }),
+    tmpl(502, { node: 'worker-1', name: 'tpl-rhel9' }),
+  ];
+  const nodes: NodeInfo[] = [
+    { node: 'primary', status: 'online', cpu: 0, maxcpu: 8, mem: 2 * gib, maxmem: 16 * gib, maxRamRatio: 0.85 },
+    { node: 'worker-1', status: 'online', cpu: 0, maxcpu: 16, mem: 2 * gib, maxmem: 32 * gib, maxRamRatio: 0.85 },
+  ];
+
+  assert.deepEqual(templateWarnings(s, templates), []);
+  const cap = capacity(s, templates, nodes);
+  assert.equal(cap[0].templatesHere, true);
+  assert.equal(cap[1].templatesHere, true);
+});
+
+test('blueprint hours_per_vm normalizes cleanly and rejects invalid bounds', () => {
+  const s = normalizeSpec({ ...base(), hours_per_vm: '300' });
+  assert.equal(s.hours_per_vm, 300);
+  assert.deepEqual(specErrors(s), []);
+
+  const bad = normalizeSpec({ ...base(), hours_per_vm: 0 });
+  assert.match(specErrors(bad).join('\n'), /Course hours per VM/);
+});

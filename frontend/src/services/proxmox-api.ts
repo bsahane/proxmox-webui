@@ -1,11 +1,11 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type { AdminSettings, AuditEntry, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, Student, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
+import type { AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
 const pve = axios.create({ baseURL: '/api2/json/', timeout: 30000 });
 const backend = axios.create({ baseURL: '/api/autostop/', timeout: 15000 });
-const labsApi = axios.create({ baseURL: '/api/labs/', timeout: 15000 });
+const labsApi = axios.create({ baseURL: '/api/labs/', timeout: 185000 });
 const settingsApi = axios.create({ baseURL: '/api/settings/', timeout: 20000 });
 // Admin work runs as the admin against Proxmox, so it needs their CSRF token too. Applying SDN can take minutes.
 const adminApi = axios.create({ baseURL: '/api/admin/', timeout: 6 * 60_000 });
@@ -20,6 +20,7 @@ const withCsrf = (config: InternalAxiosRequestConfig) => {
   return config;
 };
 pve.interceptors.request.use(withCsrf);
+labsApi.interceptors.request.use(withCsrf);
 adminApi.interceptors.request.use(withCsrf);
 pve.interceptors.response.use(undefined, (err: AxiosError) => {
   if (err.response?.status === 401 && ticket && !err.config?.url?.startsWith('access/ticket')) onUnauthorized();
@@ -125,48 +126,41 @@ export const proxmoxApi = {
     store(res.data.data);
   },
 
-  /** All VMs and containers this account can see (Proxmox applies pool ACLs), minus templates. */
+  /** Unified student/admin labs and machines across all registered standalone Proxmox servers. */
+  async myFleet(): Promise<StudentFleetResponse> {
+    return (await labsApi.get<StudentFleetResponse>('mine')).data;
+  },
+
+  /** Student point balance and recent point ledger entries. */
+  async myPoints(): Promise<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[] }> {
+    return (await labsApi.get<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[] }>('points')).data;
+  },
+
+  /** All VMs and containers this account can see across all registered Proxmox servers. */
   async machines(): Promise<Machine[]> {
-    const res = await pve.get<{ data: (Machine & { template?: number })[] }>('cluster/resources', {
-      params: { type: 'vm' },
-    });
-    return res.data.data
-      .filter((m) => !m.template)
-      .map((m) => ({ ...m, name: m.name || `${m.type}-${m.vmid}` }))
-      .sort((a, b) => (a.pool ?? '').localeCompare(b.pool ?? '') || a.name.localeCompare(b.name));
+    const data = await this.myFleet();
+    return data.machines;
   },
 
-  /** Fire a power action and wait until Proxmox reports the task finished. */
+  /** Launch an assigned on-demand lab onto an available online node (or wake a standby node). */
+  async launchLab(labId: number): Promise<{ status: string; nodeSlug?: string; message?: string }> {
+    return (await labsApi.post(`launch/${labId}`)).data;
+  },
+
+  /** Fire a power action across any standalone node and wait until Proxmox reports the task finished. */
   async power(m: Machine, action: PowerAction): Promise<void> {
-    const res = await pve.post<{ data: string }>(`nodes/${m.node}/${m.type}/${m.vmid}/status/${action}`, {});
-    await waitForTask(m.node, res.data.data);
+    await labsApi.post(`machines/${encodeURIComponent(m.node)}/${m.type}/${m.vmid}/power`, { action });
   },
 
-  /** Roll the machine back to the lab snapshot (an admin setting). */
+  /** Roll the machine back to the lab snapshot across any standalone node. */
   async rebuild(m: Machine): Promise<void> {
-    const { labSnapshot: LAB_SNAPSHOT } = await this.publicSettings();
-    const snaps = (await pve.get<{ data: { name: string }[] }>(`nodes/${m.node}/${m.type}/${m.vmid}/snapshot`)).data.data;
-    if (!snaps.some((s) => s.name === LAB_SNAPSHOT)) {
-      throw new Error(`${m.name} has no “${LAB_SNAPSHOT}” snapshot to rebuild from. Ask your instructor to create one.`);
-    }
-    const res = await pve.post<{ data: string }>(
-      `nodes/${m.node}/${m.type}/${m.vmid}/snapshot/${encodeURIComponent(LAB_SNAPSHOT)}/rollback`,
-      {},
-    );
-    await waitForTask(m.node, res.data.data);
+    await labsApi.post(`machines/${encodeURIComponent(m.node)}/${m.type}/${m.vmid}/rebuild`, {});
   },
 
-  /** Proxmox's own noVNC / xterm.js page, served through the /__console__ proxy. */
+  /** Proxmox's own noVNC / xterm.js page, served through the scoped cross-node /api/console proxy. */
   consoleUrl(m: Pick<Machine, 'node' | 'type' | 'vmid' | 'name'>): string {
-    const params = new URLSearchParams({
-      console: m.type === 'qemu' ? 'kvm' : 'lxc',
-      [m.type === 'qemu' ? 'novnc' : 'xtermjs']: '1',
-      vmid: String(m.vmid),
-      vmname: m.name,
-      node: m.node,
-      resize: 'scale',
-    });
-    return `/__console__?${params}`;
+    const params = new URLSearchParams({ name: m.name });
+    return `/api/console/${encodeURIComponent(m.node)}/${m.type}/${m.vmid}?${params}`;
   },
 
   async schedules(vmids: number[]): Promise<Schedules> {
@@ -202,7 +196,7 @@ export const proxmoxApi = {
   },
 
   /** apiToken: undefined keeps the current one, '' removes it. */
-  async saveSettings(patch: { labSnapshot?: string; apiToken?: string }): Promise<AdminSettings> {
+  async saveSettings(patch: { labSnapshot?: string; apiToken?: string; defaultHoursPerVm?: number }): Promise<AdminSettings> {
     return (await settingsApi.put<AdminSettings>('', patch)).data;
   },
 
@@ -236,8 +230,19 @@ export const proxmoxApi = {
   },
 
   /** expire: epoch seconds, 0 = never. Passwords come back once and are never stored. */
-  async createStudents(cohort: string, expire: number, users: NewStudent[]): Promise<CreateStudentsResult> {
-    return (await adminApi.post<CreateStudentsResult>('students', { cohort, expire, users })).data;
+  async createStudents(cohort: string, expire: number, users: NewStudent[], initialPoints?: number): Promise<CreateStudentsResult> {
+    return (await adminApi.post<CreateStudentsResult>('students', { cohort, expire, users, initialPoints })).data;
+  },
+
+  async studentPoints(userid: string): Promise<{ points: StudentPointsSummary; ledger: PointLedgerEntry[] }> {
+    return (await adminApi.get<{ points: StudentPointsSummary; ledger: PointLedgerEntry[] }>(`students/${encodeURIComponent(userid)}/points`)).data;
+  },
+
+  async adjustStudentPoints(
+    userids: string[],
+    change: { mode: 'add' | 'deduct' | 'set'; points: number; reason?: string },
+  ): Promise<{ updated: StudentPointsSummary[] }> {
+    return (await adminApi.post<{ updated: StudentPointsSummary[] }>('students/points', { userids, ...change })).data;
   },
 
   async updateStudents(userids: string[], change: { enable?: boolean; expire?: number; cohort?: string }): Promise<BulkResult> {
@@ -287,16 +292,34 @@ export const proxmoxApi = {
     return (await adminApi.get<AuditEntry[]>('audit', { params: { limit: filter.limit ?? 100, action: filter.action || undefined } })).data;
   },
 
-  async assignLabs(a: { blueprintId: number; users?: string[]; cohort?: string; endsAt?: string | null }): Promise<{ jobId: string; created: number; skipped: string[] }> {
+  async assignLabs(a: {
+    blueprintId: number;
+    users?: string[];
+    cohort?: string;
+    endsAt?: string | null;
+    onDemand?: boolean;
+    pinned?: boolean;
+    pointsMode?: 'ensure_course' | 'add' | 'set' | 'none';
+    points?: number;
+    labQuotaPoints?: number | null;
+  }): Promise<{ jobId: string | null; onDemand?: boolean; created: number; skipped: string[] }> {
     return (await adminApi.post('labs', a)).data;
   },
 
-  /** Jobs for everything but autostop, which applies at once. Class actions skip labs that aren't ready. */
+  /** Jobs for everything but autostop/points, which apply at once. Class actions skip labs that aren't ready. */
   async labAction(
     ids: number[],
     action: LabAction,
-    opts: { minutes?: number; endsAt?: string | null } = {},
-  ): Promise<{ jobId?: string; skipped?: number; machines?: number; stopAt?: string }> {
+    opts: {
+      minutes?: number;
+      endsAt?: string | null;
+      pointsMode?: 'add' | 'deduct' | 'set' | 'ensure_course';
+      points?: number;
+      reason?: string;
+      quotaPoints?: number | null;
+      resetUsed?: boolean;
+    } = {},
+  ): Promise<{ jobId?: string; skipped?: number; machines?: number; stopAt?: string; students?: number; quotaPoints?: number | null }> {
     return (await adminApi.post('labs/actions', { ids, action, ...opts })).data;
   },
 
@@ -321,22 +344,61 @@ export const proxmoxApi = {
   async cancelJob(id: string): Promise<void> {
     await adminApi.post(`jobs/${id}/cancel`);
   },
-};
 
-async function waitForTask(node: string, upid: string, timeoutMs = 180_000): Promise<void> {
-  if (!upid || !upid.startsWith('UPID:')) return;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const s = (
-      await pve.get<{ data: { status: string; exitstatus?: string } }>(
-        `nodes/${node}/tasks/${encodeURIComponent(upid)}/status`,
-      )
-    ).data.data;
-    if (s.status === 'stopped') {
-      if (s.exitstatus && s.exitstatus !== 'OK' && !s.exitstatus.startsWith('WARNINGS')) throw new Error(s.exitstatus);
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  // ponytail: give up silently after 3 min; the 15 s list refresh shows the real state.
-}
+  async nodesFleet(): Promise<NodesFleetResponse> {
+    return (await adminApi.get<NodesFleetResponse>('nodes')).data;
+  },
+
+  async createNode(input: {
+    slug?: string;
+    name: string;
+    host: string;
+    port?: number;
+    apiToken: string;
+    priority?: number;
+    maxRamRatio?: number;
+    isPrimary?: boolean;
+    powerDriver?: PowerDriver;
+    powerConfig?: Record<string, any> | null;
+  }): Promise<ProxmoxNodeItem> {
+    return (await adminApi.post<ProxmoxNodeItem>('nodes', input)).data;
+  },
+
+  async updateNode(
+    id: number,
+    patch: {
+      name?: string;
+      host?: string;
+      port?: number;
+      apiToken?: string;
+      priority?: number;
+      maxRamRatio?: number;
+      schedState?: 'online' | 'draining' | 'maintenance';
+      isPrimary?: boolean;
+      powerDriver?: PowerDriver;
+      powerConfig?: Record<string, any> | null;
+    },
+  ): Promise<ProxmoxNodeItem> {
+    return (await adminApi.patch<ProxmoxNodeItem>(`nodes/${id}`, patch)).data;
+  },
+
+  async probeNode(id: number, ensureSdn = false): Promise<ProxmoxNodeItem> {
+    return (await adminApi.post<ProxmoxNodeItem>(`nodes/${id}/probe`, { ensureSdn })).data;
+  },
+
+  async wakeNode(id: number): Promise<ProxmoxNodeItem> {
+    return (await adminApi.post<ProxmoxNodeItem>(`nodes/${id}/wake`)).data;
+  },
+
+  async shutdownNode(id: number, drainFirst = false): Promise<{ message: string; node: ProxmoxNodeItem }> {
+    return (await adminApi.post<{ message: string; node: ProxmoxNodeItem }>(`nodes/${id}/shutdown`, { drainFirst })).data;
+  },
+
+  async deleteNode(id: number): Promise<void> {
+    await adminApi.delete(`nodes/${id}`);
+  },
+
+  async saveAutoscale(autoscale: AutoscaleSettings): Promise<AutoscaleSettings> {
+    return (await adminApi.put<AutoscaleSettings>('autoscale', autoscale)).data;
+  },
+};
