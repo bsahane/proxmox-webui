@@ -9,6 +9,12 @@ export const THEMES = [
     swatch: ['oklch(0.142 0.008 250)', 'oklch(0.545 0.205 27)', 'oklch(0.50 0.015 250)'],
   },
   {
+    id: 'cyberpunk',
+    name: 'Cyberpunk',
+    note: 'Acid yellow, cyan & cut corners',
+    swatch: ['oklch(0.15 0.015 215)', 'oklch(0.92 0.19 107)', 'oklch(0.84 0.13 205)'],
+  },
+  {
     id: 'aesthetic',
     name: 'Aesthetic',
     note: 'Soft light pastels',
@@ -24,6 +30,8 @@ export const THEMES = [
 
 export type ThemeId = (typeof THEMES)[number]['id'];
 
+export const isDark = (id: ThemeId): boolean => id === 'skynet' || id === 'cyberpunk';
+
 // Keep in sync with the pre-paint script in index.html.
 const KEY = 'examlab-theme';
 export const DEFAULT_THEME: ThemeId = 'skynet';
@@ -38,7 +46,7 @@ function current(): ThemeId {
 
 export function setTheme(id: ThemeId): void {
   document.documentElement.dataset.theme = id;
-  document.documentElement.style.colorScheme = id === 'skynet' ? 'dark' : 'light';
+  document.documentElement.style.colorScheme = isDark(id) ? 'dark' : 'light';
   try {
     localStorage.setItem(KEY, id);
   } catch {

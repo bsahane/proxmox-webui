@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 /**
  * Product emblem.
  * In SkyNet, renders a 120°-symmetric Cyberdyne triad framing a T-800 optical sensor core.
- * In Classic and Aesthetic, renders the standard terminal mark.
+ * In every other theme, renders the standard terminal mark.
  */
 export function BrandMark({ size = 'sm' }: { size?: 'sm' | 'md' }) {
   const theme = useTheme();

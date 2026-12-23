@@ -19,7 +19,7 @@
   src: url('/fonts/red-hat-text-latin-ext.woff2') format('woff2');
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+20A0-20AB, U+20AD-20C4, U+2C60-2C7F, U+A720-A7FF;
 }
-/* Red Hat Display: headings in the SkyNet and Aesthetic themes. */
+/* Red Hat Display: headings in every theme but Classic. */
 @font-face {
   font-family: 'Red Hat Display';
   font-style: normal;
@@ -60,6 +60,8 @@
  *              ballistic obsidian & anodized titanium dark surfaces throughout (built for multi-hour
  *              sessions beside black VM consoles), T-800 optical crimson actions & active reticles,
  *              machined 3px/4px corners, and a faint Cartesian tactical grid behind every page.
+ *   cyberpunk  black-teal night city: acid-yellow actions, cyan chrome and links, magenta danger, cut
+ *              corners, a chromatic fringe on page titles, faint scanlines. No glows: it is a work surface.
  *   classic    the original lab page: cool neutrals, ink-blue accent, night chrome.
  *   aesthetic  soft light pastels: blush-lilac ground, violet actions, plum chrome, pill controls.
  */
@@ -172,6 +174,70 @@
     --brand-ink: oklch(0.66 0.205 27);
 
     color-scheme: dark;
+  }
+
+  [data-theme='cyberpunk'] {
+    --canvas: oklch(0.15 0.015 215);
+    --surface: oklch(0.19 0.02 215);
+    --surface-2: oklch(0.235 0.025 213);
+    --line: oklch(0.34 0.035 210);
+    --field-line: oklch(0.55 0.06 205);
+    --ink: oklch(0.96 0.012 200);
+    --ink-2: oklch(0.77 0.035 205);
+    --accent: oklch(0.92 0.19 107);
+    --accent-hover: oklch(0.84 0.172 106);
+    --accent-soft: oklch(0.29 0.055 107);
+    --accent-ink: oklch(0.84 0.13 205);
+    --on-accent: oklch(0.16 0.025 107);
+    --ok: oklch(0.82 0.19 150);
+    /* Pushed to orange so a warning never reads as the yellow action colour. */
+    --warn: oklch(0.74 0.17 55);
+    --warn-ink: oklch(0.8 0.13 60);
+    --warn-soft: oklch(0.27 0.06 50);
+    --danger: oklch(0.72 0.18 5);
+    --danger-fill: oklch(0.52 0.205 8);
+    --danger-hover: oklch(0.47 0.185 8);
+    --danger-soft: oklch(0.26 0.08 5);
+    --on-danger: oklch(0.985 0.005 5);
+    --idle: oklch(0.58 0.03 210);
+
+    --night: oklch(0.12 0.012 215);
+    --night-2: oklch(0.165 0.018 215);
+    --night-3: oklch(0.225 0.028 212);
+    --night-line: oklch(0.33 0.04 208);
+    --night-ink: oklch(0.96 0.012 200);
+    --night-ink-2: oklch(0.77 0.035 205);
+    --night-accent: oklch(0.84 0.13 205);
+    --night-danger: oklch(0.73 0.17 5);
+    --night-danger-soft: oklch(0.26 0.08 5);
+    --night-danger-ink: oklch(0.89 0.06 5);
+    --scrim: oklch(0.07 0.012 215 / 0.8);
+
+    --r-md: 0.125rem;
+    --r-lg: 0.125rem;
+    --r-control: 0.125rem;
+    --shadow-panel: 0 12px 28px -14px oklch(0 0 0 / 0.8);
+    --shadow-pop: 0 8px 24px oklch(0 0 0 / 0.6), 0 24px 64px -12px oklch(0 0 0 / 0.88);
+    --font-display: 'Red Hat Display';
+    --heading-weight: 800;
+    --heading-tracking: -0.02em;
+    /* CRT scanlines over hard-edged shafts of sign light, cut at the same 45° as the corners. */
+    --backdrop:
+      repeating-linear-gradient(to bottom, oklch(0.84 0.13 205 / 0.028) 0 1px, transparent 1px 4px),
+      linear-gradient(135deg, transparent 0 68%, oklch(0.84 0.13 205 / 0.045) 68% 76%, transparent 76% 78%, oklch(0.92 0.19 107 / 0.05) 78% 79.5%, transparent 79.5%);
+    --backdrop-size: auto;
+    --brand-chip: oklch(0.92 0.19 107);
+    --brand-ink: oklch(0.16 0.025 107);
+
+    color-scheme: dark;
+  }
+  /* Cut corners. Without corner-shape the theme keeps its plain 2px radii. */
+  @supports (corner-shape: bevel) {
+    [data-theme='cyberpunk'] {
+      --r-md: 0.125rem 0.125rem 0.4375rem 0.125rem;
+      --r-lg: 0.125rem 0.125rem 1rem 0.125rem;
+      --r-control: 0.125rem 0.125rem 0.5rem 0.125rem;
+    }
   }
 
   [data-theme='aesthetic'] {
@@ -477,6 +543,17 @@
   [data-theme='skynet'] header.night {
     border-bottom: 1px solid var(--night-line);
     box-shadow: 0 1px 0 oklch(0.545 0.205 27 / 0.22);
+  }
+  [data-theme='cyberpunk'] :is(.rounded-lg, .rounded-md, .rounded-control, .field, .brand-mark) {
+    corner-shape: bevel;
+  }
+  /* Misregistered signage: titles carry a hard one-pixel cyan/magenta split. */
+  [data-theme='cyberpunk'] h1 {
+    letter-spacing: 0; /* beats tracking-tight: the split needs room between letters */
+    text-shadow: -1px 0 oklch(0.84 0.13 205 / 0.75), 1px 0 oklch(0.65 0.24 5 / 0.85);
+  }
+  [data-theme='cyberpunk'] header.night {
+    border-bottom: 1px solid var(--accent);
   }
   .night .brand-mark {
     color: var(--brand-ink, var(--night-accent));

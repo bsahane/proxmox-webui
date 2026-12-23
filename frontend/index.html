@@ -12,7 +12,7 @@
     <script>
       // Theme before first paint (no flash); ?theme=<id> picks one too. Keep in sync with src/lib/theme.ts.
       (function () {
-        var ok = /^(skynet|aesthetic|classic)$/, t;
+        var ok = /^(skynet|cyberpunk|aesthetic|classic)$/, t;
         try {
           t = new URLSearchParams(location.search).get('theme');
           if (ok.test(t || '')) localStorage.setItem('examlab-theme', t);
@@ -20,7 +20,7 @@
         } catch (e) {}
         var chosen = ok.test(t || '') ? t : 'skynet';
         document.documentElement.dataset.theme = chosen;
-        document.documentElement.style.colorScheme = chosen === 'skynet' ? 'dark' : 'light';
+        document.documentElement.style.colorScheme = /^(skynet|cyberpunk)$/.test(chosen) ? 'dark' : 'light';
       })();
     </script>
   </head>

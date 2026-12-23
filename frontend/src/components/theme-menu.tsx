@@ -2,7 +2,7 @@ import * as Menu from '@radix-ui/react-dropdown-menu';
 import { Check, Palette } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { THEMES, setTheme, useTheme, type ThemeId } from '@/lib/theme';
+import { THEMES, isDark, setTheme, useTheme, type ThemeId } from '@/lib/theme';
 
 /** Theme picker. `night` for dark chrome (masthead), day otherwise (sign-in page). */
 export function ThemeMenu({ tone = 'night' }: { tone?: 'day' | 'night' }) {
@@ -44,7 +44,7 @@ export function ThemeMenu({ tone = 'night' }: { tone?: 'day' | 'night' }) {
                       key={c}
                       className={cn(
                         'h-4 w-4 border border-white/20 ring-1 ring-black/25',
-                        t.id === 'skynet' ? 'rounded-[3px]' : 'rounded-full',
+                        isDark(t.id) ? 'rounded-[3px]' : 'rounded-full',
                       )}
                       style={{ background: c }}
                     />

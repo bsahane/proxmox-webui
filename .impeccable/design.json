@@ -178,7 +178,7 @@
       "Zero-Glare Console Adjacency: Dark obsidian-titanium surfaces in SkyNet sit beside #000000 VM viewports for multi-hour sessions without bright border glare.",
       "Optical Crimson Precision: Primary actions, active tab rails, and focus indicators use Cyberdyne optical crimson, while inline links use a gamut-safe lighter crimson ink (--accent-ink) for >= 7:1 readability on dark surfaces.",
       "Contrast-Separated Destructive Semantics: Destructive text/icons (--danger) and destructive solid button fills (--danger-fill + --on-danger) are decoupled so both inline error alerts and confirmation buttons exceed 5:1 WCAG AA contrast in dark and light themes.",
-      "Switchable Multi-Theme Token Architecture: Three complete token sets (SkyNet, Aesthetic, Classic) swap via html[data-theme] (localStorage['examlab-theme'] or ?theme=<id>) with zero component hard-coding."
+      "Switchable Multi-Theme Token Architecture: Four complete token sets (SkyNet, Cyberpunk, Aesthetic, Classic) swap via html[data-theme] (localStorage['examlab-theme'] or ?theme=<id>) with zero component hard-coding."
     ],
     "rules": [
       {
@@ -193,7 +193,7 @@
       }
     ],
     "dos": [
-      "Do use semantic CSS tokens (bg-surface, border-field-line, text-accent-ink, rounded-control) for every component so all three themes work without per-component overrides.",
+      "Do use semantic CSS tokens (bg-surface, border-field-line, text-accent-ink, rounded-control) for every component so every theme works without per-component overrides.",
       "Do pair every status colour with a word or icon (Running, Waking…, Failed, AlertTriangle) so status is never conveyed by colour alone.",
       "Do route every destructive action (Power off, Reset, Rebuild, Shut down all, Delete) through ConfirmDialog stating plainly what will be lost.",
       "Do apply .data (Red Hat Mono + tabular-nums) to every IP, VMID, countdown, byte counter, and point balance.",

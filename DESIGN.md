@@ -95,21 +95,22 @@ The visual world lends four things only: typography, palette, density, and one s
 - **Zero-Glare Console Adjacency:** Dark obsidian-titanium surfaces in SkyNet sit beside `#000000` VM viewports for multi-hour sessions without bright border glare.
 - **Optical Crimson Precision:** Primary actions, active tab rails, and focus indicators use Cyberdyne optical crimson, while inline links use a gamut-safe lighter crimson ink (`--accent-ink`) for ≥ 7:1 readability on dark surfaces.
 - **Contrast-Separated Destructive Semantics:** Destructive text/icons (`--danger`) and destructive solid button fills (`--danger-fill` + `--on-danger`) are decoupled so both inline error alerts and confirmation buttons exceed 5:1 WCAG AA contrast in dark and light themes.
-- **Switchable Multi-Theme Token Architecture:** Three complete token sets (**SkyNet**, **Aesthetic**, **Classic**) swap via `html[data-theme]` (`localStorage['examlab-theme']` or `?theme=<id>`) with zero component hard-coding.
+- **Switchable Multi-Theme Token Architecture:** Four complete token sets (**SkyNet**, **Cyberpunk**, **Aesthetic**, **Classic**) swap via `html[data-theme]` (`localStorage['examlab-theme']` or `?theme=<id>`) with zero component hard-coding.
 
 ## Themes
 
 | Theme | Ground | Actions | Chrome accent | Shape | Headings | Signature |
 |---|---|---|---|---|---|---|
 | **SkyNet** (default) | Ballistic obsidian & anodized titanium, dark throughout | T-800 optical crimson, crisp white text | Optical infrared crimson | Machined 3/4 px radii | Red Hat Display 750, `-0.02em` | Cyberdyne geometric triad optical core mark, crimson masthead trace, and a faint 32 px SAC-NORAD Cartesian coordinate lattice |
+| **Cyberpunk** | Black-teal night city, dark throughout | Acid yellow, near-black text | Cyan (also inline links) | Cut bottom-right corner (`corner-shape: bevel`; plain 2 px radii where unsupported) | Red Hat Display 800, `0` | One-pixel cyan/magenta split on `h1`, yellow masthead line, faint scanlines and 45° light shafts; magenta danger, orange warnings, no glows |
 | **Aesthetic** | Blush-lilac, light | Violet | Soft pink on plum chrome | Pill buttons, 10/16 px radii | Red Hat Display 750, `-0.025em` | Two soft corner colour washes and a violet-to-pink chip behind the terminal mark |
 | **Classic** | Cool neutral, light | Ink blue | Blue on near-black chrome | 6/8 px radii | Red Hat Text 600, `-0.015em` | Clean Red Hat Learning lab sheet |
 
 ### Adding a theme
 
 1. Add a `[data-theme='<id>']` block in `frontend/src/styles/index.css` defining every surface, ink, accent, state, night-chrome, shape, shadow, and backdrop token, plus `color-scheme`. Verify body/alert contrast ≥ 4.5:1 and `--field-line` control borders ≥ 3:1.
-2. Add the theme metadata and three-colour swatch to `THEMES` in `frontend/src/lib/theme.ts` (and update `colorScheme` handling if dark).
-3. Add the theme ID to the pre-paint allowlist regex in `frontend/index.html`.
+2. Add the theme metadata and three-colour swatch to `THEMES` in `frontend/src/lib/theme.ts` (and add it to `isDark` there if dark).
+3. Add the theme ID to the pre-paint allowlist regex in `frontend/index.html` (and to the dark regex below it if dark).
 
 ## Colors
 
@@ -143,7 +144,7 @@ Cold tungsten-tinted obsidian neutrals paired with T-800 optical crimson actions
 **Display, Body & Data Fonts:** Self-hosted variable `Red Hat Display` (headings and wordmark), `Red Hat Text` (UI controls and prose), and `Red Hat Mono` (IPs, VMIDs, timers, points, and CLI snippets, all under SIL OFL).
 
 ### Hierarchy
-- **Page Headline (`h1`)** (`750` in SkyNet/Aesthetic, `600` in Classic, `1.5rem` / `24px`, `-0.02em` tracking, `text-wrap: balance`): Screen title.
+- **Page Headline (`h1`)** (`750` in SkyNet/Aesthetic, `800` in Cyberpunk, `600` in Classic, `1.5rem` / `24px`, `-0.02em` tracking (`0` in Cyberpunk), `text-wrap: balance`): Screen title.
 - **Section Title (`h2`)** (`600`, `1rem–1.125rem`, `1.35` line-height): Card, roster, and modal headings.
 - **UI Body** (`400`, `0.9375rem` / `15px`, `1.5` line-height, `65ch` max prose measure): Descriptions, instructions, and table cells.
 - **Table Column Header** (`500`, `0.75rem` / `12px`, uppercase, `0.05em` tracking, `--ink-2`): Scannable column labels.
@@ -162,6 +163,7 @@ Panels sit on tonal layering plus restrained structural shadows (`--shadow-panel
 ## Shapes
 
 - **SkyNet:** Machined precision corners — `3px` (`--r-md`, `--r-control`) on buttons, inputs, filter chips, and tab indicators; `4px` (`--r-lg`) on panels and dialogs.
+- **Cyberpunk:** One cut corner, bottom right: `7px` inputs, `8px` controls, `16px` panels; the other corners stay `2px`.
 - **Classic:** Standard software radii — `6px` controls and `8px` panels.
 - **Aesthetic:** Soft rounded — `9999px` pill controls, `10px` inputs, and `16px` panels.
 - Status dots (`StatusDot`) and linear capacity meters remain circular/rounded across all themes so shape reinforces semantic role.
@@ -177,12 +179,12 @@ Panels sit on tonal layering plus restrained structural shadows (`--shadow-panel
 - **Destructive Confirmations (`ConfirmDialog` & `HoldToConfirmButton`):** Pairing a leading `AlertTriangle` badge, plain-language explanation of what data will be lost, and either a `danger` button or a `900ms` press-and-hold (`HoldToConfirmButton`, operable by pointer or keyboard `Space`/`Enter`) for irreversible operations (`Rebuild` from snapshot, `Delete` labs).
 - **Quick Actions Command Palette (`CommandPalette`):** `⌘K` / `Ctrl+K` modal palette for jumping between machines, switching active Exam Mode consoles (`Alt+1–9`), opening VM consoles, copying machine IPs, navigating Admin sections, and switching themes.
 - **Modals (`Modal`):** Radix Dialog with `--scrim` fade, `200ms` cubic-bezier rise (`scale(0.97)`), `border-line` framing, focus trap, and a dedicated top-right `Close` button; dropdown menus (`Menu.Content`) scale from `0.96` anchored to `--radix-dropdown-menu-content-transform-origin`.
-- **Brand Emblem (`BrandMark`):** Renders the Cyberdyne geometric triad & T-800 optical reticle aperture in SkyNet and the terminal prompt icon in Classic and Aesthetic.
+- **Brand Emblem (`BrandMark`):** Renders the Cyberdyne geometric triad & T-800 optical reticle aperture in SkyNet and the terminal prompt icon in every other theme.
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** use semantic CSS tokens (`bg-surface`, `border-field-line`, `text-accent-ink`, `rounded-control`) for every component so all three themes work without per-component overrides.
+- **Do** use semantic CSS tokens (`bg-surface`, `border-field-line`, `text-accent-ink`, `rounded-control`) for every component so every theme works without per-component overrides.
 - **Do** pair every status colour with a word or icon (`Running`, `Waking…`, `Failed`, `AlertTriangle`) so status is never conveyed by colour alone.
 - **Do** route every destructive action (`Power off`, `Reset`, `Rebuild`, `Shut down all`, `Delete`) through `ConfirmDialog` stating plainly what will be lost.
 - **Do** apply `.data` (`Red Hat Mono` + `tabular-nums`) to every IP, VMID, countdown, byte counter, and point balance.
