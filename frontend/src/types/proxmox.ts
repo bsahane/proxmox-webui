@@ -174,6 +174,7 @@ export interface NewStudent {
   firstname?: string;
   lastname?: string;
   email?: string;
+  phone?: string;
 }
 
 export interface Credential {
@@ -482,4 +483,150 @@ export interface Job {
   created_by: string;
   created_at: string;
   finished_at: string | null;
+}
+
+/* ── Updates and WhatsApp ─────────────────────────────────────────────── */
+
+export type PostKind = 'announcement' | 'article';
+
+/** Everyone, or anyone in one of the cohorts or picked by name. */
+export interface Audience {
+  everyone: boolean;
+  cohorts: string[];
+  userids: string[];
+}
+
+/** GET /api/updates: a published post this account may read. */
+export interface UpdateItem {
+  id: number;
+  kind: PostKind;
+  title: string;
+  pinned: boolean;
+  published_at: string;
+  updated_at: string;
+  excerpt: string;
+  read: boolean;
+}
+
+export interface AdminPost extends Audience {
+  id: number;
+  kind: PostKind;
+  title: string;
+  pinned: boolean;
+  published_at: string | null; // null = draft
+  updated_at: string;
+  updated_by: string;
+  reads: number;
+}
+
+export interface PostInput extends Audience {
+  kind: PostKind;
+  title: string;
+  body: string;
+  pinned: boolean;
+  published: boolean;
+}
+
+export interface WhatsAppContact {
+  phone: string | null; // digits with country code
+  opted_out: boolean;
+}
+
+/** One linked WhatsApp number (an OpenWA session). */
+export interface WhatsAppNumber {
+  id: string;
+  name: string;
+  status: string;
+  phone: string | null;
+  lastError: string | null;
+}
+
+/** What this app does with a linked number. */
+export interface NumberUse {
+  on: boolean; // off = neither sends nor reads
+  desk: boolean; // its one-to-one chats are collected on the Desk
+  ai: boolean; // replies are drafted for them
+}
+
+export interface WhatsAppState {
+  configured: boolean;
+  url: string;
+  numbers: (WhatsAppNumber & NumberUse)[];
+  /** Numbers holding their queue, by number id. */
+  paused: Record<string, { until: number; reason: string }>;
+  error?: string;
+}
+
+/** One person's chat on the enquiry desk, with the reply drafted for their newest message. */
+export interface DeskChat {
+  id: number;
+  session_id: string; // the number they wrote to
+  name: string | null;
+  phone: string | null; // null when WhatsApp hides it
+  userid: string | null; // a student with this number
+  muted: boolean; // no AI drafts
+  lead: { name: string; course: string; note: string } | null;
+  last_id: number;
+  last_body: string;
+  last_from_me: boolean;
+  last_at: string;
+  waiting: boolean;
+  drafted: boolean;
+  draft: string | null;
+  draft_error: string | null;
+  check_reason: string | null;
+}
+
+export interface AiProvider {
+  id: string;
+  label: string;
+  model: string; // the default model; empty until one is saved
+  url: string; // only for the self-hosted one
+  keySaved: boolean;
+}
+
+/** What an admin typed for a provider. An empty key means the saved one. */
+export interface AiProviderInput {
+  provider: string;
+  url: string;
+  key: string;
+  model: string;
+}
+
+export interface DeskState {
+  on: boolean; // at least one number is on the desk
+  facts: string;
+  aiReady: boolean;
+  provider: string; // the one in use
+  providers: AiProvider[];
+  error: string | null;
+  chats: DeskChat[];
+}
+
+export interface DeskMessage {
+  id: number;
+  from_me: boolean;
+  body: string;
+  at: string;
+  sent_by: string | null;
+}
+
+export type WhatsAppSendStatus = 'queued' | 'sent' | 'failed' | 'unknown' | 'skipped' | 'cancelled';
+
+export interface WhatsAppBroadcast {
+  id: number;
+  session_id: string;
+  session_name: string;
+  body: string;
+  created_by: string;
+  created_at: string;
+  counts: Partial<Record<WhatsAppSendStatus, number>>;
+}
+
+export interface WhatsAppRecipient {
+  userid: string;
+  phone: string;
+  status: WhatsAppSendStatus;
+  error: string | null;
+  done_at: string | null;
 }

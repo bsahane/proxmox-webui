@@ -180,6 +180,88 @@ export async function initDatabase(): Promise<void> {
         lab_id INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_point_ledger_user_at ON point_ledger (userid, at DESC);
+
+      -- Announcements and articles. No published_at = draft. The audience is everyone, or cohorts and/or students.
+      CREATE TABLE IF NOT EXISTS posts (
+        id SERIAL PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('announcement', 'article')),
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        pinned BOOLEAN NOT NULL DEFAULT FALSE,
+        everyone BOOLEAN NOT NULL DEFAULT FALSE,
+        cohorts TEXT[] NOT NULL DEFAULT '{}',
+        userids TEXT[] NOT NULL DEFAULT '{}',
+        published_at TIMESTAMPTZ,
+        updated_by TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS post_reads (
+        post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+        userid TEXT NOT NULL,
+        read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (post_id, userid)
+      );
+
+      -- WhatsApp numbers (digits with country code) and the outbox that OpenWA is fed from.
+      CREATE TABLE IF NOT EXISTS student_contacts (
+        userid TEXT PRIMARY KEY,
+        phone TEXT CHECK (phone ~ '^[1-9][0-9]{7,14}$'),
+        opted_out BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_by TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS wa_broadcasts (
+        id SERIAL PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        session_name TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS wa_messages (
+        id BIGSERIAL PRIMARY KEY,
+        broadcast_id INTEGER NOT NULL REFERENCES wa_broadcasts(id) ON DELETE CASCADE,
+        userid TEXT NOT NULL,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued'
+          CHECK (status IN ('queued', 'sent', 'failed', 'unknown', 'skipped', 'cancelled')),
+        send_key UUID NOT NULL DEFAULT gen_random_uuid(),
+        error TEXT,
+        queued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        done_at TIMESTAMPTZ,
+        UNIQUE (broadcast_id, userid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wa_messages_queued ON wa_messages (broadcast_id, id) WHERE status = 'queued';
+
+      -- Enquiry desk: people who wrote to the desk number, and the reply drafted for their newest message.
+      CREATE TABLE IF NOT EXISTS desk_chats (
+        id SERIAL PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        wa_chat TEXT NOT NULL,
+        name TEXT,
+        phone TEXT, -- NULL = not looked up yet, '' = WhatsApp hides it
+        muted BOOLEAN NOT NULL DEFAULT FALSE,
+        lead JSONB,
+        draft TEXT,
+        draft_error TEXT,
+        check_reason TEXT,
+        draft_for BIGINT, -- the desk_messages id the draft answers
+        handled_id BIGINT,
+        cleared_at TIMESTAMPTZ,
+        UNIQUE (session_id, wa_chat)
+      );
+      CREATE TABLE IF NOT EXISTS desk_messages (
+        id BIGSERIAL PRIMARY KEY,
+        chat_id INTEGER NOT NULL REFERENCES desk_chats(id) ON DELETE CASCADE,
+        wa_id TEXT NOT NULL,
+        from_me BOOLEAN NOT NULL,
+        body TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL,
+        sent_by TEXT,
+        UNIQUE (chat_id, wa_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_desk_messages_latest ON desk_messages (chat_id, at DESC, id DESC);
     `);
     client.release();
     logger.info('Database connection established successfully');

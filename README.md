@@ -103,7 +103,30 @@ If the Proxmox server moves and nobody can sign in, clear the saved host and set
 | `POSTGRES_PASSWORD` | yes | Database password |
 | `CERT_METHOD` | `selfsigned` | `selfsigned`, `mkcert` (trusted on your machine) or `letsencrypt` (public domain only) |
 | `DOMAIN_NAME`, `ADDITIONAL_DOMAINS`, `LETSENCRYPT_EMAIL` | | Certificate names |
+| `OPENWA_API_KEY` / `OPENWA_URL` | no | Starting key and address of the WhatsApp gateway; an empty key keeps WhatsApp off |
 | `APP_PORT` / `APP_HTTP_PORT` | `443` / `80` | Published ports |
+
+### Updates and WhatsApp
+
+- **Updates** (`/admin/updates`): publish announcements and articles in Markdown to everyone, to cohorts or to single students. Students see them under the bell.
+- **WhatsApp** (`/admin/whatsapp`, admins only): send messages to students from one or more linked numbers through [OpenWA](https://github.com/rmyndharis/OpenWA), a gateway you host yourself.
+
+To switch WhatsApp on:
+
+1. Set `OPENWA_API_KEY` in `.env` (32 or more characters, for example from `openssl rand -hex 32`).
+2. Run `docker compose --profile whatsapp up -d`. This downloads the OpenWA image and restarts the backend with the key.
+3. Open **Admin → WhatsApp**, choose **Add number** and scan the QR code. Repeat for each number.
+4. Add students' numbers under **Admin → Students**, one by one or as the fifth CSV column. Students can also add their own under Updates, and stop messages there.
+
+OpenWA is an unofficial WhatsApp client, and WhatsApp can restrict or ban numbers that use one. Use a spare number, and message only students who agreed to it. Each number needs a browser inside the container, so raise `OPENWA_MEM_LIMIT` (default `2g`) if you link several.
+
+Each number has its own switches on that page: **Switched on** (off = this app neither sends from it nor reads it; it stays linked), **Collect chats on the Desk**, and **Draft replies with AI**.
+
+**Desk** (`/admin/desk`, admins only) collects one-to-one chats from the numbers you put on it and drafts a reply to each enquiry with AI. Nothing is sent until an admin presses Send. To use it, tick **Collect chats on the Desk** for a number kept for enquiries, write your class details (drafts use only those), and set up an AI provider: Anthropic, OpenAI, Google Gemini, OpenRouter, or any OpenAI-compatible server such as Ollama. Each provider keeps its own key and default model; one is in use at a time. Keep in mind:
+
+- Drafts are billed to that key, up to 200 a day and 20 per chat.
+- The conversation and your class details are sent to the provider you pick. Claude Opus 5.6 needs an account with 30-day data retention.
+- Chats are erased from this app after 90 quiet days.
 
 ### Certificates
 
@@ -139,6 +162,7 @@ Checks: `npm run type-check`, `npm run lint` and `npm run build` in `frontend/`;
 - Settings changes require `Sys.Modify` on `/`, checked against Proxmox with the caller's ticket. Before the first setup, anyone who can reach the app can run setup, but only with an admin login on the server they name. Set `PROXMOX_HOST` in `.env` if the app is reachable by others before you finish setup.
 - The auto-stop token is stored in PostgreSQL in plain text, as it was in `.env`.
 - Auto-stop endpoints check `VM.PowerMgmt` (write) or `VM.Audit` (read) against Proxmox for the caller's ticket. Node names are validated before they reach a URL.
+- The OpenWA key stays on the server and is stored encrypted. OpenWA publishes no port. Changes to students' numbers are in the audit log, without the number itself.
 - No CORS: everything is same-origin through nginx. Rate limiting is per client IP (`trust proxy` is set for nginx).
 - The Proxmox ticket lives in `localStorage` and a JS-readable cookie, as the Proxmox UI itself does. See the roadmap item on HttpOnly sessions.
 - nginx talks to Proxmox with `proxy_ssl_verify off` (Proxmox ships a self-signed certificate). Pin the Proxmox CA if it sits on an untrusted network.
@@ -147,7 +171,7 @@ Checks: `npm run type-check`, `npm run lint` and `npm run build` in `frontend/`;
 
 ## Roadmap: suggested improvements
 
-Ordered by how much closer each one gets you to the real Red Hat environment. Items 1–3 and 6 are planned in detail in [docs/ADMIN-PLAN.md](docs/ADMIN-PLAN.md).
+Ordered by how much closer each one gets you to the real Red Hat environment. Items 1–3 and 6 are planned in detail in [docs/ADMIN-PLAN.md](docs/ADMIN-PLAN.md). Student access (expiry warnings, activity, course paths, instructor role) is planned in [docs/ACCESS-PLAN.md](docs/ACCESS-PLAN.md), based on how Red Hat's labs handle it.
 
 1. **Instructor provisioning screen.** Create a student (user, pool, ACL), clone a lab blueprint, take the `initial` snapshots, and reset or delete a whole class, all from the UI instead of the CLI steps above.
 2. **Lab blueprints that mirror the classroom layout.** A YAML file per course describing machines (`servera`, `serverb`, `workstation`, plus a `classroom`/utility server that hosts BaseOS/AppStream repos, DNS and NTP), so labs match what RHCSA/RHCE tasks expect.

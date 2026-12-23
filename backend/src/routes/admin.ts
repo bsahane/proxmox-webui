@@ -16,6 +16,8 @@ import {
   setLabsPinned,
 } from '../services/labs.js';
 import { audit, listAudit } from '../services/audit.js';
+import { forgetInPosts } from '../services/posts.js';
+import { deleteContact, normalizePhone, saveContacts } from '../services/whatsapp.js';
 import { deleteNote, listNotes, noteBody, readNote, saveNote } from '../services/notes.js';
 import { autoscaleErrors, normalizeAutoscale, saveSettings, settings } from '../services/settings.js';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
@@ -288,6 +290,7 @@ adminRouter.delete('/cohorts/:id', wrap(async (req, res) => {
     return;
   }
   await deleteCohort(pve(res), id);
+  await forgetInPosts({ cohort: id });
   await audit(res.locals.admin, 'cohort.delete', id);
   res.status(204).end();
 }));
@@ -335,6 +338,7 @@ adminRouter.post('/students', wrap(async (req, res) => {
     firstname: String(u?.firstname ?? '').trim(),
     lastname: String(u?.lastname ?? '').trim(),
     email: String(u?.email ?? '').trim(),
+    phone: String(u?.phone ?? '').trim(),
   }));
   const seen = new Set<string>();
   const problems = rows
@@ -360,6 +364,11 @@ adminRouter.post('/students', wrap(async (req, res) => {
         actor: res.locals.admin,
         reason: `Initial student allocation (${secondsToHours(startSec)}h · ${secondsToPoints(startSec)} pts)`,
       },
+    );
+    const phones = new Map(rows.map((r) => [`${r.username}@pve`, normalizePhone(r.phone)]));
+    await saveContacts(
+      result.created.flatMap((c) => (phones.get(c.userid) ? [{ userid: c.userid, phone: phones.get(c.userid)! }] : [])),
+      res.locals.admin,
     );
   }
   await audit(res.locals.admin, 'student.create', cohort, {
@@ -481,6 +490,8 @@ adminRouter.delete('/students/:userid', wrap(async (req, res) => {
   }
   await deleteStudent(pve(res), s.userid);
   await deleteStudentPoints(s.userid);
+  await forgetInPosts({ userid: s.userid });
+  await deleteContact(s.userid);
   await audit(res.locals.admin, 'student.delete', s.userid);
   res.status(204).end();
 }));

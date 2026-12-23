@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Coins, LogOut, PauseCircle, Search } from 'lucide-react';
+import { Bell, Coins, LogOut, PauseCircle, Search } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth-store';
 import { APP_NAME, cn } from '@/lib/utils';
+import { useUpdates } from '@/lib/updates';
 import { computeLivePoints, formatDuration, formatPoints, useIsAdmin, useMyFleet, useNow } from '@/lib/lab';
 import { BrandMark } from '@/components/brand-mark';
 import { ThemeMenu } from '@/components/theme-menu';
@@ -46,12 +47,16 @@ export function Masthead({ children }: { children?: ReactNode }) {
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           {children}
           {!admin.data && username && <StudentPointsChip />}
+          <UpdatesBell />
           <button
             type="button"
             onClick={openCommandPalette}
             aria-label="Quick actions (Command+K or Control+K)"
             title="Quick actions (⌘K / Ctrl+K)"
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-transparent px-2 text-xs text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink md:border-night-line md:bg-night-2 md:px-2.5"
+            className={cn(
+              'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-transparent px-2 text-xs text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink md:border-night-line md:bg-night-2 md:px-2.5',
+              !admin.data && 'max-sm:hidden', // students' phones need the room for the points chip and the bell
+            )}
           >
             <Search className="h-3.5 w-3.5 shrink-0" aria-hidden />
             <span className="hidden lg:inline">Quick jump</span>
@@ -77,6 +82,31 @@ export function Masthead({ children }: { children?: ReactNode }) {
         </div>
       </div>
     </header>
+  );
+}
+
+function UpdatesBell() {
+  const unread = useUpdates().data?.filter((u) => !u.read).length ?? 0;
+  const label = unread ? `Updates, ${unread} unread` : 'Updates';
+  return (
+    <NavLink
+      to="/updates"
+      aria-label={label}
+      title={label}
+      className={({ isActive }) =>
+        cn(
+          'inline-flex h-8 shrink-0 items-center gap-1 rounded-control px-2 transition-colors hover:bg-night-3 hover:text-night-ink',
+          isActive || unread ? 'text-night-ink' : 'text-night-ink-2',
+        )
+      }
+    >
+      <Bell className="h-4 w-4 shrink-0" aria-hidden />
+      {unread > 0 && (
+        <span className="data rounded-control bg-accent px-1 text-[11px] font-semibold leading-4 text-on-accent" aria-hidden>
+          {unread > 9 ? '9+' : unread}
+        </span>
+      )}
+    </NavLink>
   );
 }
 
@@ -106,9 +136,9 @@ function StudentPointsChip() {
       }
     >
       {running > 0 ? (
-        <Coins className="h-3.5 w-3.5 shrink-0 text-night-accent" aria-hidden />
+        <Coins className="h-3.5 w-3.5 shrink-0 text-night-accent max-[400px]:hidden" aria-hidden />
       ) : (
-        <PauseCircle className="h-3.5 w-3.5 shrink-0 text-night-ink-2" aria-hidden />
+        <PauseCircle className="h-3.5 w-3.5 shrink-0 text-night-ink-2 max-[400px]:hidden" aria-hidden />
       )}
       <span>
         <RollingDigits value={formatPoints(live.points)} numericKey={live.points} />

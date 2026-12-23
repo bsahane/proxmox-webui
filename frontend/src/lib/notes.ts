@@ -18,3 +18,16 @@ export function useNotes(): CourseNote[] {
 }
 
 export const notesForPool = (notes: CourseNote[], pool: string | undefined) => (pool ? notes.filter((n) => n.pools.includes(pool)) : []);
+
+const MAX_BYTES = 512 * 1024; // same limit as the backend
+
+/** Read an uploaded file into a draft: the title comes from its first heading, else the file name. */
+export async function readMarkdownFile(f: File): Promise<{ title: string; body: string; kind: NoteKind }> {
+  if (f.size > MAX_BYTES) throw new Error(`${f.name} is over ${MAX_BYTES / 1024} KB. Split it into smaller documents.`);
+  const body = (await f.text()).replace(/^\uFEFF/, '');
+  if (body.includes('\0')) throw new Error(`${f.name} isn’t a text file. Upload Markdown (.md).`);
+  if (!body.trim()) throw new Error(`${f.name} is empty.`);
+  const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(body)?.[1].replace(/[*_`]/g, '');
+  const title = (heading ?? f.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ')).trim().slice(0, 120);
+  return { title, body, kind: /paper|exam|question|mock/i.test(`${f.name} ${title}`) ? 'paper' : 'notes' };
+}

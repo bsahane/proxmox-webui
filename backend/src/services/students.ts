@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
-import { pveError, type Pve } from './proxmox.js';
+import { asAdmin, pveError, type Pve } from './proxmox.js';
+import { PHONE_HELP, normalizePhone } from './whatsapp.js';
 
 /**
  * Students are Proxmox users in the `pve` realm; cohorts are Proxmox groups named `cohort-<name>`.
@@ -37,6 +38,7 @@ export interface NewStudent {
   firstname?: string;
   lastname?: string;
   email?: string;
+  phone?: string; // WhatsApp; kept by the app, Proxmox has no field for it
 }
 
 // No look-alike characters (0/O, 1/l/I), so passwords read off a printout work first time.
@@ -57,6 +59,7 @@ export function studentProblems(s: NewStudent): string[] {
   if (!USERNAME_RE.test(s.username ?? '')) p.push('username must be 2–32 lowercase letters, digits, . _ or -, starting with a letter');
   else if (RESERVED.has(s.username)) p.push(`“${s.username}” is reserved`);
   if (s.email && !EMAIL_RE.test(s.email)) p.push('email doesn’t look valid');
+  if (s.phone && normalizePhone(s.phone) === null) p.push(`WhatsApp number ${PHONE_HELP}`);
   for (const k of ['firstname', 'lastname'] as const) if ((s[k] ?? '').length > MAX_NAME) p.push(`${k} is longer than ${MAX_NAME} characters`);
   return p;
 }
@@ -89,6 +92,17 @@ export async function listStudents(api: Pve): Promise<Student[]> {
     });
   }
   return students.sort((a, b) => a.cohort.localeCompare(b.cohort) || a.username.localeCompare(b.username));
+}
+
+/** Can sign in right now: enabled and not past the expiry date. */
+export const isActive = (s: Pick<Student, 'enabled' | 'expire'>, now = Date.now()) => s.enabled && (!s.expire || s.expire * 1000 > now);
+
+/** The caller's own cohorts, asked with their own ticket: Proxmox always lists the signed-in user, groups included. */
+export async function ownCohorts(ticket: string, userid: string): Promise<string[]> {
+  const users: Record<string, any>[] = (await asAdmin({ ticket, csrf: '' }).get('access/users', { params: { full: 1 } })).data.data;
+  return groupList(users.find((u) => u.userid === userid)?.groups)
+    .filter((g) => g.startsWith(COHORT_PREFIX))
+    .map((g) => g.slice(COHORT_PREFIX.length));
 }
 
 export async function createCohort(api: Pve, id: string, comment: string): Promise<void> {
