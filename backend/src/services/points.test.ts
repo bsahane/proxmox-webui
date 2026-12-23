@@ -174,3 +174,17 @@ test('long gap between ticks is capped at MAX_TICK_ELAPSED_SEC so backend downti
   assert.equal(afterDowntime.burnedSeconds, MAX_TICK_ELAPSED_SEC);
   assert.equal(afterDowntime.nextBalanceSeconds, 100_000 - MAX_TICK_ELAPSED_SEC);
 });
+
+test('part-seconds carry over between ticks, so an hour of uneven ticks bills an hour', () => {
+  const t0 = 1_700_000_000_000;
+  let balanceSeconds = 10_000;
+  let lastMeteredAtMs: number | null = t0;
+  for (let i = 1; i <= 240; i++) {
+    // Real timers land a few ms early or late around every 15s.
+    const nowMs = t0 + i * 15_000 + (i === 240 ? 0 : i % 2 ? -7 : 7);
+    const tick = evaluateStudentMeterTick({ balanceSeconds, lastMeteredAtMs, nowMs, activeVms: [vm(101)] });
+    balanceSeconds = tick.nextBalanceSeconds;
+    lastMeteredAtMs = tick.nextLastMeteredAtMs;
+  }
+  assert.equal(10_000 - balanceSeconds, 3600);
+});

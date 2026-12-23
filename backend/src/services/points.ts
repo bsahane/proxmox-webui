@@ -193,7 +193,8 @@ export function evaluateStudentMeterTick(input: {
       nextLastMeteredAtMs = lastMeteredAtMs;
     } else {
       elapsedSec = Math.min(MAX_TICK_ELAPSED_SEC, rawElapsed);
-      nextLastMeteredAtMs = nowMs;
+      // Keep the unbilled part-second for the next tick; dropping it undercharged by up to 1s per tick.
+      nextLastMeteredAtMs = nowMs - ((nowMs - lastMeteredAtMs) % 1000);
     }
   }
 
