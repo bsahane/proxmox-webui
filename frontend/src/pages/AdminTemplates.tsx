@@ -14,7 +14,16 @@ const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 const th = 'px-3 py-2.5 font-medium';
 const td = 'px-3 py-2.5 align-top';
 
-const uses = (m: BlueprintMachine, t: TemplateInfo) => m.template === t.vmid;
+/** Mirrors matchTemplateOnNode on the backend: VMID on that node first, then template_name fallback. */
+function uses(m: BlueprintMachine, t: TemplateInfo, all: TemplateInfo[]): boolean {
+  const onNode = all.filter((x) => x.node === t.node);
+  const byVmid = onNode.find((x) => x.vmid === m.template);
+  if (byVmid) return byVmid.vmid === t.vmid;
+  return Boolean(m.template_name && m.template_name.trim().toLowerCase() === t.name.trim().toLowerCase());
+}
+
+const exactMatch = (m: BlueprintMachine, t: TemplateInfo) =>
+  m.template === t.vmid && m.template_name?.trim().toLowerCase() === t.name.trim().toLowerCase();
 
 export default function AdminTemplates() {
   const readiness = useQuery({ queryKey: ['readiness'], queryFn: () => proxmoxApi.readiness() });
@@ -60,7 +69,7 @@ export default function AdminTemplates() {
             </thead>
             <tbody className="divide-y divide-line">
               {templates.map((t) => {
-                const usedBy = blueprints.data.filter((b) => b.spec.machines.some((m) => uses(m, t)));
+                const usedBy = blueprints.data.filter((b) => b.spec.machines.some((m) => uses(m, t, templates)));
                 const missing = [t.agent === false && 'no guest agent', t.cloudinit === false && 'no cloud-init'].filter(Boolean);
                 return (
                   <tr key={`${t.node}-${t.vmid}`}>
@@ -88,7 +97,7 @@ export default function AdminTemplates() {
                       )}
                     </td>
                     <td className={cn(td, 'pr-5 text-right')}>
-                      {blueprints.data.length > 0 && <SetTemplate t={t} blueprints={blueprints.data} />}
+                      {blueprints.data.length > 0 && <SetTemplate t={t} blueprints={blueprints.data} templates={templates} />}
                     </td>
                   </tr>
                 );
@@ -210,7 +219,7 @@ function NewTemplate() {
 
 /* ── Set on a blueprint ─────────────────────────────────────────────────── */
 
-function SetTemplate({ t, blueprints }: { t: TemplateInfo; blueprints: Blueprint[] }) {
+function SetTemplate({ t, blueprints, templates }: { t: TemplateInfo; blueprints: Blueprint[]; templates: TemplateInfo[] }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [id, setId] = useState(blueprints[0].id);
@@ -274,27 +283,37 @@ function SetTemplate({ t, blueprints }: { t: TemplateInfo; blueprints: Blueprint
         <fieldset>
           <legend className="field-label">Machines that clone this template</legend>
           <ul className="space-y-1.5">
-            {bp.spec.machines.map((m) => (
-              <li key={m.name}>
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={uses(m, t) || names.has(m.name)}
-                    disabled={uses(m, t)}
-                    onChange={() => {
-                      const next = new Set(names);
-                      if (!next.delete(m.name)) next.add(m.name);
-                      setNames(next);
-                    }}
-                  />
-                  <span className="data font-medium">{m.name}</span>
-                  <span className="text-ink-2">
-                    {uses(m, t) ? 'uses it already' : `now ${m.template_name ? `${m.template_name} (${m.template})` : m.template}`}
-                    {m.extra_disks.length > 0 && ` · adds ${m.extra_disks.length} extra disk${m.extra_disks.length === 1 ? '' : 's'}`}
-                  </span>
-                </label>
-              </li>
-            ))}
+            {bp.spec.machines.map((m) => {
+              const alreadyExact = exactMatch(m, t);
+              const matchedHere = uses(m, t, templates);
+              return (
+                <li key={m.name}>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={alreadyExact || names.has(m.name)}
+                      disabled={alreadyExact}
+                      onChange={() => {
+                        const next = new Set(names);
+                        if (!next.delete(m.name)) next.add(m.name);
+                        setNames(next);
+                      }}
+                    />
+                    <span className="data font-medium">{m.name}</span>
+                    <span className="text-ink-2">
+                      {alreadyExact
+                        ? 'uses it already'
+                        : matchedHere
+                          ? m.template === t.vmid
+                            ? 'uses this ID (set to also save name)'
+                            : `matched by name (primary ID ${m.template})`
+                          : `now ${m.template_name ? `${m.template_name} (${m.template})` : m.template}`}
+                      {m.extra_disks.length > 0 && ` · adds ${m.extra_disks.length} extra disk${m.extra_disks.length === 1 ? '' : 's'}`}
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
           </ul>
         </fieldset>
         <p className="text-sm text-ink-2">All templates in one blueprint must be on the same node. Labs that already exist keep their machines until you re-provision them.</p>
