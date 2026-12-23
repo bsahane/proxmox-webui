@@ -135,6 +135,15 @@ Playwright isn't installed yet; ask before adding it as a dev dependency. Scope:
 
 ---
 
+### 5.7 Updates and WhatsApp (built 2026-12-23)
+
+Design, Red Hat comparison and what comes next: [ACCESS-PLAN.md](ACCESS-PLAN.md). Checked against a mock Proxmox and a mock OpenWA only. Still owed, and needs the user:
+
+- [ ] **A real number:** start OpenWA (`--profile whatsapp`), link a spare number by QR code, and send one message to the user's own phone.
+- [ ] **A real student sign-in:** a student in a `cohort-*` group sees only the updates for their cohort.
+
+---
+
 ## 6. Not in this plan (don't start without the user)
 
 Graded exams via the guest agent, server-side exam sessions with power lock, console extras, HttpOnly sessions, an instructor tier narrower than admin, LDAP sync. See README "Roadmap" and ADMIN-PLAN section 9 "Later".

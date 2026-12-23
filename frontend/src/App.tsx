@@ -8,6 +8,7 @@ import { proxmoxApi } from '@/services/proxmox-api';
 import Login from '@/pages/Login';
 import Dashboard from '@/pages/Dashboard';
 import Exam from '@/pages/Exam';
+import Updates from '@/pages/Updates';
 import Console from '@/pages/Console';
 import AdminLayout, { AdminSettings } from '@/pages/Admin';
 import AdminOverview from '@/pages/AdminOverview';
@@ -16,6 +17,8 @@ import AdminStudents from '@/pages/AdminStudents';
 import AdminBlueprints, { BlueprintEditor } from '@/pages/AdminBlueprints';
 import AdminLabs from '@/pages/AdminLabs';
 import AdminNotes from '@/pages/AdminNotes';
+import AdminUpdates from '@/pages/AdminUpdates';
+import AdminWhatsApp from '@/pages/AdminWhatsApp';
 import AdminJobs from '@/pages/AdminJobs';
 import AdminAudit from '@/pages/AdminAudit';
 
@@ -47,6 +50,8 @@ export default function App() {
           <Route path="/" element={<Login />} />
           <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
           <Route path="/exam" element={<RequireAuth><Exam /></RequireAuth>} />
+          <Route path="/updates" element={<RequireAuth><Updates /></RequireAuth>} />
+          <Route path="/updates/:id" element={<RequireAuth><Updates /></RequireAuth>} />
           <Route path="/admin" element={<RequireAuth><AdminLayout /></RequireAuth>}>
             <Route index element={<AdminOverview />} />
             <Route path="nodes" element={<AdminNodes />} />
@@ -56,6 +61,8 @@ export default function App() {
             <Route path="blueprints/:id" element={<BlueprintEditor />} />
             <Route path="labs" element={<AdminLabs />} />
             <Route path="notes" element={<AdminNotes />} />
+            <Route path="updates" element={<AdminUpdates />} />
+            <Route path="whatsapp" element={<AdminWhatsApp />} />
             <Route path="jobs" element={<AdminJobs />} />
             <Route path="audit" element={<AdminAudit />} />
             <Route path="settings" element={<AdminSettings />} />

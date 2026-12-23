@@ -164,6 +164,7 @@ export interface NewStudent {
   firstname?: string;
   lastname?: string;
   email?: string;
+  phone?: string;
 }
 
 export interface Credential {
@@ -472,4 +473,89 @@ export interface Job {
   created_by: string;
   created_at: string;
   finished_at: string | null;
+}
+
+/* ── Updates and WhatsApp ─────────────────────────────────────────────── */
+
+export type PostKind = 'announcement' | 'article';
+
+/** Everyone, or anyone in one of the cohorts or picked by name. */
+export interface Audience {
+  everyone: boolean;
+  cohorts: string[];
+  userids: string[];
+}
+
+/** GET /api/updates: a published post this account may read. */
+export interface UpdateItem {
+  id: number;
+  kind: PostKind;
+  title: string;
+  pinned: boolean;
+  published_at: string;
+  updated_at: string;
+  excerpt: string;
+  read: boolean;
+}
+
+export interface AdminPost extends Audience {
+  id: number;
+  kind: PostKind;
+  title: string;
+  pinned: boolean;
+  published_at: string | null; // null = draft
+  updated_at: string;
+  updated_by: string;
+  reads: number;
+}
+
+export interface PostInput extends Audience {
+  kind: PostKind;
+  title: string;
+  body: string;
+  pinned: boolean;
+  published: boolean;
+}
+
+export interface WhatsAppContact {
+  phone: string | null; // digits with country code
+  opted_out: boolean;
+}
+
+/** One linked WhatsApp number (an OpenWA session). */
+export interface WhatsAppNumber {
+  id: string;
+  name: string;
+  status: string;
+  phone: string | null;
+  lastError: string | null;
+}
+
+export interface WhatsAppState {
+  configured: boolean;
+  url: string;
+  numbers: WhatsAppNumber[];
+  /** Numbers holding their queue, by number id. */
+  paused: Record<string, { until: number; reason: string }>;
+  error?: string;
+}
+
+export type WhatsAppSendStatus = 'queued' | 'sent' | 'failed' | 'unknown' | 'skipped' | 'cancelled';
+
+export interface WhatsAppBroadcast {
+  id: number;
+  session_id: string;
+  session_name: string;
+  body: string;
+  created_by: string;
+  created_at: string;
+  counts: Partial<Record<WhatsAppSendStatus, number>>;
+}
+
+export interface WhatsAppRecipient {
+  userid: string;
+  phone: string;
+  status: WhatsAppSendStatus;
+  error: string | null;
+  done_at: string | null;
 }

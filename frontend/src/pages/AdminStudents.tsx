@@ -2,16 +2,17 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AxiosError } from 'axios';
-import { Check, Coins, Copy, Download, KeyRound, Loader2, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { Check, Coins, Copy, Download, KeyRound, Loader2, MessageCircle, Phone, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
+import { ComposeWhatsApp, type ComposeStart } from '@/components/whatsapp-compose';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatPoints, POINTS_PER_HOUR, usePublicSettings } from '@/lib/lab';
 import { pushToast } from '@/lib/ui-store';
 import { cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Alert, Loading } from '@/pages/Admin';
-import type { Cohort, CreateStudentsResult, Credential, NewStudent, Student } from '@/types/proxmox';
+import type { Cohort, CreateStudentsResult, Credential, NewStudent, Student, WhatsAppContact } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
@@ -19,6 +20,8 @@ export default function AdminStudents() {
   const cohorts = useQuery({ queryKey: ['cohorts'], queryFn: () => proxmoxApi.cohorts() });
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students() });
   const [cohort, setCohort] = useState<string | null>(null); // null = all
+  // A roster without phone numbers is still useful, so this one may fail quietly into the cells.
+  const contacts = useQuery({ queryKey: ['contacts'], queryFn: () => proxmoxApi.contacts() });
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
@@ -95,7 +98,7 @@ export default function AdminStudents() {
             </p>
           ) : (
             <div className="relative overflow-x-auto">
-              <StudentTable students={shown} selected={selected} setSelected={setSelected} showCohort={!cohort} />
+              <StudentTable students={shown} contacts={contacts.data} selected={selected} setSelected={setSelected} showCohort={!cohort} />
             </div>
           )}
         </section>
@@ -327,11 +330,13 @@ const formatDate = (epoch: number) => (epoch ? new Date(epoch * 1000).toLocaleDa
 
 function StudentTable({
   students,
+  contacts,
   selected,
   setSelected,
   showCohort,
 }: {
   students: Student[];
+  contacts: Record<string, WhatsAppContact> | undefined;
   selected: Set<string>;
   setSelected: (s: Set<string>) => void;
   showCohort: boolean;
@@ -357,6 +362,7 @@ function StudentTable({
           </th>
           <th scope="col" className={th}>Student</th>
           <th scope="col" className={cn(th, 'hidden md:table-cell')}>Email</th>
+          <th scope="col" className={cn(th, 'hidden lg:table-cell')}>WhatsApp</th>
           {showCohort && (
             <th scope="col" className={cn(th, 'hidden sm:table-cell')}>
               Cohort
@@ -386,6 +392,9 @@ function StudentTable({
                 {showCohort && <span className="data block text-xs text-ink-2 sm:hidden">{s.cohort}</span>}
               </td>
               <td className={cn(td, 'hidden text-ink-2 md:table-cell')}>{s.email || '–'}</td>
+              <td className={cn(td, 'hidden whitespace-nowrap text-ink-2 lg:table-cell')}>
+                <ContactText c={contacts?.[s.userid]} loaded={contacts !== undefined} />
+              </td>
               {showCohort && <td className={cn(td, 'data hidden whitespace-nowrap text-ink-2 sm:table-cell')}>{s.cohort}</td>}
               <td className={cn(td, 'whitespace-nowrap')}>
                 <span
@@ -410,6 +419,7 @@ function StudentTable({
               <td className={cn(td, st.tone)}>{st.label}</td>
               <td className={cn(td, 'hidden whitespace-nowrap sm:table-cell')}>{formatDate(s.expire)}</td>
               <td className={cn(td, 'whitespace-nowrap pr-2 text-right sm:pr-3')}>
+                {contacts && <EditContact s={s} c={contacts[s.userid]} />}
                 <ManageStudentPoints s={s} />
                 <ResetPassword s={s} />
                 <DeleteStudent s={s} />
@@ -431,6 +441,7 @@ function BulkBar({ userids, cohorts, onDone }: { userids: string[]; cohorts: Coh
   const qc = useQueryClient();
   const [expiry, setExpiry] = useState('');
   const [target, setTarget] = useState('');
+  const [message, setMessage] = useState<ComposeStart | null>(null);
   const run = useMutation({
     mutationFn: (change: { enable?: boolean; expire?: number; cohort?: string }) => proxmoxApi.updateStudents(userids, change),
     onSuccess: (r) => {
@@ -459,6 +470,10 @@ function BulkBar({ userids, cohorts, onDone }: { userids: string[]; cohorts: Coh
         Disable
       </Button>
       <BulkPointsModal userids={userids} onDone={onDone} />
+      <Button size="sm" onClick={() => setMessage({ text: '', audience: { everyone: false, cohorts: [], userids } })}>
+        <MessageCircle aria-hidden /> Message…
+      </Button>
+      <ComposeWhatsApp start={message} onClose={() => setMessage(null)} onSent={onDone} />
       <span className="flex items-center gap-1">
         <label htmlFor="bulk-expiry" className="sr-only">
           Expiry date
@@ -501,7 +516,7 @@ function BulkBar({ userids, cohorts, onDone }: { userids: string[]; cohorts: Coh
 /* ── Add students ───────────────────────────────────────────────────────── */
 
 /**
- * One student per line: username, first name, last name, email. A header row starting with
+ * One student per line: username, first name, last name, email, WhatsApp number. A header row starting with
  * "username" is skipped. ponytail: plain comma split, no quoted fields; names with commas need a CSV parser.
  */
 function parseStudents(text: string): NewStudent[] {
@@ -509,7 +524,7 @@ function parseStudents(text: string): NewStudent[] {
     .split(/\r?\n/)
     .map((line) => line.split(',').map((c) => c.trim()))
     .filter((cells) => cells[0] && cells[0].toLowerCase() !== 'username')
-    .map(([username, firstname = '', lastname = '', email = '']) => ({ username: username.toLowerCase(), firstname, lastname, email }));
+    .map(([username, firstname = '', lastname = '', email = '', phone = '']) => ({ username: username.toLowerCase(), firstname, lastname, email, phone }));
 }
 
 function downloadCredentials(creds: Credential[], cohort: string) {
@@ -610,7 +625,7 @@ function AddStudents({ cohorts, defaultCohort }: { cohorts: Cohort[]; defaultCoh
           <div>
             <div className="flex items-baseline justify-between">
               <label htmlFor="add-rows" className="field-label">
-                One per line: username, first name, last name, email
+                One per line: username, first name, last name, email, WhatsApp number
               </label>
               <label className="cursor-pointer text-sm text-accent-ink hover:underline">
                 Load CSV…
@@ -629,13 +644,13 @@ function AddStudents({ cohorts, defaultCohort }: { cohorts: Cohort[]; defaultCoh
             <textarea
               id="add-rows"
               className="field data h-40 resize-y py-2"
-              placeholder={'alice, Alice, Smith, alice@example.com\nbob, Bob, Jones'}
+              placeholder={'alice, Alice, Smith, alice@example.com, +919800000000\nbob, Bob, Jones'}
               spellCheck={false}
               value={text}
               onChange={(e) => setText(e.target.value)}
             />
             <p className="mt-1 text-sm text-ink-2">
-              {rows.length} student{rows.length === 1 ? '' : 's'} · each gets a generated password, shown once after creating.
+              {rows.length} student{rows.length === 1 ? '' : 's'} · only the username is required. Each gets a generated password, shown once after creating.
             </p>
           </div>
           {create.isError && (
@@ -727,6 +742,82 @@ function Created({ result, cohort, onClose }: { result: CreateStudentsResult; co
         </Button>
       </div>
     </div>
+  );
+}
+
+/* ── WhatsApp ───────────────────────────────────────────────────────────── */
+
+function ContactText({ c, loaded }: { c: WhatsAppContact | undefined; loaded: boolean }) {
+  if (!loaded) return <>–</>;
+  if (c?.opted_out) return <>Stopped by student</>;
+  return c?.phone ? <span className="data">+{c.phone}</span> : <>No number</>;
+}
+
+function EditContact({ s, c }: { s: Student; c: WhatsAppContact | undefined }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [phone, setPhone] = useState('');
+  const save = useMutation({
+    mutationFn: () => proxmoxApi.saveContact(s.userid, phone.trim()),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['contacts'] });
+      setOpen(false);
+    },
+  });
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) {
+          setPhone(c?.phone ? `+${c.phone}` : '');
+          save.reset();
+        }
+      }}
+      trigger={
+        <Button variant="ghost" size="icon" aria-label={`WhatsApp number for ${s.username}`} title="WhatsApp number">
+          <Phone aria-hidden />
+        </Button>
+      }
+      title={`WhatsApp number for ${s.username}`}
+    >
+      {c?.opted_out ? (
+        <div className="space-y-4">
+          <p className="text-sm text-ink-2">This student stopped WhatsApp messages, and their number was erased. Only they can turn it on again, under Updates after signing in.</p>
+          <div className="flex justify-end">
+            <Dialog.Close asChild>
+              <Button>Close</Button>
+            </Dialog.Close>
+          </div>
+        </div>
+      ) : (
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          <div>
+            <label htmlFor={`wa-${s.userid}`} className="field-label">
+              Number with country code
+            </label>
+            <input id={`wa-${s.userid}`} type="tel" className="field data" placeholder="+91 98000 00000" autoFocus value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <p className="mt-1.5 text-sm text-ink-2">Add only students who agreed to be messaged. They can change it or stop messages themselves. Leave it empty to remove the number.</p>
+          </div>
+          {save.isError && <Alert>{explain(save.error)}</Alert>}
+          <div className="flex justify-end gap-2">
+            <Dialog.Close asChild>
+              <Button type="button">Cancel</Button>
+            </Dialog.Close>
+            <Button type="submit" variant="primary" disabled={save.isPending}>
+              {save.isPending && <Loader2 className="animate-spin" />}
+              Save number
+            </Button>
+          </div>
+        </form>
+      )}
+    </Modal>
   );
 }
 
@@ -1163,13 +1254,13 @@ export function Modal({
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  trigger: ReactNode;
+  trigger?: ReactNode;
   title: string;
   children: ReactNode;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+      {trigger && <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>}
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
         <Dialog.Content

@@ -49,10 +49,14 @@ services:
       PROXMOX_API_TOKEN: ${PROXMOX_API_TOKEN:-}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
       LAB_SNAPSHOT: ${LAB_SNAPSHOT:-initial}
+      # WhatsApp stays off until a key is set here or on the admin page.
+      OPENWA_URL: ${OPENWA_URL:-http://openwa:2785}
+      OPENWA_API_KEY: ${OPENWA_API_KEY:-}
       TZ: ${TZ:-UTC}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     networks:
       - proxmox-net
+      - openwa-net
     healthcheck:
       test: ["CMD", "node", "/app/healthcheck.js"]
       interval: ${HEALTH_CHECK_INTERVAL:-30s}
@@ -108,6 +112,53 @@ services:
     labels:
       - "com.proxmox.service=reverse-proxy"
 
+  # WhatsApp gateway (optional): docker compose --profile whatsapp up -d
+  # No published port: only the backend reaches it, on a network of its own.
+  openwa:
+    image: ghcr.io/rmyndharis/openwa:0.41.3
+    container_name: proxmox-openwa
+    restart: unless-stopped
+    stop_grace_period: 90s
+    environment:
+      NODE_ENV: production
+      PORT: 2785
+      # At least 32 characters, or OpenWA refuses to start.
+      API_MASTER_KEY: ${OPENWA_API_KEY:-}
+      # Linked numbers reconnect by themselves after a restart.
+      AUTO_START_SESSIONS: "true"
+      # This app only sends; don't hoard what the linked numbers receive.
+      MEDIA_DOWNLOAD_ENABLED: "false"
+      MESSAGE_RETENTION_DAYS: "7"
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp/.config
+      XDG_CACHE_HOME: /tmp/.cache
+      TZ: ${TZ:-UTC}
+    volumes:
+      - openwa-data:/app/data
+    networks:
+      - openwa-net
+    # Same hardening as OpenWA's own compose file: its Chromium runs without a sandbox.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    pids_limit: 2048
+    mem_limit: ${OPENWA_MEM_LIMIT:-2g}
+    labels:
+      - "com.proxmox.service=whatsapp"
+    profiles:
+      - whatsapp
+
   # SSL Certificate Manager (runs once)
   certbot:
     build:
@@ -159,6 +210,9 @@ networks:
   proxmox-net:
     driver: bridge
     name: proxmox-network
+  openwa-net:
+    driver: bridge
+    name: proxmox-openwa-network
 
 volumes:
   postgres-data:
@@ -169,4 +223,6 @@ volumes:
     name: proxmox-nginx-logs
   mkcert-ca:
     name: proxmox-mkcert-ca
+  openwa-data:
+    name: proxmox-openwa-data
 

@@ -1,5 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
+import type { AdminPost, Audience, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
 import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
@@ -9,6 +10,8 @@ const labsApi = axios.create({ baseURL: '/api/labs/', timeout: 185000 });
 const settingsApi = axios.create({ baseURL: '/api/settings/', timeout: 20000 });
 // Admin work runs as the admin against Proxmox, so it needs their CSRF token too. Applying SDN can take minutes.
 const adminApi = axios.create({ baseURL: '/api/admin/', timeout: 6 * 60_000 });
+const updatesApi = axios.create({ baseURL: '/api/updates/', timeout: 20000 });
+const messagingApi = axios.create({ baseURL: '/api/admin/messaging/', timeout: 130_000 }); // starting a WhatsApp number is slow
 const SESSION_KEY = 'proxmox_session';
 const TICKET_LIFETIME = 2 * 60 * 60 * 1000; // Proxmox tickets expire after 2 h
 
@@ -22,6 +25,8 @@ const withCsrf = (config: InternalAxiosRequestConfig) => {
 pve.interceptors.request.use(withCsrf);
 labsApi.interceptors.request.use(withCsrf);
 adminApi.interceptors.request.use(withCsrf);
+updatesApi.interceptors.request.use(withCsrf);
+messagingApi.interceptors.request.use(withCsrf);
 pve.interceptors.response.use(undefined, (err: AxiosError) => {
   if (err.response?.status === 401 && ticket && !err.config?.url?.startsWith('access/ticket')) onUnauthorized();
   return Promise.reject(err);
@@ -433,5 +438,99 @@ export const proxmoxApi = {
 
   async saveAutoscale(autoscale: AutoscaleSettings): Promise<AutoscaleSettings> {
     return (await adminApi.put<AutoscaleSettings>('autoscale', autoscale)).data;
+  },
+
+  /* ── Updates (everyone) ── */
+
+  async updates(): Promise<UpdateItem[]> {
+    return (await updatesApi.get<UpdateItem[]>('')).data;
+  },
+
+  /** Opening the text also marks it read for a student. */
+  async updateBody(id: number): Promise<string> {
+    return (await updatesApi.get<{ body: string }>(String(id))).data.body;
+  },
+
+  async myWhatsApp(): Promise<WhatsAppContact & { enabled: boolean }> {
+    return (await updatesApi.get<WhatsAppContact & { enabled: boolean }>('whatsapp')).data;
+  },
+
+  /** null stops messages and erases the number. */
+  async saveMyWhatsApp(phone: string | null): Promise<void> {
+    await updatesApi.put('whatsapp', phone === null ? { stop: true } : { phone });
+  },
+
+  /* ── Updates and WhatsApp (admins) ── */
+
+  async adminPosts(): Promise<AdminPost[]> {
+    return (await messagingApi.get<AdminPost[]>('posts')).data;
+  },
+
+  async adminPostBody(id: number): Promise<string> {
+    return (await messagingApi.get<{ body: string }>(`posts/${id}`)).data.body;
+  },
+
+  /** id null creates. */
+  async savePost(id: number | null, post: PostInput): Promise<{ id: number }> {
+    return (await (id === null ? messagingApi.post<{ id: number }>('posts', post) : messagingApi.put<{ id: number }>(`posts/${id}`, post))).data;
+  },
+
+  async deletePost(id: number): Promise<void> {
+    await messagingApi.delete(`posts/${id}`);
+  },
+
+  async contacts(): Promise<Record<string, WhatsAppContact>> {
+    return (await messagingApi.get<Record<string, WhatsAppContact>>('contacts')).data;
+  },
+
+  /** An empty phone removes the number. */
+  async saveContact(userid: string, phone: string): Promise<void> {
+    await messagingApi.put(`contacts/${encodeURIComponent(userid)}`, { phone });
+  },
+
+  async whatsapp(): Promise<WhatsAppState> {
+    return (await messagingApi.get<WhatsAppState>('whatsapp')).data;
+  },
+
+  /** An empty apiKey keeps the saved one; an empty url turns WhatsApp off. */
+  async saveWhatsAppGateway(url: string, apiKey: string): Promise<void> {
+    await messagingApi.put('whatsapp', { url, apiKey });
+  },
+
+  async addWhatsAppNumber(name: string): Promise<WhatsAppNumber> {
+    return (await messagingApi.post<WhatsAppNumber>('whatsapp/numbers', { name })).data;
+  },
+
+  /** With the QR code (a data URL) while one is waiting to be scanned. */
+  async whatsappNumber(id: string): Promise<WhatsAppNumber & { qr: string | null }> {
+    return (await messagingApi.get<WhatsAppNumber & { qr: string | null }>(`whatsapp/numbers/${id}`)).data;
+  },
+
+  async startWhatsAppNumber(id: string): Promise<void> {
+    await messagingApi.post(`whatsapp/numbers/${id}/start`);
+  },
+
+  async removeWhatsAppNumber(id: string): Promise<void> {
+    await messagingApi.delete(`whatsapp/numbers/${id}`);
+  },
+
+  async whatsappMessages(): Promise<WhatsAppBroadcast[]> {
+    return (await messagingApi.get<WhatsAppBroadcast[]>('whatsapp/messages')).data;
+  },
+
+  async whatsappRecipients(id: number): Promise<WhatsAppRecipient[]> {
+    return (await messagingApi.get<WhatsAppRecipient[]>(`whatsapp/messages/${id}`)).data;
+  },
+
+  async sendWhatsApp(m: Audience & { numberId: string; text: string }): Promise<{ id: number; queued: number }> {
+    return (await messagingApi.post<{ id: number; queued: number }>('whatsapp/messages', m)).data;
+  },
+
+  async cancelWhatsApp(id: number): Promise<void> {
+    await messagingApi.post(`whatsapp/messages/${id}/cancel`);
+  },
+
+  async retryWhatsApp(id: number): Promise<{ queued: number }> {
+    return (await messagingApi.post<{ queued: number }>(`whatsapp/messages/${id}/retry`)).data;
   },
 };

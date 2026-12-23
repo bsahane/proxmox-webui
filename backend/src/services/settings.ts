@@ -1,5 +1,6 @@
 import { query } from '../database/index.js';
 import { config } from '../config/index.js';
+import { encryptSecret } from '../utils/crypto.js';
 
 export interface AutoscaleSettings {
   enabled: boolean;
@@ -68,6 +69,8 @@ export interface Settings {
   labSnapshot: string;
   defaultHoursPerVm: number;
   autoscale: AutoscaleSettings;
+  openwaUrl: string; // empty = WhatsApp off
+  openwaKeyEnc: string; // encryptSecret(); never sent to a browser
 }
 
 // Env values are only the starting point; once an admin saves, the database row wins.
@@ -78,6 +81,8 @@ let current: Settings = {
   labSnapshot: config.labSnapshot,
   defaultHoursPerVm: DEFAULT_HOURS_PER_VM,
   autoscale: { ...DEFAULT_AUTOSCALE },
+  openwaUrl: config.openwa.url,
+  openwaKeyEnc: encryptSecret(config.openwa.apiKey),
 };
 
 export const settings = (): Settings => current;

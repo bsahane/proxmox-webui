@@ -11,6 +11,7 @@ import { healthRouter } from './routes/health.js';
 import { settingsRouter, upstream } from './routes/settings.js';
 import { adminRouter } from './routes/admin.js';
 import { labsRouter } from './routes/labs.js';
+import { adminMessagingRouter, updatesRouter } from './routes/messaging.js';
 import { attachConsoleWebSocketUpgrade, consoleRouter } from './services/consoleProxy.js';
 import { loadSettings, settings } from './services/settings.js';
 import { syncPrimaryNode } from './services/nodes.js';
@@ -19,6 +20,7 @@ import { startAutoStopScheduler } from './services/scheduler.js';
 import { startAutoscaler, stopAutoscaler } from './services/autoscaler.js';
 import { startPointsMeter, stopPointsMeter } from './services/points.js';
 import { recoverJobs } from './services/jobs.js';
+import { startOutbox, stopOutbox } from './services/whatsapp.js';
 
 const app = express();
 
@@ -66,7 +68,9 @@ app.use('/api/autostop', autoStopRouter);
 app.use('/api/labs', labsRouter);
 app.use('/api/console', consoleRouter);
 app.use('/api/settings', settingsRouter);
+app.use('/api/admin/messaging', adminMessagingRouter); // before adminRouter, so the admin check runs once
 app.use('/api/admin', adminRouter);
+app.use('/api/updates', updatesRouter);
 // nginx asks this on every Proxmox request; nginx only exposes /api/, so it stays internal.
 app.get('/internal/upstream', upstream);
 
@@ -113,6 +117,7 @@ async function start() {
     startAutoStopScheduler();
     startPointsMeter();
     startAutoscaler();
+    startOutbox();
     logger.info('Auto-stop scheduler, points meter and multi-node autoscaler started');
 
     // Start server
@@ -129,6 +134,7 @@ async function start() {
       logger.info(`${signal} received, shutting down gracefully...`);
       stopPointsMeter();
       stopAutoscaler();
+      stopOutbox();
       server.close(() => {
         logger.info('HTTP server closed');
         process.exit(0);

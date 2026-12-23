@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
+  Bell,
   BookOpen,
   Check,
   ClipboardCopy,
@@ -11,6 +12,8 @@ import {
   LayoutDashboard,
   ListChecks,
   LogOut,
+  Megaphone,
+  MessageCircle,
   MonitorPlay,
   Palette,
   Play,
@@ -183,6 +186,16 @@ export function CommandPalette() {
         active: location.pathname.startsWith('/exam'),
         onSelect: () => navigate('/exam'),
       },
+      {
+        id: 'nav-updates',
+        group: 'Navigate',
+        label: 'Updates',
+        detail: 'Announcements and articles for you',
+        keywords: 'go to updates news announcements articles blog notifications whatsapp',
+        icon: <Bell className="h-4 w-4 text-night-ink-2" aria-hidden />,
+        active: location.pathname.startsWith('/updates'),
+        onSelect: () => navigate('/updates'),
+      },
     );
 
     if (admin.data) {
@@ -193,6 +206,8 @@ export function CommandPalette() {
         { to: '/admin/blueprints', label: 'Admin · Blueprints', detail: 'Course VM & SDN network layouts', kw: 'blueprints courses templates network', Icon: Layers },
         { to: '/admin/labs', label: 'Admin · Labs', detail: 'Assigned student labs & class actions', kw: 'labs pools prewarm rebuild assign', Icon: FlaskConical },
         { to: '/admin/notes', label: 'Admin · Notes', detail: 'Notes & question papers per student', kw: 'notes question paper markdown upload share documents', Icon: BookOpen },
+        { to: '/admin/updates', label: 'Admin · Updates', detail: 'Publish announcements & articles', kw: 'updates announcements articles blog publish news notifications', Icon: Megaphone },
+        { to: '/admin/whatsapp', label: 'Admin · WhatsApp', detail: 'Linked numbers & messages to students', kw: 'whatsapp message send numbers openwa', Icon: MessageCircle },
         { to: '/admin/jobs', label: 'Admin · Jobs', detail: 'Background provisioning tasks', kw: 'jobs queue tasks background', Icon: ListChecks },
         { to: '/admin/audit', label: 'Admin · Audit log', detail: 'Recent administrative changes', kw: 'audit log history security', Icon: ShieldCheck },
         { to: '/admin/settings', label: 'Admin · Settings', detail: 'Proxmox host, API token & defaults', kw: 'settings token snapshot default points', Icon: Settings },

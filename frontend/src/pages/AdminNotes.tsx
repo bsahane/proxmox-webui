@@ -1,9 +1,10 @@
-import { Suspense, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
-import { MarkdownBody, NoteIcon } from '@/components/notes';
-import { NOTE_KIND } from '@/lib/notes';
+import { Loader2, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { MarkdownEditor, UploadButton } from '@/components/markdown-editor';
+import { NoteIcon } from '@/components/notes';
+import { NOTE_KIND, readMarkdownFile } from '@/lib/notes';
 import { ConfirmDialog } from '@/components/machine';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -14,42 +15,10 @@ import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { AdminNote, Blueprint, Lab, NoteInput } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
-const MAX_BYTES = 512 * 1024; // same limit as the backend
 const shortName = (l: Lab) => l.username.replace(/@pve$/, '');
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 type Draft = NoteInput & { id: number | null };
-
-/** Read an uploaded file into a draft: the title comes from its first heading, else the file name. */
-async function readFile(f: File): Promise<Pick<NoteInput, 'title' | 'body' | 'kind'>> {
-  if (f.size > MAX_BYTES) throw new Error(`${f.name} is over ${MAX_BYTES / 1024} KB. Split it into smaller documents.`);
-  const body = (await f.text()).replace(/^\uFEFF/, '');
-  if (body.includes('\0')) throw new Error(`${f.name} isn’t a text file. Upload Markdown (.md).`);
-  if (!body.trim()) throw new Error(`${f.name} is empty.`);
-  const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(body)?.[1].replace(/[*_`]/g, '');
-  const title = (heading ?? f.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ')).trim().slice(0, 120);
-  return { title, body, kind: /paper|exam|question|mock/i.test(`${f.name} ${title}`) ? 'paper' : 'notes' };
-}
-
-function UploadButton({ label, variant, onFile }: { label: string; variant?: 'primary'; onFile: (f: File) => void }) {
-  return (
-    <Button asChild variant={variant}>
-      <label className="cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent">
-        <Upload aria-hidden /> {label}
-        <input
-          type="file"
-          accept=".md,.markdown,.txt,text/markdown,text/plain"
-          className="sr-only"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) onFile(f);
-          }}
-        />
-      </label>
-    </Button>
-  );
-}
 
 export default function AdminNotes() {
   const notes = useQuery({ queryKey: ['admin-notes'], queryFn: () => proxmoxApi.adminNotes() });
@@ -96,7 +65,7 @@ export default function AdminNotes() {
   const blank: Draft = { id: null, blueprintId: courses.data.length === 1 ? courses.data[0].id : 0, kind: 'notes', title: '', body: '', everyone: false, labIds: [] };
   const upload = async (f: File) => {
     try {
-      const read = await readFile(f);
+      const read = await readMarkdownFile(f);
       setFileError(null);
       setDraft({ ...blank, ...read });
     } catch (e) {
@@ -209,8 +178,6 @@ function NoteRow({ n, labs, opening, onEdit }: { n: AdminNote; labs: Lab[]; open
 function NoteEditor({ initial, courses, labs, onClose }: { initial: Draft; courses: Blueprint[]; labs: Lab[]; onClose: () => void }) {
   const qc = useQueryClient();
   const [d, setD] = useState(initial);
-  const [tab, setTab] = useState<'write' | 'preview'>(initial.body ? 'preview' : 'write');
-  const [fileError, setFileError] = useState<string | null>(null);
   const [find, setFind] = useState('');
   const [leaving, setLeaving] = useState(false);
   const set = (patch: Partial<Draft>) => setD((cur) => ({ ...cur, ...patch }));
@@ -242,52 +209,7 @@ function NoteEditor({ initial, courses, labs, onClose }: { initial: Draft; cours
             Title
           </label>
           <input id="note-title" className="field" maxLength={120} required value={d.title} onChange={(e) => set({ title: e.target.value })} />
-          <div className="mb-2 mt-5 flex flex-wrap items-center justify-between gap-2">
-            <SegmentedControl
-              size="sm"
-              ariaLabel="Editor view"
-              value={tab}
-              onChange={setTab}
-              options={[
-                { value: 'write', label: 'Write' },
-                { value: 'preview', label: 'Preview' },
-              ]}
-            />
-            <UploadButton
-              label={d.body ? 'Replace from file' : 'Upload Markdown'}
-              onFile={(f) =>
-                readFile(f).then(
-                  (r) => {
-                    setFileError(null);
-                    set({ body: r.body, title: d.title || r.title });
-                    setTab('preview');
-                  },
-                  (e) => setFileError((e as Error).message),
-                )
-              }
-            />
-          </div>
-          {fileError && <Alert>{fileError}</Alert>}
-          {tab === 'write' ? (
-            <textarea
-              className="field data min-h-[26rem] resize-y text-[0.8125rem] leading-relaxed"
-              aria-label="Markdown text"
-              spellCheck={false}
-              value={d.body}
-              onChange={(e) => set({ body: e.target.value })}
-            />
-          ) : (
-            <div className="min-h-[26rem] rounded-md border border-line px-4 py-4">
-              {d.body.trim() ? (
-                <Suspense fallback={<p className="text-sm text-ink-2">Opening…</p>}>
-                  <MarkdownBody text={d.body} />
-                </Suspense>
-              ) : (
-                <p className="text-sm text-ink-2">Nothing to preview yet.</p>
-              )}
-            </div>
-          )}
-          <p className="mt-2 text-xs text-ink-2">Tables, task lists and code blocks work. Images need a full https:// address; HTML is ignored.</p>
+          <MarkdownEditor body={d.body} title={d.title} onChange={set} />
         </section>
 
         <section className={cn(panel, 'space-y-5 p-4 sm:p-5')} aria-label="Course and access">

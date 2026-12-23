@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, CalendarClock, CheckCircle2, Circle, Clock, Coins, Loader2, Minus, MonitorPlay, PauseCircle, Play, Plus, Power, Search, Server, X } from 'lucide-react';
+import { AlertCircle, Bell, CalendarClock, CheckCircle2, Circle, Clock, Coins, Loader2, Minus, MonitorPlay, PauseCircle, Play, Plus, Power, Search, Server, X } from 'lucide-react';
 import { Masthead } from '@/components/masthead';
 import { ActionError, ConfirmDialog, CopyBadge, MachineActions, MachineStatus } from '@/components/machine';
 import { NoteLinks } from '@/components/notes';
 import { notesForPool, useNotes } from '@/lib/notes';
+import { plural, useUpdates } from '@/lib/updates';
 import { Button } from '@/components/ui/button';
 import { RollingDigits } from '@/components/ui/rolling-value';
 import { cn } from '@/lib/utils';
@@ -91,6 +93,8 @@ export default function Dashboard() {
           </div>
           {list.length > 0 && <LabControls machines={list} pointsExhausted={Boolean(livePoints?.exhausted)} />}
         </div>
+
+        <UnreadUpdates />
 
         {(livePoints || list.length > 0) && (
           <div
@@ -248,6 +252,29 @@ export default function Dashboard() {
         )}
       </main>
     </div>
+  );
+}
+
+/** The newest update this account hasn't opened; gone once read. */
+function UnreadUpdates() {
+  const unread = (useUpdates().data ?? []).filter((u) => !u.read);
+  if (!unread.length) return null;
+  const [first] = unread;
+  return (
+    <section className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-surface px-4 py-3 text-sm shadow-panel sm:px-5" aria-label="Unread updates">
+      <Bell className="h-4 w-4 shrink-0 text-accent-ink" aria-hidden />
+      <p className="min-w-0 flex-1 basis-52">
+        <span className="text-ink-2">New from your instructor: </span>
+        <Link to={`/updates/${first.id}`} className="font-medium underline decoration-line underline-offset-4 transition-colors [overflow-wrap:anywhere] hover:decoration-current">
+          {first.title}
+        </Link>
+      </p>
+      {unread.length > 1 && (
+        <Link to="/updates" className="text-accent-ink underline-offset-4 hover:underline">
+          {plural(unread.length - 1, 'more update')}
+        </Link>
+      )}
+    </section>
   );
 }
 

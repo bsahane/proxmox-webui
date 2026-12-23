@@ -34,6 +34,12 @@ export const config = {
   // Key for AES-256-GCM encryption of per-node API tokens & power credentials
   tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || '',
 
+  // WhatsApp gateway. Starting values only: the admin panel overrides them.
+  openwa: {
+    url: process.env.OPENWA_URL || '',
+    apiKey: process.env.OPENWA_API_KEY || '',
+  },
+
   // Logging
   logLevel: process.env.LOG_LEVEL || 'info',
 
