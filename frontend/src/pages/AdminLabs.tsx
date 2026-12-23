@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, Coins, Flame, Loader2, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Square, Timer, Trash2, Undo2 } from 'lucide-react';
+import { CalendarClock, Coins, Copy, Flame, Loader2, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Square, Timer, Trash2, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { ConfirmDialog, StatusDot } from '@/components/machine';
@@ -158,7 +158,7 @@ export default function AdminLabs() {
           </div>
         )}
         {idleOnly && idle.isFetching && <Loader2 className="h-4 w-4 animate-spin text-ink-2" aria-label="Checking when labs were last started" />}
-        {ids.length > 0 && <BulkBar ids={ids} onDone={() => setSelected(new Set())} />}
+        {ids.length > 0 && <BulkBar ids={ids} only={ids.length === 1 ? labs.data.find((l) => l.id === ids[0]) : undefined} onDone={() => setSelected(new Set())} />}
       </div>
 
       {classJobs.length > 0 && (
@@ -327,7 +327,7 @@ export default function AdminLabs() {
 type Confirmable = 'destroy' | 'reprovision' | 'rebuild' | 'stop' | 'reclaim';
 
 /** Exam day: Pre-warm → Rebuild → Start → Auto-stop on one selection; class actions keep it so they can be chained. */
-function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
+function BulkBar({ ids, only, onDone }: { ids: number[]; only?: Lab; onDone: () => void }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [confirm, setConfirm] = useState<Confirmable | null>(null);
@@ -760,6 +760,7 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
       <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => act('unpin')}>
         <PinOff aria-hidden /> Unpin
       </Button>
+      {only?.status === 'ready' && <SaveAsBlueprint key={only.id} lab={only} />}
       <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => setConfirm('reclaim')} title="Free node VMs and return to on-demand">
         <Undo2 aria-hidden /> Reclaim
       </Button>
@@ -792,6 +793,84 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
         />
       )}
     </div>
+  );
+}
+
+/** Prepare one lab by hand, then reuse it for the class: every machine becomes a template of a new blueprint. */
+function SaveAsBlueprint({ lab }: { lab: Lab }) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [slug, setSlug] = useState('');
+  const on = lab.machines.filter((m) => m.status !== 'stopped').map((m) => m.name);
+  const save = useMutation({
+    mutationFn: () => proxmoxApi.saveLabAsBlueprint(lab.id, { name, slug }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['jobs'] });
+      navigate('/admin/jobs');
+    },
+  });
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        save.reset();
+      }}
+      title={`Save ${lab.pool} as a blueprint`}
+      trigger={
+        <Button size="sm" variant="ghost" title="Turn this lab’s machines into templates for a new blueprint">
+          <Copy aria-hidden /> Save as blueprint
+        </Button>
+      }
+    >
+      <form
+        className="space-y-4"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <p className="text-sm text-ink-2">
+          Copies every machine as it is now into a template, then saves a new blueprint with the same layout. This lab isn’t changed. Anything on the disks, including the
+          student’s work, reaches everyone who gets the new blueprint.
+        </p>
+        <div>
+          <label htmlFor="save-bp-name" className="field-label">
+            Name
+          </label>
+          <input id="save-bp-name" className="field" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <div>
+          <label htmlFor="save-bp-slug" className="field-label">
+            Short name
+          </label>
+          <input
+            id="save-bp-slug"
+            className="field data"
+            required
+            pattern="[a-z][a-z0-9\-]{1,23}"
+            title="2–24 lowercase letters, digits or -, starting with a letter"
+            spellCheck={false}
+            value={slug}
+            onChange={(e) => setSlug(e.target.value.toLowerCase())}
+          />
+          <p className="mt-1 text-xs text-ink-2">Becomes part of each student’s pool name.</p>
+        </div>
+        {on.length > 0 && <p className="text-sm text-warn-ink">Shut down {on.join(', ')} first, so the copied disks are consistent.</p>}
+        {save.isError && <Alert>{explain(save.error)}</Alert>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={on.length > 0 || save.isPending}>
+            {save.isPending && <Loader2 className="animate-spin" aria-hidden />}
+            Save as blueprint
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

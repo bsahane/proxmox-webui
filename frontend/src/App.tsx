@@ -14,6 +14,7 @@ import AdminOverview from '@/pages/AdminOverview';
 import AdminNodes from '@/pages/AdminNodes';
 import AdminStudents from '@/pages/AdminStudents';
 import AdminBlueprints, { BlueprintEditor } from '@/pages/AdminBlueprints';
+import AdminTemplates from '@/pages/AdminTemplates';
 import AdminLabs from '@/pages/AdminLabs';
 import AdminNotes from '@/pages/AdminNotes';
 import AdminJobs from '@/pages/AdminJobs';
@@ -51,6 +52,7 @@ export default function App() {
             <Route index element={<AdminOverview />} />
             <Route path="nodes" element={<AdminNodes />} />
             <Route path="students" element={<AdminStudents />} />
+            <Route path="templates" element={<AdminTemplates />} />
             <Route path="blueprints" element={<AdminBlueprints />} />
             <Route path="blueprints/new" element={<BlueprintEditor />} />
             <Route path="blueprints/:id" element={<BlueprintEditor />} />

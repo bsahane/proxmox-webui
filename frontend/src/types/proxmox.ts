@@ -115,6 +115,16 @@ export interface TemplateInfo {
   placeholder?: boolean;
 }
 
+/** A machine a template can be made from. */
+export interface TemplateSource {
+  vmid: number;
+  name: string;
+  type: 'qemu' | 'lxc';
+  status: string;
+  pool: string | null;
+  node: string;
+}
+
 export interface NodeInfo {
   node: string;
   pveNode?: string;

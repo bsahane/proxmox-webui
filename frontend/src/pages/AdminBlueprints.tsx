@@ -210,12 +210,13 @@ function CheckSummary({ c }: { c: BlueprintCheck }) {
 /* ── Editor ─────────────────────────────────────────────────────────────── */
 
 /** Form rows keep raw strings so half-typed numbers don't jump around; toSpec converts. */
-type Row = { name: string; template: string; ip: string; cores: string; memory: string; disks: string };
+type Row = { name: string; template: string; templateName: string; ip: string; cores: string; memory: string; disks: string };
 
 const toRows = (s: BlueprintSpec): Row[] =>
   s.machines.map((m) => ({
     name: m.name,
     template: String(m.template ?? ''),
+    templateName: m.template_name ?? '',
     ip: m.ip ?? '',
     cores: String(m.cores ?? 1),
     memory: String(m.memory ?? 1024),
@@ -233,6 +234,7 @@ const toSpec = (
   machines: rows.map((r) => ({
     name: r.name.trim(),
     template: Number(r.template),
+    ...(r.templateName && { template_name: r.templateName }),
     ip: r.ip.trim() || null,
     cores: Number(r.cores),
     memory: Number(r.memory),
@@ -338,6 +340,8 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
   const saveErrors = (save.error as AxiosError<{ errors?: string[] }> | null)?.response?.data?.errors;
 
   const setRow = (i: number, patch: Partial<Row>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  /** The name goes with the VMID: labs fall back to it on nodes where the VMID differs. */
+  const setTemplate = (i: number, vmid: string) => setRow(i, { template: vmid, templateName: templates.find((t) => String(t.vmid) === vmid)?.name ?? '' });
   const setNetField = (k: keyof BlueprintSpec['network'], v: string) => setNet((n) => ({ ...n, [k]: v }));
 
   return (
@@ -508,12 +512,12 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
               {rows.map((r, i) => (
                 <tr key={i}>
                   <Cell w="w-32" first label={`Machine ${i + 1} hostname`} value={r.name} onChange={(v) => setRow(i, { name: v.toLowerCase() })} />
-                  <Cell w="w-24" label={`${r.name || `Machine ${i + 1}`} template VMID`} value={r.template} list="bp-templates" onChange={(v) => setRow(i, { template: v.replace(/\D/g, '') })} />
+                  <Cell w="w-24" label={`${r.name || `Machine ${i + 1}`} template VMID`} value={r.template} list="bp-templates" hint={templates.find((t) => String(t.vmid) === r.template)?.name ?? r.templateName} onChange={(v) => setTemplate(i, v.replace(/\D/g, ''))} />
                   <Cell w="w-36" label={`${r.name} IP`} value={r.ip} placeholder="student sets" onChange={(v) => setRow(i, { ip: v })} />
                   <Cell w="w-14" label={`${r.name} cores`} value={r.cores} onChange={(v) => setRow(i, { cores: v.replace(/\D/g, '') })} />
                   <Cell w="w-20" label={`${r.name} memory`} value={r.memory} onChange={(v) => setRow(i, { memory: v.replace(/\D/g, '') })} />
                   <Cell w="w-24" label={`${r.name} extra disks`} value={r.disks} placeholder="none" onChange={(v) => setRow(i, { disks: v })} />
-                  <td className="py-1 pl-1">
+                  <td className="py-1 pl-1 align-top">
                     <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${r.name || `machine ${i + 1}`}`} onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
                       <X aria-hidden />
                     </Button>
@@ -528,7 +532,7 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
           size="sm"
           variant="ghost"
           className="mt-2"
-          onClick={() => setRows((rs) => [...rs, { name: '', template: rs[rs.length - 1]?.template ?? '', ip: '', cores: '1', memory: '1024', disks: '' }])}
+          onClick={() => setRows((rs) => [...rs, { name: '', template: rs[rs.length - 1]?.template ?? '', templateName: rs[rs.length - 1]?.templateName ?? '', ip: '', cores: '1', memory: '1024', disks: '' }])}
         >
           <Plus aria-hidden /> Add machine
         </Button>
@@ -694,6 +698,7 @@ function Cell({
   onChange,
   placeholder,
   list,
+  hint,
   first,
 }: {
   w: string;
@@ -702,11 +707,17 @@ function Cell({
   onChange: (v: string) => void;
   placeholder?: string;
   list?: string;
+  hint?: string;
   first?: boolean;
 }) {
   return (
-    <td className={cn('py-1 pr-1', first ? 'pl-0' : 'pl-1')}>
+    <td className={cn('py-1 pr-1 align-top', first ? 'pl-0' : 'pl-1')}>
       <input aria-label={label} className={cn('field data h-8 py-0', w)} value={value} placeholder={placeholder} list={list} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
+      {hint && (
+        <span className={cn('data block truncate text-xs text-ink-2', w)} title={hint}>
+          {hint}
+        </span>
+      )}
     </td>
   );
 }

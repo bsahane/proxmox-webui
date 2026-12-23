@@ -4,6 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import {
   BookOpen,
   Check,
+  Copy,
   ClipboardCopy,
   FileText,
   FlaskConical,
@@ -190,6 +191,7 @@ export function CommandPalette() {
         { to: '/admin', label: 'Admin · Overview', detail: 'Readiness checklist, nodes & templates', kw: 'overview readiness templates', Icon: LayoutDashboard },
         { to: '/admin/nodes', label: 'Admin · Nodes', detail: 'Proxmox server fleet & autoscaling', kw: 'nodes servers fleet wake autoscale', Icon: Server },
         { to: '/admin/students', label: 'Admin · Students', detail: 'Cohorts, accounts & student points', kw: 'students users cohorts passwords points', Icon: Users },
+        { to: '/admin/templates', label: 'Admin · Templates', detail: 'Turn machines into templates for blueprints', kw: 'templates images golden clone create', Icon: Copy },
         { to: '/admin/blueprints', label: 'Admin · Blueprints', detail: 'Course VM & SDN network layouts', kw: 'blueprints courses templates network', Icon: Layers },
         { to: '/admin/labs', label: 'Admin · Labs', detail: 'Assigned student labs & class actions', kw: 'labs pools prewarm rebuild assign', Icon: FlaskConical },
         { to: '/admin/notes', label: 'Admin · Notes', detail: 'Notes & question papers per student', kw: 'notes question paper markdown upload share documents', Icon: BookOpen },

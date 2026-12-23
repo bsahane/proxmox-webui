@@ -35,6 +35,7 @@ import {
 } from '../services/nodes.js';
 import { safeShutdownProxmoxNode, wakeProxmoxNode } from '../services/powerDrivers.js';
 import { PLACEHOLDER_PASSWORD, planPlaceholders } from '../services/placeholders.js';
+import { TEMPLATE_NAME_RE, fleetGuests, type CapturePayload, type FleetGuest } from '../services/templates.js';
 import {
   SLUG_RE, capacity, deleteBlueprint, getBlueprint, insertBlueprint, labMemoryMiB, listBlueprints, normalizeSpec, resolveLabNetwork, specErrors,
   templateWarnings, updateBlueprint,
@@ -596,6 +597,113 @@ adminRouter.delete('/blueprints/:id', wrap(async (req, res) => {
   }
   await audit(res.locals.admin, 'blueprint.delete', slug);
   res.status(204).end();
+}));
+
+/* ── Templates made from prepared machines or whole labs ─────────────── */
+
+/** Machines a template can be made from, across online nodes. */
+adminRouter.get('/templates/sources', wrap(async (_req, res) => {
+  const { guests, unreachable } = await fleetGuests(session(res));
+  res.json({ guests: guests.filter((g) => !g.template), unreachable });
+}));
+
+/** Refuse early, with a clear reason, what the capture job would only trip over later. */
+async function captureProblem(sources: FleetGuest[], names: string[], all: FleetGuest[], labIds: number[]): Promise<string | null> {
+  const running = sources.filter((g) => g.status !== 'stopped');
+  if (running.length) return `Shut down ${running.map((g) => g.name).join(', ')} first, so the copied disks are consistent.`;
+  const taken = names.find((n) => all.some((g) => g.node === sources[0].node && g.name.toLowerCase() === n));
+  if (taken) return `A machine or template called “${taken}” already exists on ${sources[0].node}. Pick another name.`;
+  if ((await busyLabs(labIds)).length) return 'Another job is still working on that lab. Wait for it to finish.';
+  return null;
+}
+
+async function startCapture(res: Response, payload: CapturePayload): Promise<string> {
+  const jobId = await enqueue('capture-template', payload, session(res));
+  await claimLabs(payload.labIds, jobId); // keeps idle reclaim and class actions off the lab while it's copied
+  return jobId;
+}
+
+adminRouter.post('/templates', wrap(async (req, res) => {
+  const vmid = Number(req.body?.vmid);
+  const name = String(req.body?.name ?? '').trim().toLowerCase();
+  if (!TEMPLATE_NAME_RE.test(name)) {
+    res.status(400).json({ message: 'Template name must be 1–63 letters, digits or -, starting and ending with a letter or digit.' });
+    return;
+  }
+  const { guests } = await fleetGuests(session(res));
+  const g = guests.find((x) => x.vmid === vmid && x.node === req.body?.node && !x.template);
+  if (!g) {
+    res.status(404).json({ message: 'That machine doesn’t exist any more, or is already a template.' });
+    return;
+  }
+  const labIds = g.pool ? (await listLabs()).filter((l) => l.pool === g.pool).map((l) => l.id) : [];
+  const problem = await captureProblem([g], [name], guests, labIds);
+  if (problem) {
+    res.status(409).json({ message: problem });
+    return;
+  }
+  const jobId = await startCapture(res, {
+    summary: `Template ${name} from ${g.name} (${g.vmid})`,
+    labIds,
+    nodeId: g.nodeId,
+    pveNode: g.pveNode,
+    items: [{ source: g.vmid, sourceName: g.name, type: g.type, name }],
+  });
+  await audit(res.locals.admin, 'template.create', name, { jobId, source: g.vmid, node: g.node });
+  res.status(202).json({ jobId });
+}));
+
+/** Save a prepared lab as a reusable blueprint: one template per machine, plus the same layout pointing at them. */
+adminRouter.post('/labs/:id/template', wrap(async (req, res) => {
+  const slug = String(req.body?.slug ?? '').trim();
+  const name = String(req.body?.name ?? '').trim();
+  if (!SLUG_RE.test(slug)) {
+    res.status(400).json({ message: 'Short name must be 2–24 lowercase letters, digits or -, starting with a letter (it becomes part of pool names).' });
+    return;
+  }
+  if (!name || name.length > BLUEPRINT_NAME_MAX) {
+    res.status(400).json({ message: `Give the blueprint a name (up to ${BLUEPRINT_NAME_MAX} characters).` });
+    return;
+  }
+  const labId = blueprintId(req.params.id);
+  const lab = (await listLabs()).find((l) => l.id === labId);
+  if (!lab || lab.status !== 'ready') {
+    res.status(lab ? 409 : 404).json({ message: lab ? 'Only a ready lab can be saved. Pre-warm it first.' : 'No such lab.' });
+    return;
+  }
+  if ((await listBlueprints()).some((b) => b.slug === slug)) {
+    res.status(409).json({ message: `A blueprint called “${slug}” already exists.` });
+    return;
+  }
+  const { guests } = await fleetGuests(session(res));
+  const inLab = guests.filter((g) => g.pool === lab.pool && !g.template && (lab.node_id === null || g.nodeId === lab.node_id));
+  const sources = lab.spec.machines.map((m) => inLab.find((g) => g.name === m.name));
+  const missing = lab.spec.machines.filter((_, i) => !sources[i]).map((m) => m.name);
+  if (missing.length) {
+    res.status(409).json({ message: `${missing.join(', ')} can’t be found in ${lab.pool}. Check its node is online, or re-provision the lab.` });
+    return;
+  }
+  const found = sources as FleetGuest[];
+  const names = lab.spec.machines.map((m) => `tpl-${slug}-${m.name}`.slice(0, 63).replace(/-+$/, ''));
+  if (new Set(names).size !== names.length) {
+    res.status(400).json({ message: 'The machine names are too long to tell their templates apart. Use a shorter short name.' });
+    return;
+  }
+  const problem = await captureProblem(found, names, guests, [lab.id]);
+  if (problem) {
+    res.status(409).json({ message: problem });
+    return;
+  }
+  const jobId = await startCapture(res, {
+    summary: `Blueprint ${slug} from ${lab.pool}`,
+    labIds: [lab.id],
+    nodeId: found[0].nodeId,
+    pveNode: found[0].pveNode,
+    items: found.map((g, i) => ({ source: g.vmid, sourceName: g.name, type: g.type, name: names[i] })),
+    blueprint: { slug, name, spec: lab.spec },
+  });
+  await audit(res.locals.admin, 'lab.template', lab.pool, { jobId, blueprint: slug });
+  res.status(202).json({ jobId });
 }));
 
 /* ── Notes and question papers (Markdown, shared per student and course) ─ */

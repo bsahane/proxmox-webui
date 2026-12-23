@@ -50,6 +50,9 @@ export default function AdminLayout() {
           <NavLink to="/admin/students" className={tab}>
             Students
           </NavLink>
+          <NavLink to="/admin/templates" className={tab}>
+            Templates
+          </NavLink>
           <NavLink to="/admin/blueprints" className={tab}>
             Blueprints
           </NavLink>

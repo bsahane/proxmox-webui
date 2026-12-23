@@ -710,7 +710,7 @@ async function resolveLabTargetNode(lab: Pick<Lab, 'node_id' | 'node'>, fallback
   return fallbackPrimary ? getPrimaryNode() : null;
 }
 
-async function clientForLab(lab: Pick<Lab, 'node_id' | 'node'>, ctx?: JobContext): Promise<{ api: Pve; regNode: ProxmoxNode | null; nodeKey: string }> {
+export async function clientForLab(lab: Pick<Lab, 'node_id' | 'node'>, ctx?: JobContext): Promise<{ api: Pve; regNode: ProxmoxNode | null; nodeKey: string }> {
   const regNode = await resolveLabTargetNode(lab, true);
   if (regNode && nodeDecryptedToken(regNode)) {
     const tokenApi = asNodeToken(regNode, 30_000);

@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
+import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, TemplateSource, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
 const pve = axios.create({ baseURL: '/api2/json/', timeout: 30000 });
@@ -354,6 +354,20 @@ export const proxmoxApi = {
     } = {},
   ): Promise<{ jobId?: string; skipped?: number; machines?: number; stopAt?: string; students?: number; quotaPoints?: number | null }> {
     return (await adminApi.post('labs/actions', { ids, action, ...opts })).data;
+  },
+
+  async templateSources(): Promise<{ guests: TemplateSource[]; unreachable: string[] }> {
+    return (await adminApi.get('templates/sources')).data;
+  },
+
+  /** Starts a job that copies a stopped machine and converts the copy to a template. */
+  async createTemplate(t: { node: string; vmid: number; name: string }): Promise<{ jobId: string }> {
+    return (await adminApi.post('templates', t)).data;
+  },
+
+  /** Starts a job that makes a template of every machine in a lab, then saves a blueprint using them. */
+  async saveLabAsBlueprint(labId: number, b: { slug: string; name: string }): Promise<{ jobId: string }> {
+    return (await adminApi.post(`labs/${labId}/template`, b)).data;
   },
 
   /** Starts a job that builds small Rocky 9 VM stand-ins for the layout's missing templates. */
