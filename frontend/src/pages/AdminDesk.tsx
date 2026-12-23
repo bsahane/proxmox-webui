@@ -8,7 +8,7 @@ import { plural, useWhatsApp } from '@/lib/updates';
 import { cn } from '@/lib/utils';
 import { Alert, Loading } from '@/pages/Admin';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { DeskChat, DeskState, WhatsAppNumber } from '@/types/proxmox';
+import type { AiProvider, DeskChat, DeskState } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
@@ -31,20 +31,32 @@ export default function AdminDesk() {
     );
   if (!desk.data || !wa.data) return <Loading>Loading the desk…</Loading>;
 
-  const { chats, numberId, aiReady, facts, error } = desk.data;
-  const on = numberId !== '';
+  const { chats, on, aiReady, facts, error } = desk.data;
+  const numbers = wa.data.numbers;
+  const several = numbers.filter((n) => n.on && n.desk).length > 1;
+  const drafts = (c: DeskChat) => aiReady && facts !== '' && numbers.some((n) => n.id === c.session_id && n.ai);
+  const numberOf = (c: DeskChat) => (several ? numbers.find((n) => n.id === c.session_id)?.name : undefined);
   const waiting = chats.filter((c) => c.waiting).length;
   const open = chats.find((c) => c.id === openId);
 
   return (
     <div className="mt-6 space-y-6">
       <p className="max-w-prose text-ink-2">
-        People who write to your enquiry number appear here with a reply drafted from your class details. Nothing is sent until you press Send.
+        People who write to your enquiry numbers appear here with a reply drafted from your class details. Nothing is sent until you press Send.
       </p>
       {error && <Alert>New messages can’t be fetched right now. {error}</Alert>}
       {on && (!aiReady || !facts) && (
         <p role="status" className="rounded-md border border-line bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
-          Replies aren’t drafted yet: add {[!facts && 'your class details', !aiReady && 'an Anthropic API key'].filter(Boolean).join(' and ')} in the desk settings below. You can still write replies yourself.
+          Replies aren’t drafted yet: add {[!facts && 'your class details', !aiReady && 'an AI provider'].filter(Boolean).join(' and ')} below. You can still write replies yourself.
+        </p>
+      )}
+      {!on && (
+        <p role="status" className="rounded-md border border-line bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
+          The desk isn’t collecting chats. Tick “Collect chats on the Desk” for a number under{' '}
+          <Link to="/admin/whatsapp" className="text-accent-ink underline underline-offset-2">
+            WhatsApp
+          </Link>
+          .
         </p>
       )}
       {on && (
@@ -71,7 +83,7 @@ export default function AdminDesk() {
                         {c.last_from_me && 'You: '}
                         {c.last_body}
                       </span>
-                      <ChatNote c={c} />
+                      <ChatNote c={c} number={numberOf(c)} />
                     </button>
                   </li>
                 ))}
@@ -79,19 +91,20 @@ export default function AdminDesk() {
             )}
           </div>
           {open ? (
-            <Chat key={open.id} c={open} drafting={aiReady && facts !== ''} onClose={() => setOpenId(null)} />
+            <Chat key={open.id} c={open} number={numberOf(open)} drafting={drafts(open)} onClose={() => setOpenId(null)} />
           ) : (
             <p className="hidden place-items-center px-6 py-16 text-center text-ink-2 lg:grid">Pick a chat to read it and answer.</p>
           )}
         </section>
       )}
-      <DeskSettings key={numberId} desk={desk.data} numbers={wa.data.numbers} />
+      <ClassDetails saved={facts} />
+      <AiSettings desk={desk.data} />
     </div>
   );
 }
 
-function ChatNote({ c }: { c: DeskChat }) {
-  const bits = [c.userid && 'Student', c.lead?.course, c.muted && 'You handle this one'].filter(Boolean).join(' · ');
+function ChatNote({ c, number }: { c: DeskChat; number?: string }) {
+  const bits = [number, c.userid && 'Student', c.lead?.course, c.muted && 'You handle this one'].filter(Boolean).join(' · ');
   const state = !c.waiting ? null : c.draft_error ? { text: 'No draft', tone: 'text-danger' } : c.check_reason ? { text: 'Check before sending', tone: 'text-warn-ink' } : c.draft ? { text: 'Draft ready', tone: 'text-ok' } : null;
   if (!bits && !state) return null;
   return (
@@ -104,7 +117,7 @@ function ChatNote({ c }: { c: DeskChat }) {
 
 /* ── One chat ───────────────────────────────────────────────────────────── */
 
-function Chat({ c, drafting, onClose }: { c: DeskChat; drafting: boolean; onClose: () => void }) {
+function Chat({ c, number, drafting, onClose }: { c: DeskChat; number?: string; drafting: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const [typed, setTyped] = useState<string | null>(null); // null = show the draft as it is
   const [confirm, setConfirm] = useState(false);
@@ -137,7 +150,7 @@ function Chat({ c, drafting, onClose }: { c: DeskChat; drafting: boolean; onClos
   const text = typed ?? c.draft ?? '';
   const writing = drafting && c.waiting && !c.muted && !c.drafted;
   const problem = send.error ?? change.error ?? remove.error;
-  const facts = [c.phone && `+${c.phone}`, c.userid && `student ${c.userid.replace(/@pve$/, '')}`, c.lead?.course && `asked about ${c.lead.course}`, c.lead?.note].filter(Boolean).join(', ');
+  const facts = [c.phone && `+${c.phone}`, c.userid && `student ${c.userid.replace(/@pve$/, '')}`, c.lead?.course && `asked about ${c.lead.course}`, c.lead?.note, number && `wrote to ${number}`].filter(Boolean).join(', ');
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -209,9 +222,11 @@ function Chat({ c, drafting, onClose }: { c: DeskChat; drafting: boolean; onClos
               <Check aria-hidden /> No reply needed
             </Button>
           )}
-          <Button type="button" variant="ghost" disabled={change.isPending} onClick={() => change.mutate(c.muted ? 'unmute' : 'mute')}>
-            {c.muted ? 'Draft replies again' : 'Stop drafting here'}
-          </Button>
+          {(drafting || c.muted) && (
+            <Button type="button" variant="ghost" disabled={change.isPending} onClick={() => change.mutate(c.muted ? 'unmute' : 'mute')}>
+              {c.muted ? 'Draft replies again' : 'Stop drafting here'}
+            </Button>
+          )}
         </div>
       </form>
       <ConfirmDialog
@@ -236,109 +251,182 @@ Next start dates: …
 Mode: classroom and online. Address: …
 Common questions: …`;
 
-function DeskSettings({ desk, numbers }: { desk: DeskState; numbers: WhatsAppNumber[] }) {
-  const qc = useQueryClient();
-  const on = desk.numberId !== '';
-  const [numberId, setNumberId] = useState(desk.numberId);
-  const [facts, setFacts] = useState(desk.facts);
-  const [aiKey, setAiKey] = useState('');
-  const [confirmKey, setConfirmKey] = useState(false);
-  const save = useMutation({
-    mutationFn: (d: { numberId: string; facts: string; aiKey: string | null }) => proxmoxApi.saveDesk(d),
-    onSuccess: () => {
-      setAiKey('');
-      qc.invalidateQueries({ queryKey: ['desk'] });
-    },
-  });
-  const gone = on && !numbers.some((n) => n.id === desk.numberId);
+const fold = (title: string) => (
+  <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 sm:px-5 [&::-webkit-details-marker]:hidden">
+    <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-ink-2 transition-transform duration-150 group-open:rotate-90" />
+    <h2 className="font-semibold">{title}</h2>
+  </summary>
+);
 
+function ClassDetails({ saved }: { saved: string }) {
+  const qc = useQueryClient();
+  const [facts, setFacts] = useState(saved);
+  const save = useMutation({ mutationFn: () => proxmoxApi.saveDeskFacts(facts), onSuccess: () => qc.invalidateQueries({ queryKey: ['desk'] }) });
   return (
-    <details className={cn(panel, 'group')} open={!on || undefined}>
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 sm:px-5 [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-ink-2 transition-transform duration-150 group-open:rotate-90" />
-        <h2 className="font-semibold">{on ? 'Desk settings' : 'Set up the desk'}</h2>
-      </summary>
+    <details className={cn(panel, 'group')} open={!saved || undefined}>
+      {fold('Class details')}
       <form
-        className="space-y-5 border-t border-line px-4 py-4 sm:px-5"
+        className="space-y-4 border-t border-line px-4 py-4 sm:px-5"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate({ numberId, facts, aiKey: aiKey.trim() });
+          save.mutate();
         }}
       >
         <div>
-          <label htmlFor="desk-number" className="field-label">
-            Enquiry number
-          </label>
-          <select id="desk-number" className="field w-80 max-w-full" value={numberId} onChange={(e) => setNumberId(e.target.value)}>
-            <option value="">Desk off</option>
-            {gone && <option value={desk.numberId}>Number no longer linked</option>}
-            {numbers.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.name}
-                {n.phone && ` (+${n.phone})`}
-              </option>
-            ))}
-          </select>
-          <p className="mt-2 max-w-prose text-sm text-ink-2">
-            Use a number kept for enquiries, not a personal one: every one-to-one chat on it is copied here from the moment you turn this on. Groups and older messages are never read. Chats are erased here after 90 quiet days.{' '}
-            {numbers.length === 0 && (
-              <Link to="/admin/whatsapp" className="text-accent-ink underline underline-offset-2">
-                Link a number first
-              </Link>
-            )}
-          </p>
-        </div>
-        <div>
           <label htmlFor="desk-facts" className="field-label">
-            Class details
+            What the AI may tell people
           </label>
           <textarea id="desk-facts" className="field min-h-48 py-2" rows={10} maxLength={20000} placeholder={EXAMPLE} value={facts} onChange={(e) => setFacts(e.target.value)} />
           <p className="mt-2 max-w-prose text-sm text-ink-2">Drafts use only what you write here. For anything missing, the draft says you will confirm it.</p>
         </div>
-        <div>
-          <label htmlFor="desk-key" className="field-label">
-            Anthropic API key
-          </label>
-          <input
-            id="desk-key"
-            type="password"
-            autoComplete="off"
-            className="field data max-w-xl"
-            placeholder={desk.aiReady ? 'Leave empty to keep the current key' : undefined}
-            value={aiKey}
-            onChange={(e) => setAiKey(e.target.value)}
-          />
-          <p className="mt-2 max-w-prose text-sm text-ink-2">
-            Claude writes the drafts. Each one is billed to this key’s account, up to 200 drafts a day. The conversation and your class details are sent to Anthropic, which keeps them for 30 days. Phone numbers and WhatsApp names aren’t added.
-          </p>
-        </div>
         {save.isError && <Alert>{explain(save.error)}</Alert>}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <Button type="submit" variant="primary" disabled={save.isPending}>
-            {save.isPending && <Loader2 className="animate-spin" />}
-            Save
+            {save.isPending && <Loader2 className="animate-spin" />} Save details
           </Button>
-          {desk.aiReady && (
-            <Button type="button" variant="ghost" disabled={save.isPending} onClick={() => setConfirmKey(true)}>
-              Remove API key
-            </Button>
-          )}
-          {save.isSuccess && (
+          {save.isSuccess && facts.trim() === saved && (
             <p role="status" className="text-sm text-ok">
               Saved
             </p>
           )}
         </div>
       </form>
+    </details>
+  );
+}
+
+function AiSettings({ desk }: { desk: DeskState }) {
+  const [id, setId] = useState(desk.provider);
+  const p = desk.providers.find((x) => x.id === id) ?? desk.providers[0];
+  const active = desk.providers.find((x) => x.id === desk.provider);
+  return (
+    <details className={cn(panel, 'group')} open={!desk.aiReady || undefined}>
+      {fold(desk.aiReady && active ? `AI: ${active.label}, ${active.model}` : 'AI provider')}
+      <div className="space-y-5 border-t border-line px-4 py-4 sm:px-5">
+        <div>
+          <label htmlFor="ai-provider" className="field-label">
+            Provider
+          </label>
+          <select id="ai-provider" className="field w-80 max-w-full" value={p.id} onChange={(e) => setId(e.target.value)}>
+            {desk.providers.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.label}
+                {desk.aiReady && x.id === desk.provider ? ' (in use)' : x.keySaved ? ' (saved)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+        <ProviderForm key={p.id} p={p} inUse={desk.aiReady && p.id === desk.provider} />
+      </div>
+    </details>
+  );
+}
+
+function ProviderForm({ p, inUse }: { p: AiProvider; inUse: boolean }) {
+  const qc = useQueryClient();
+  const own = p.id === 'custom';
+  const [url, setUrl] = useState(p.url);
+  const [key, setKey] = useState('');
+  const [model, setModel] = useState(p.model);
+  const [confirm, setConfirm] = useState(false);
+  const refresh = () => qc.invalidateQueries({ queryKey: ['desk'] });
+  const input = { provider: p.id, url: url.trim(), key: key.trim(), model: model.trim() };
+  const models = useMutation({ mutationFn: () => proxmoxApi.aiModels(input) });
+  const save = useMutation({
+    mutationFn: () => proxmoxApi.saveAi(input),
+    onSuccess: () => {
+      setKey('');
+      return refresh();
+    },
+  });
+  const forget = useMutation({
+    mutationFn: () => proxmoxApi.forgetAi(p.id),
+    onSuccess: () => {
+      setUrl('');
+      setKey('');
+      setModel(p.id === 'anthropic' ? 'claude-opus-5-6' : '');
+      models.reset();
+      save.reset();
+      return refresh();
+    },
+  });
+  const problem = save.error ?? models.error ?? forget.error;
+  const canAsk = own ? input.url !== '' : p.keySaved || input.key !== '';
+  const goesTo = own ? 'the server at this address' : p.label.replace(/ \(.*/, '');
+
+  return (
+    <form
+      className="space-y-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        models.reset();
+        save.mutate();
+      }}
+    >
+      {own && (
+        <div>
+          <label htmlFor="ai-url" className="field-label">
+            Address
+          </label>
+          <input id="ai-url" className="field data max-w-xl" type="url" required placeholder="http://192.168.1.50:11434/v1" value={url} onChange={(e) => setUrl(e.target.value)} />
+          <p className="mt-2 max-w-prose text-sm text-ink-2">Any service with an OpenAI-compatible API, such as Ollama, LM Studio, vLLM or Groq. The address often ends in /v1.</p>
+        </div>
+      )}
+      <div>
+        <label htmlFor="ai-key" className="field-label">
+          API key{own && ' (if it needs one)'}
+        </label>
+        <input id="ai-key" type="password" autoComplete="off" className="field data max-w-xl" placeholder={p.keySaved ? 'Leave empty to keep the saved key' : undefined} value={key} onChange={(e) => setKey(e.target.value)} />
+      </div>
+      <div>
+        <label htmlFor="ai-model" className="field-label">
+          Default model
+        </label>
+        <div className="flex max-w-xl flex-wrap gap-2">
+          <input id="ai-model" className="field data min-w-48 flex-1" list="ai-models" required autoComplete="off" spellCheck={false} value={model} onChange={(e) => setModel(e.target.value)} />
+          <datalist id="ai-models">
+            {models.data?.map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+          <Button type="button" disabled={!canAsk || models.isPending} onClick={() => models.mutate()}>
+            {models.isPending ? <Loader2 className="animate-spin" /> : <RotateCw aria-hidden />} Load models
+          </Button>
+        </div>
+        <p role="status" className="mt-2 max-w-prose text-sm text-ink-2">
+          {models.data ? `${plural(models.data.length, 'model')} found. Clear the field to see them all, or type part of a name.` : 'Load the models this key can use, then pick one that writes text.'}
+        </p>
+      </div>
+      <p className="max-w-prose text-sm text-ink-2">
+        The conversation and your class details are sent to {goesTo}
+        {p.id === 'anthropic' && ', and Claude Opus 5.6 needs them kept there for 30 days'}. Phone numbers and WhatsApp names aren’t added. {own ? 'Up to 200 drafts a day.' : 'Each draft is billed to this key’s account, up to 200 a day.'}
+      </p>
+      {problem && <Alert>{explain(problem)}</Alert>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" variant="primary" disabled={save.isPending || !model.trim() || !canAsk}>
+          {save.isPending && <Loader2 className="animate-spin" />}
+          {inUse ? 'Save' : 'Save and use this one'}
+        </Button>
+        {(p.keySaved || (own && p.url)) && (
+          <Button type="button" variant="ghost" disabled={forget.isPending} onClick={() => setConfirm(true)}>
+            Remove
+          </Button>
+        )}
+        {save.isSuccess && (
+          <p role="status" className="text-sm text-ok">
+            Saved
+          </p>
+        )}
+      </div>
       <ConfirmDialog
         tone="day"
-        open={confirmKey}
-        onOpenChange={setConfirmKey}
-        title="Remove the API key?"
-        body="No more drafts are written until you add a key again. Chats still arrive, and you can write replies yourself."
-        confirmLabel="Remove key"
-        onConfirm={() => save.mutate({ numberId: desk.numberId, facts: desk.facts, aiKey: null })}
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={`Remove ${p.label}?`}
+        body={`Its key and model are erased from this app.${inUse ? ' No more drafts are written until you set up a provider again. Chats still arrive, and you can write replies yourself.' : ''}`}
+        confirmLabel="Remove"
+        onConfirm={() => forget.mutate()}
       />
-    </details>
+    </form>
   );
 }

@@ -144,9 +144,9 @@ Design, Red Hat comparison and what comes next: [ACCESS-PLAN.md](ACCESS-PLAN.md)
 
 ### 5.8 WhatsApp desk (built 2026-12-23)
 
-`/admin/desk` drafts replies to class enquiries; an admin approves every one. Code: `backend/src/services/desk.ts`, `frontend/src/pages/AdminDesk.tsx`. It polls OpenWA, so it needs no webhook. Checked against stand-ins for Proxmox, OpenWA and the Anthropic API only. Still owed, and needs the user:
+`/admin/desk` drafts replies to class enquiries; an admin approves every one. Any mix of linked numbers can be on it, each with its own AI switch. Code: `backend/src/services/desk.ts`, `backend/src/services/ai.ts` (providers), `frontend/src/pages/AdminDesk.tsx`. It polls OpenWA, so it needs no webhook. Checked against stand-ins for Proxmox, OpenWA and the AI services only. Still owed, and needs the user:
 
-- [ ] **A real key and number:** the user adds an Anthropic API key and picks an enquiry number, then writes in from another phone and approves one reply.
+- [ ] **A real key and number:** the user sets up an AI provider and puts an enquiry number on the desk, then writes in from another phone and approves one reply.
 - [ ] **Draft quality:** read the first 20 or so real drafts before relying on the class details.
 
 Not built: answers about a student's own lab or points, a daily summary, replies without approval.

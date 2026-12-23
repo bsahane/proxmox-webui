@@ -5,10 +5,12 @@ import type { AddressInfo } from 'node:net';
 import axios from 'axios';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { z } from 'zod/v4';
 import { closePool, initDatabase, query } from '../database/index.js';
 import { gatewayUrl, sendOutcome, timedOut, type SendResult } from './openwa.js';
 import { chatMessages, clearChat, draftWaiting, listChats, readRow, reply, storeMessage, takeDraft, updateChat, type DraftReply } from './desk.js';
-import { saveSettings, settings } from './settings.js';
+import { askAi, explainAi, listModels, type AiTarget } from './ai.js';
+import { loadSettings, saveSettings, settings, type NumberUse } from './settings.js';
 import { deletePost, excerpt, forgetInPosts, openPost, readPost, savePost, visiblePosts, type PostInput } from './posts.js';
 import { broadcastMessages, createBroadcast, getContact, normalizePhone, pausedNumbers, personalise, retryBroadcast, saveContacts, saveOwnContact, sendNext, unpause } from './whatsapp.js';
 
@@ -136,6 +138,11 @@ test('the outbox sends in order, waits out a pause with the same key, and retrie
     return answers.shift()!;
   };
 
+  const { waNumbers } = settings();
+  await saveSettings({ waNumbers: { 'msgtest-number': { off: true } } });
+  await sendNext(send); // switched off: the queue is held
+  assert.equal(calls.length, 0);
+  await saveSettings({ waNumbers });
   await sendNext(send); // a: sent
   await sendNext(send); // b: pause
   await sendNext(send); // still paused: nothing goes out
@@ -165,13 +172,15 @@ test('the desk keeps one-to-one messages sent since it was switched on, and noth
 });
 
 test('the desk drafts once per message and sends only what an admin approves for the newest one', async () => {
-  const before = { deskNumberId: settings().deskNumberId, deskFacts: settings().deskFacts };
+  const before = { waNumbers: settings().waNumbers, deskFacts: settings().deskFacts };
   const at = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000);
   const say = (waId: string, body: string, secondsAgo: number, fromMe = false) =>
     storeMessage('msgtest-desk', { chatId: '919800000009@c.us', waId, fromMe, body, name: 'Asha', at: at(secondsAgo) });
-  const chat = async () => (await listChats('msgtest-desk'))[0];
+  const chat = async () => (await listChats())[0];
   try {
-    await saveSettings({ deskNumberId: 'msgtest-desk', deskFacts: 'RHCSA costs 1' });
+    const use = (u: NumberUse) => saveSettings({ waNumbers: { 'msgtest-desk': u } });
+    await saveSettings({ deskFacts: 'RHCSA costs 1' });
+    await use({ deskSince: 1, ai: false });
     await say('m0', 'our own outreach', 200, true);
     assert.equal(await chat(), undefined); // sending to somebody doesn't open a chat
     await say('m1', 'RHCSA fees?', 100);
@@ -184,6 +193,12 @@ test('the desk drafts once per message and sends only what an admin approves for
       assert.match(talk, /RHCSA fees\?/);
       return { reply: ' It costs 1. ', check_reason: '', lead: { name: '', course: 'RHCSA', note: '' } };
     };
+    await draftWaiting(ask);
+    assert.equal(asked, 0); // AI is off for this number
+    await use({ deskSince: 1, ai: true, off: true });
+    await draftWaiting(ask);
+    assert.deepEqual([asked, await chat()], [0, undefined]); // the number is off: nothing read, shown or drafted
+    await use({ deskSince: 1, ai: true });
     await draftWaiting(ask);
     await draftWaiting(ask);
     assert.equal(asked, 1);
@@ -224,4 +239,52 @@ test('AI drafts stop at the daily limit for one chat and start again the next da
   assert.equal(takeDraft(-1, 'day-1'), false);
   assert.equal(takeDraft(-2, 'day-1'), true);
   assert.equal(takeDraft(-1, 'day-2'), true);
+});
+
+test('OpenAI-compatible services: models, a strict answer, a fallback without JSON Schema, and clear errors', async () => {
+  let strict = true;
+  let content = '```json\n{"reply":"Hi"}\n```';
+  const seen: any[] = [];
+  const server = createServer(async (q, r) => {
+    let raw = '';
+    for await (const d of q) raw += d;
+    const send = (code: number, o: object) => void r.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(o));
+    if (q.headers.authorization !== 'Bearer k') return send(401, { error: { message: 'no' } });
+    if (q.url === '/v1/models') return send(200, { data: [{ id: 'models/b' }, { id: 'a' }] });
+    const body = JSON.parse(raw);
+    seen.push(body);
+    if (body.response_format && !strict) return send(400, { error: { message: 'response_format is not supported' } });
+    send(200, { choices: [{ finish_reason: 'stop', message: { content } }] });
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const t: AiTarget = { provider: 'custom', url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key: 'k', model: 'a' };
+  const shape = z.object({ reply: z.string() });
+  const fails = async (target: AiTarget) => explainAi(await askAi(target, shape, 'S', 'P').catch((e) => e), target);
+  try {
+    assert.deepEqual(await listModels(t), ['a', 'b']);
+    await assert.rejects(listModels({ ...t, key: 'wrong' }), /refused the API key/);
+    assert.deepEqual(await askAi(t, shape, 'S', 'P'), { reply: 'Hi' });
+    assert.equal(seen[0].response_format.json_schema.schema.additionalProperties, false);
+    strict = false;
+    assert.deepEqual(await askAi(t, shape, 'S', 'P'), { reply: 'Hi' });
+    assert.equal(seen.length, 3); // refused once, then asked without the schema option
+    content = 'Sorry, no.';
+    assert.match(await fails(t), /pick a more capable model/);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+  assert.match(await fails(t), /Can’t reach/);
+});
+
+test('settings from the first desk carry over to per-number and per-provider settings', async () => {
+  const before = settings();
+  try {
+    const { waNumbers: _n, ai: _a, aiProvider: _p, ...rest } = before;
+    await query('UPDATE app_settings SET value = $1 WHERE id = 1', [{ ...rest, deskNumberId: 'old', deskSince: 5, aiKeyEnc: 'enc' }]);
+    await loadSettings();
+    assert.deepEqual(settings().waNumbers, { old: { deskSince: 5, ai: true } });
+    assert.equal(settings().ai.anthropic?.keyEnc, 'enc');
+  } finally {
+    await saveSettings(before);
+  }
 });

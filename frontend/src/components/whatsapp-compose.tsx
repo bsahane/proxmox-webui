@@ -39,7 +39,7 @@ function ComposeForm({ start, onClose, onSent }: { start: ComposeStart; onClose:
   const [picked, setPicked] = useState('');
   const box = useRef<HTMLTextAreaElement>(null);
 
-  const ready = (wa.data?.numbers ?? []).filter((n) => n.status === 'ready');
+  const ready = (wa.data?.numbers ?? []).filter((n) => n.status === 'ready' && n.on);
   const numberId = ready.some((n) => n.id === picked) ? picked : (ready[0]?.id ?? '');
   const send = useMutation({
     mutationFn: () => proxmoxApi.sendWhatsApp({ ...audience, numberId, text }),

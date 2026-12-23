@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type { AdminPost, Audience, DeskMessage, DeskState, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
+import type { AdminPost, Audience, AiProviderInput, DeskMessage, NumberUse, DeskState, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
 import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
@@ -510,6 +510,10 @@ export const proxmoxApi = {
     await messagingApi.post(`whatsapp/numbers/${id}/start`);
   },
 
+  async useWhatsAppNumber(id: string, change: Partial<NumberUse>): Promise<void> {
+    await messagingApi.patch(`whatsapp/numbers/${id}`, change);
+  },
+
   async removeWhatsAppNumber(id: string): Promise<void> {
     await messagingApi.delete(`whatsapp/numbers/${id}`);
   },
@@ -530,9 +534,21 @@ export const proxmoxApi = {
     return (await messagingApi.get<DeskState>('desk')).data;
   },
 
-  /** An empty numberId turns the desk off. aiKey: '' keeps the saved key, null removes it. */
-  async saveDesk(d: { numberId: string; facts: string; aiKey: string | null }): Promise<void> {
-    await messagingApi.put('desk', d);
+  async saveDeskFacts(facts: string): Promise<void> {
+    await messagingApi.put('desk', { facts });
+  },
+
+  async aiModels(p: AiProviderInput): Promise<string[]> {
+    return (await messagingApi.post<string[]>('desk/ai/models', p)).data;
+  },
+
+  /** Saves the provider and uses it for drafts from now on. */
+  async saveAi(p: AiProviderInput): Promise<void> {
+    await messagingApi.put('desk/ai', p);
+  },
+
+  async forgetAi(provider: string): Promise<void> {
+    await messagingApi.delete(`desk/ai/${provider}`);
   },
 
   async deskMessages(id: number): Promise<DeskMessage[]> {

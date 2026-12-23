@@ -1,6 +1,7 @@
 import { query } from '../database/index.js';
 import { config } from '../config/index.js';
 import { encryptSecret } from '../utils/crypto.js';
+import type { ProviderId } from './ai.js';
 
 export interface AutoscaleSettings {
   enabled: boolean;
@@ -62,6 +63,13 @@ export function autoscaleErrors(a: AutoscaleSettings): string[] {
 
 export const DEFAULT_HOURS_PER_VM = 300; // 300 hours = 1,200 points (1 point = 15 min)
 
+/** What this app does with one linked WhatsApp number. No entry = used for sending only. */
+export interface NumberUse {
+  off?: boolean; // neither sends nor reads
+  deskSince?: number; // epoch ms the enquiry desk was switched on for it; older messages are never read. 0 = not on the desk
+  ai?: boolean; // draft replies for its chats
+}
+
 export interface Settings {
   host: string; // empty until first-run setup (or PROXMOX_HOST) sets it
   port: number;
@@ -71,10 +79,10 @@ export interface Settings {
   autoscale: AutoscaleSettings;
   openwaUrl: string; // empty = WhatsApp off
   openwaKeyEnc: string; // encryptSecret(); never sent to a browser
-  deskNumberId: string; // the WhatsApp number the enquiry desk reads; empty = desk off
-  deskSince: number; // epoch ms it was switched on; older messages are never read
+  waNumbers: Record<string, NumberUse>; // by OpenWA session id
   deskFacts: string; // what the AI may tell people about the classes
-  aiKeyEnc: string; // Anthropic API key, encryptSecret()
+  aiProvider: ProviderId; // the one in use
+  ai: Partial<Record<ProviderId, { keyEnc: string; model: string; url: string }>>; // keyEnc: encryptSecret()
 }
 
 // Env values are only the starting point; once an admin saves, the database row wins.
@@ -87,10 +95,10 @@ let current: Settings = {
   autoscale: { ...DEFAULT_AUTOSCALE },
   openwaUrl: config.openwa.url,
   openwaKeyEnc: encryptSecret(config.openwa.apiKey),
-  deskNumberId: '',
-  deskSince: 0,
+  waNumbers: {},
   deskFacts: '',
-  aiKeyEnc: '',
+  aiProvider: 'anthropic',
+  ai: {},
 };
 
 export const settings = (): Settings => current;
@@ -103,7 +111,10 @@ export function setInMemoryPrimary(patch: Partial<Pick<Settings, 'host' | 'port'
 export async function loadSettings(): Promise<void> {
   const r = await query('SELECT value FROM app_settings WHERE id = 1');
   if (r.rows[0]) {
-    const val = r.rows[0].value ?? {};
+    // The desk's first version had one number and one Anthropic key.
+    const { deskNumberId, deskSince, aiKeyEnc, ...val } = r.rows[0].value ?? {};
+    if (deskNumberId && !val.waNumbers) val.waNumbers = { [deskNumberId]: { deskSince, ai: true } };
+    if (aiKeyEnc && !val.ai) val.ai = { anthropic: { keyEnc: aiKeyEnc, model: 'claude-opus-5-6', url: '' } };
     const hours = intOr(val.defaultHoursPerVm, DEFAULT_HOURS_PER_VM);
     current = {
       ...current,

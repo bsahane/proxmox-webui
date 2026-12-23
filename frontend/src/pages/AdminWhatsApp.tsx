@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils';
 import { Alert, Loading } from '@/pages/Admin';
 import { Modal } from '@/pages/AdminStudents';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { WhatsAppBroadcast, WhatsAppNumber, WhatsAppSendStatus, WhatsAppState } from '@/types/proxmox';
+import type { NumberUse, WhatsAppBroadcast, WhatsAppNumber, WhatsAppSendStatus, WhatsAppState } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
@@ -43,7 +43,7 @@ export default function AdminWhatsApp() {
       </div>
     );
   if (!wa.data) return <Loading>Loading WhatsApp…</Loading>;
-  const ready = wa.data.numbers.some((n) => n.status === 'ready');
+  const ready = wa.data.numbers.some((n) => n.status === 'ready' && n.on);
 
   return (
     <div className="mt-6 space-y-6">
@@ -52,7 +52,7 @@ export default function AdminWhatsApp() {
           Message students on WhatsApp from numbers you link here. Only administrators can use it. Student numbers are kept under Students.
         </p>
         {wa.data.configured && (
-          <Button variant="primary" disabled={!ready} title={ready ? undefined : 'Connect a number first'} onClick={() => setMessage({ text: '', audience: { everyone: false, cohorts: [], userids: [] } })}>
+          <Button variant="primary" disabled={!ready} title={ready ? undefined : 'Connect a number and switch it on first'} onClick={() => setMessage({ text: '', audience: { everyone: false, cohorts: [], userids: [] } })}>
             <MessageCircle aria-hidden /> New message
           </Button>
         )}
@@ -147,6 +147,11 @@ function Numbers({ state }: { state: WhatsAppState }) {
           ))}
         </ul>
       )}
+      {state.numbers.length > 0 && (
+        <p className="border-t border-line px-4 py-3 text-sm text-ink-2 sm:px-5">
+          A number that is switched off stays linked, but this app doesn’t send from it or read it. Collecting chats copies every one-to-one chat from the moment you tick it, so don’t use it on a personal number. AI only drafts; you approve every reply on the Desk.
+        </p>
+      )}
       <Modal open={linking !== null} onOpenChange={(o) => !o && setLinking(null)} title={linking ? `Connect “${linking.name}”` : ''}>
         {linking && (
           <LinkNumber
@@ -162,7 +167,36 @@ function Numbers({ state }: { state: WhatsAppState }) {
   );
 }
 
-function NumberRow({ n, hold, onLink }: { n: WhatsAppNumber; hold?: string; onLink: () => void }) {
+/** What this app does with the number. Off here doesn't unlink it from WhatsApp. */
+function Uses({ n }: { n: WhatsAppNumber & NumberUse }) {
+  const qc = useQueryClient();
+  const change = useMutation({
+    mutationFn: (c: Partial<NumberUse>) => proxmoxApi.useWhatsAppNumber(n.id, c),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['whatsapp'] }), qc.invalidateQueries({ queryKey: ['desk'] })]),
+  });
+  const now = { on: n.on, desk: n.desk, ai: n.ai, ...(change.isPending ? change.variables : {}) };
+  const box = (key: keyof NumberUse, label: string, enabled: boolean) => (
+    <label className={cn('flex min-h-8 items-center gap-2', enabled ? 'cursor-pointer' : 'text-ink-2')}>
+      <input type="checkbox" className="h-4 w-4 shrink-0" checked={enabled && now[key]} disabled={!enabled || change.isPending} onChange={(e) => change.mutate({ [key]: e.target.checked })} />
+      {label}
+    </label>
+  );
+  return (
+    <fieldset className="flex basis-full flex-wrap gap-x-6">
+      <legend className="sr-only">Use of {n.name}</legend>
+      {box('on', 'Switched on', true)}
+      {box('desk', 'Collect chats on the Desk', now.on)}
+      {box('ai', 'Draft replies with AI', now.on && now.desk)}
+      {change.isError && (
+        <p role="alert" className="basis-full text-danger">
+          {explain(change.error)}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
+function NumberRow({ n, hold, onLink }: { n: WhatsAppNumber & NumberUse; hold?: string; onLink: () => void }) {
   const qc = useQueryClient();
   const [confirm, setConfirm] = useState(false);
   const remove = useMutation({ mutationFn: () => proxmoxApi.removeWhatsAppNumber(n.id), onSuccess: () => qc.invalidateQueries({ queryKey: ['whatsapp'] }) });
@@ -175,8 +209,8 @@ function NumberRow({ n, hold, onLink }: { n: WhatsAppNumber; hold?: string; onLi
         <p className="data text-xs text-ink-2">{n.phone ? `+${n.phone}` : 'not linked yet'}</p>
       </div>
       <p className="flex w-40 items-center gap-2">
-        <StatusDot className={st.dot} busy={st.busy} />
-        {st.label}
+        <StatusDot className={n.on ? st.dot : 'bg-idle'} busy={n.on && st.busy} />
+        {n.on ? st.label : 'Switched off'}
       </p>
       <div className="ml-auto flex gap-1">
         {n.status !== 'ready' && (
@@ -188,6 +222,7 @@ function NumberRow({ n, hold, onLink }: { n: WhatsAppNumber; hold?: string; onLi
           {remove.isPending ? <Loader2 className="animate-spin" /> : <Trash2 aria-hidden />}
         </Button>
       </div>
+      <Uses n={n} />
       {problem && <p className={cn('basis-full', remove.isError ? 'text-danger' : 'text-warn-ink')}>{problem}</p>}
       <ConfirmDialog
         tone="day"
@@ -327,7 +362,7 @@ function BroadcastRow({ b, state }: { b: WhatsAppBroadcast; state: WhatsAppState
     placeholderData: (prev) => prev,
   });
   const from = state.numbers.find((n) => n.id === b.session_id);
-  const hold = !queued || state.error ? null : from && from.status !== 'ready' ? `Waiting for “${b.session_name}” to be connected.` : state.paused[b.session_id] ? `On hold: ${state.paused[b.session_id].reason}` : null;
+  const hold = !queued || state.error ? null : from && !from.on ? `Waiting: “${b.session_name}” is switched off.` : from && from.status !== 'ready' ? `Waiting for “${b.session_name}” to be connected.` : state.paused[b.session_id] ? `On hold: ${state.paused[b.session_id].reason}` : null;
   const rest = [failed && `${failed} failed`, unknown && `${unknown} not sure`, skipped && `${skipped} skipped`, cancelled && `${cancelled} stopped`].filter(Boolean).join(', ');
 
   return (

@@ -531,10 +531,17 @@ export interface WhatsAppNumber {
   lastError: string | null;
 }
 
+/** What this app does with a linked number. */
+export interface NumberUse {
+  on: boolean; // off = neither sends nor reads
+  desk: boolean; // its one-to-one chats are collected on the Desk
+  ai: boolean; // replies are drafted for them
+}
+
 export interface WhatsAppState {
   configured: boolean;
   url: string;
-  numbers: WhatsAppNumber[];
+  numbers: (WhatsAppNumber & NumberUse)[];
   /** Numbers holding their queue, by number id. */
   paused: Record<string, { until: number; reason: string }>;
   error?: string;
@@ -543,6 +550,7 @@ export interface WhatsAppState {
 /** One person's chat on the enquiry desk, with the reply drafted for their newest message. */
 export interface DeskChat {
   id: number;
+  session_id: string; // the number they wrote to
   name: string | null;
   phone: string | null; // null when WhatsApp hides it
   userid: string | null; // a student with this number
@@ -559,10 +567,28 @@ export interface DeskChat {
   check_reason: string | null;
 }
 
+export interface AiProvider {
+  id: string;
+  label: string;
+  model: string; // the default model; empty until one is saved
+  url: string; // only for the self-hosted one
+  keySaved: boolean;
+}
+
+/** What an admin typed for a provider. An empty key means the saved one. */
+export interface AiProviderInput {
+  provider: string;
+  url: string;
+  key: string;
+  model: string;
+}
+
 export interface DeskState {
-  numberId: string; // empty = off
+  on: boolean; // at least one number is on the desk
   facts: string;
   aiReady: boolean;
+  provider: string; // the one in use
+  providers: AiProvider[];
   error: string | null;
   chats: DeskChat[];
 }

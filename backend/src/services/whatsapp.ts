@@ -1,6 +1,7 @@
 import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { gateway, sendText, type WaNumber } from './openwa.js';
+import { settings } from './settings.js';
 
 /**
  * Students' WhatsApp numbers, and the outbox: every message is a row before it is sent, so a restart loses nothing.
@@ -163,7 +164,7 @@ export async function sendNext(send: typeof sendText = sendText): Promise<void> 
       `SELECT DISTINCT ON (b.session_id) b.session_id, b.body, m.id, m.name, m.phone, m.send_key, COALESCE(c.opted_out, FALSE) AS opted_out
        FROM wa_messages m JOIN wa_broadcasts b ON b.id = m.broadcast_id LEFT JOIN student_contacts c ON c.userid = m.userid
        WHERE m.status = 'queued' AND b.session_id <> ALL($1::text[]) ORDER BY b.session_id, m.id`,
-      [Object.keys(pausedNumbers())],
+      [[...Object.keys(pausedNumbers()), ...Object.keys(settings().waNumbers).filter((id) => settings().waNumbers[id].off)]],
     );
     await Promise.all(
       next.rows.map(async (m) => {

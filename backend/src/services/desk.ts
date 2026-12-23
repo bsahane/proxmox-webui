@@ -1,20 +1,17 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { createHash } from 'node:crypto';
-import { z } from 'zod/v4'; // the version the SDK's helper takes
+import { z } from 'zod/v4';
 import { query } from '../database/index.js';
-import { decryptSecret } from '../utils/crypto.js';
 import { logger } from '../utils/logger.js';
+import { activeAi, askAi, explainAi } from './ai.js';
 import { contactPhone, gateway, listMessages, sendText, type SendResult, type WaRow } from './openwa.js';
 import { settings } from './settings.js';
 
 /**
- * The enquiry desk: one-to-one chats of one linked number, with a reply drafted by Claude from facts the admin wrote.
+ * The enquiry desk: one-to-one chats of the numbers put on the desk, with a reply drafted by AI from facts the admin wrote.
  * Nothing here sends by itself. reply() is only called when an admin presses Send.
  * New messages are fetched from OpenWA, so it needs no way to call into this app.
  */
 
-const MODEL = 'claude-opus-5-6';
 const SETTLE_SECONDS = 15; // people often send one thought as several messages
 const DRAFTS_PER_DAY = 200;
 const DRAFTS_PER_CHAT = 20;
@@ -74,13 +71,17 @@ export async function storeMessage(sessionId: string, m: DeskMessage): Promise<v
   );
 }
 
-let fetchError: string | null = null;
-let seen: { sessionId: string; createdAt: number } | null = null; // newest OpenWA row handled, by its arrival there
+/** Numbers on the desk, and those of them that get AI drafts. */
+export const deskNumbers = () => Object.entries(settings().waNumbers).flatMap(([id, u]) => (u.deskSince && !u.off ? [id] : []));
+const aiNumbers = () => deskNumbers().filter((id) => settings().waNumbers[id].ai);
 
-/** Fetch what arrived since the last look. Paged by arrival, so messages WhatsApp delivers late are not missed. */
-export async function fetchNew(): Promise<void> {
-  const { deskNumberId: sessionId, deskSince } = settings();
-  const from = Math.max(deskSince, seen?.sessionId === sessionId ? seen.createdAt - 60_000 : 0);
+let fetchError: string | null = null;
+const seen = new Map<string, number>(); // by number: arrival time in OpenWA of the newest message handled
+
+/** Fetch what arrived for one number since the last look. Paged by arrival, so messages WhatsApp delivers late are not missed. */
+async function fetchNumber(sessionId: string): Promise<void> {
+  const since = settings().waNumbers[sessionId]?.deskSince ?? Infinity;
+  const from = Math.max(since, (seen.get(sessionId) ?? 0) - 60_000);
   const rows: WaRow[] = [];
   let after: string | undefined;
   // ponytail: 20 pages of 100 per look; more than 2,000 messages during one outage would lose the oldest.
@@ -91,11 +92,12 @@ export async function fetchNew(): Promise<void> {
     if (got.length < 100 || Date.parse(oldest.createdAt) < from) break;
     after = oldest.id;
   }
+  if (!deskNumbers().includes(sessionId)) return; // switched off while fetching
   for (const row of rows.reverse()) {
-    const m = readRow(row, deskSince);
+    const m = readRow(row, since);
     if (m) await storeMessage(sessionId, m);
   }
-  if (rows.length) seen = { sessionId, createdAt: Date.parse(rows[rows.length - 1].createdAt) };
+  if (rows.length) seen.set(sessionId, Date.parse(rows[rows.length - 1].createdAt));
 
   // WhatsApp hides some numbers behind an id. Asked once per chat; '' = it wouldn't say.
   const unknown = await query('SELECT id, wa_chat FROM desk_chats WHERE session_id = $1 AND phone IS NULL LIMIT 5', [sessionId]);
@@ -105,12 +107,19 @@ export async function fetchNew(): Promise<void> {
   }
 }
 
+/** One number's trouble doesn't hold up the others. A number removed in OpenWA (404) has nothing to fetch. */
+export async function fetchNew(): Promise<void> {
+  const results = await Promise.allSettled(deskNumbers().map(fetchNumber));
+  const failed = results.flatMap((r) => (r.status === 'rejected' && r.reason?.statusCode !== 404 ? [r.reason] : []));
+  if (failed.length) throw failed[0];
+}
+
 /* ── Chats ───────────────────────────────────────────────────────────── */
 
 /** Each chat with its last message. Waiting = they wrote last and nobody marked it done. */
 // ponytail: a message sent to all students also counts as an answer; tell them apart by message id if that hides questions.
 const CHATS = `
-  SELECT c.id, c.wa_chat, c.name, NULLIF(c.phone, '') AS phone, s.userid, c.muted, c.lead,
+  SELECT c.id, c.session_id, c.wa_chat, c.name, NULLIF(c.phone, '') AS phone, s.userid, c.muted, c.lead,
          l.id::int AS last_id, l.body AS last_body, l.from_me AS last_from_me, l.at AS last_at,
          (NOT l.from_me AND c.handled_id IS DISTINCT FROM l.id) AS waiting,
          CASE WHEN c.draft_for = l.id THEN c.draft END AS draft,
@@ -120,11 +129,11 @@ const CHATS = `
   FROM desk_chats c
   JOIN LATERAL (SELECT * FROM desk_messages m WHERE m.chat_id = c.id ORDER BY m.at DESC, m.id DESC LIMIT 1) l ON TRUE
   LEFT JOIN LATERAL (SELECT userid FROM student_contacts WHERE phone = c.phone ORDER BY userid LIMIT 1) s ON TRUE
-  WHERE c.session_id = $1`;
+  WHERE c.session_id = ANY($1::text[])`;
 
-export const listChats = async (sessionId: string) => (await query(`${CHATS} ORDER BY waiting DESC, l.at DESC LIMIT 200`, [sessionId])).rows;
+export const listChats = async () => (await query(`${CHATS} ORDER BY waiting DESC, l.at DESC LIMIT 200`, [deskNumbers()])).rows;
 
-const getChat = async (id: number) => (await query(`${CHATS} AND c.id = $2`, [settings().deskNumberId, id])).rows[0] ?? null;
+const getChat = async (id: number) => (await query(`${CHATS} AND c.id = $2`, [deskNumbers(), id])).rows[0] ?? null;
 
 /** The last 100 messages, oldest first. */
 export const chatMessages = async (id: number) =>
@@ -161,7 +170,7 @@ export async function reply(id: number, text: string, lastId: number, actor: str
   if (chat.last_id !== lastId) return { ok: false, status: 409, message: 'There is a newer message in this chat. Read it, then send.' };
   // Same text to the same last message = same key, so pressing Send again after a slow answer can't send it twice.
   const key = createHash('sha256').update(`desk:${id}:${lastId}:${text}`).digest('hex');
-  const r: SendResult = await send(settings().deskNumberId, chat.wa_chat, text, key);
+  const r: SendResult = await send(chat.session_id, chat.wa_chat, text, key);
   if (r.kind === 'wait') return { ok: false, status: 409, message: `Not confirmed yet. ${r.reason.replace(/\.$/, '')}. Press Send again without changing the text; it won’t go out twice.` };
   if (r.kind !== 'sent') return { ok: false, status: 502, message: r.error };
   await query(
@@ -200,40 +209,16 @@ export function transcript(messages: { from_me: boolean; body: string }[], isStu
   return `${isStudent ? 'This person is a current student.' : 'This person isn’t in the student list.'}\nConversation, oldest first:\n${JSON.stringify(lines, null, 1)}\n\nDraft the next reply from the class.`;
 }
 
-const client = (apiKey: string) => new Anthropic({ apiKey, authToken: null, timeout: 60_000 });
-
-/** Check a key before saving it. Free: it only looks the model up. */
-export async function checkAiKey(apiKey: string): Promise<string | null> {
+async function askForDraft(facts: string, conversation: string): Promise<DraftReply> {
+  const target = activeAi();
+  if (!target) throw new Error('no AI provider');
   try {
-    await client(apiKey).models.retrieve(MODEL);
-    return null;
+    const draft = await askAi(target, Draft, `${INSTRUCTIONS}\n\n<facts>\n${facts}\n</facts>`, conversation);
+    if (!draft.reply.trim()) throw new Error('empty draft');
+    return draft;
   } catch (e) {
-    return explainAi(e);
+    throw new Error(explainAi(e, target));
   }
-}
-
-export function explainAi(e: unknown): string {
-  if (e instanceof Anthropic.AuthenticationError) return 'Anthropic refused the API key.';
-  if (e instanceof Anthropic.PermissionDeniedError || e instanceof Anthropic.NotFoundError) return 'This API key can’t use Claude Opus 5.6.';
-  if (e instanceof Anthropic.RateLimitError) return 'Anthropic’s rate limit was reached. Try again in a minute.';
-  if (e instanceof Anthropic.APIConnectionError) return 'Can’t reach Anthropic from this server.';
-  if (e instanceof Anthropic.BadRequestError && /credit|billing/i.test(e.message)) return 'The Anthropic account is out of credit.';
-  if (e instanceof Anthropic.APIError) return `Anthropic answered with error ${e.status ?? 'unknown'}.`;
-  return 'The AI’s answer couldn’t be used.';
-}
-
-async function askClaude(facts: string, conversation: string): Promise<DraftReply> {
-  const r = await client(decryptSecret(settings().aiKeyEnc)).beta.messages.parse({
-    model: MODEL,
-    max_tokens: 16_000,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default', // a wrongly declined enquiry is answered by another Claude model
-    system: [{ type: 'text', text: `${INSTRUCTIONS}\n\n<facts>\n${facts}\n</facts>`, cache_control: { type: 'ephemeral' } }],
-    messages: [{ role: 'user', content: conversation }],
-    output_config: { effort: 'low', format: betaZodOutputFormat(Draft) },
-  });
-  if (r.stop_reason !== 'end_turn' || !r.parsed_output?.reply.trim()) throw new Error(`no usable draft: ${r.stop_reason}`);
-  return r.parsed_output;
 }
 
 let used = { day: '', total: 0, chats: new Map<number, number>() };
@@ -249,12 +234,12 @@ export function takeDraft(chatId: number, day = new Date().toISOString().slice(0
 }
 
 /** Draft for every waiting chat whose newest message has no draft yet. Each message is tried once; "Draft again" retries. */
-export async function draftWaiting(ask: typeof askClaude = askClaude): Promise<void> {
-  const { deskNumberId, deskFacts } = settings();
+export async function draftWaiting(ask: typeof askForDraft = askForDraft): Promise<void> {
+  const { deskFacts } = settings();
   const todo = (
     await query(
       `SELECT * FROM (${CHATS}) q WHERE waiting AND NOT muted AND NOT drafted AND last_at < NOW() - make_interval(secs => $2) ORDER BY last_at LIMIT 5`,
-      [deskNumberId, SETTLE_SECONDS],
+      [aiNumbers(), SETTLE_SECONDS],
     )
   ).rows;
   for (const c of todo) {
@@ -266,7 +251,7 @@ export async function draftWaiting(ask: typeof askClaude = askClaude): Promise<v
       try {
         draft = await ask(deskFacts, transcript((await chatMessages(c.id)).slice(-30), Boolean(c.userid)));
       } catch (e) {
-        error = explainAi(e);
+        error = (e as Error).message;
         logger.warn(`Desk draft: ${error}`);
       }
     }
@@ -280,7 +265,7 @@ export async function draftWaiting(ask: typeof askClaude = askClaude): Promise<v
 
 /* ── Loop ────────────────────────────────────────────────────────────── */
 
-export const deskError = () => (settings().deskNumberId ? fetchError : null);
+export const deskError = () => (deskNumbers().length ? fetchError : null);
 
 const forgetOld = () =>
   query(
@@ -308,13 +293,13 @@ const loop = (everyMs: number, ready: () => boolean, run: () => Promise<unknown>
 let timers: NodeJS.Timeout[] = [];
 
 export function startDesk(): void {
-  const on = () => Boolean(settings().deskNumberId && gateway());
+  const on = () => Boolean(deskNumbers().length && gateway());
   timers = [
     loop(10_000, on, fetchNew, (e) => {
       if (e && e.message !== fetchError) logger.warn(`Desk: ${e.message}`);
       fetchError = e?.message ?? null;
     }),
-    loop(5_000, () => on() && Boolean(settings().aiKeyEnc && settings().deskFacts), draftWaiting, (e) => e && logger.error(`Desk drafts: ${e.message}`)),
+    loop(5_000, () => on() && Boolean(settings().deskFacts && aiNumbers().length && activeAi()), draftWaiting, (e) => e && logger.error(`Desk drafts: ${e.message}`)),
     loop(3_600_000, () => true, forgetOld, (e) => e && logger.error(`Desk clean-up: ${e.message}`)),
   ];
 }

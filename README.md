@@ -120,10 +120,12 @@ To switch WhatsApp on:
 
 OpenWA is an unofficial WhatsApp client, and WhatsApp can restrict or ban numbers that use one. Use a spare number, and message only students who agreed to it. Each number needs a browser inside the container, so raise `OPENWA_MEM_LIMIT` (default `2g`) if you link several.
 
-**Desk** (`/admin/desk`, admins only, off by default) collects one-to-one chats from one linked number and drafts a reply to each enquiry with Claude. Nothing is sent until an admin presses Send. To switch it on, pick a number kept for enquiries, write your class details (drafts use only those), and add an Anthropic API key. Keep in mind:
+Each number has its own switches on that page: **Switched on** (off = this app neither sends from it nor reads it; it stays linked), **Collect chats on the Desk**, and **Draft replies with AI**.
+
+**Desk** (`/admin/desk`, admins only) collects one-to-one chats from the numbers you put on it and drafts a reply to each enquiry with AI. Nothing is sent until an admin presses Send. To use it, tick **Collect chats on the Desk** for a number kept for enquiries, write your class details (drafts use only those), and set up an AI provider: Anthropic, OpenAI, Google Gemini, OpenRouter, or any OpenAI-compatible server such as Ollama. Each provider keeps its own key and default model; one is in use at a time. Keep in mind:
 
 - Drafts are billed to that key, up to 200 a day and 20 per chat.
-- The conversation and your class details are sent to Anthropic. Claude Opus 5.6 needs an account with 30-day data retention.
+- The conversation and your class details are sent to the provider you pick. Claude Opus 5.6 needs an account with 30-day data retention.
 - Chats are erased from this app after 90 quiet days.
 
 ### Certificates
