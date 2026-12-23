@@ -19,6 +19,7 @@ import AdminLabs from '@/pages/AdminLabs';
 import AdminNotes from '@/pages/AdminNotes';
 import AdminUpdates from '@/pages/AdminUpdates';
 import AdminWhatsApp from '@/pages/AdminWhatsApp';
+import AdminDesk from '@/pages/AdminDesk';
 import AdminJobs from '@/pages/AdminJobs';
 import AdminAudit from '@/pages/AdminAudit';
 
@@ -63,6 +64,7 @@ export default function App() {
             <Route path="notes" element={<AdminNotes />} />
             <Route path="updates" element={<AdminUpdates />} />
             <Route path="whatsapp" element={<AdminWhatsApp />} />
+            <Route path="desk" element={<AdminDesk />} />
             <Route path="jobs" element={<AdminJobs />} />
             <Route path="audit" element={<AdminAudit />} />
             <Route path="settings" element={<AdminSettings />} />

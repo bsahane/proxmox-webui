@@ -65,6 +65,9 @@ export default function AdminLayout() {
           <NavLink to="/admin/whatsapp" className={tab}>
             WhatsApp
           </NavLink>
+          <NavLink to="/admin/desk" className={tab}>
+            Desk
+          </NavLink>
           <NavLink to="/admin/jobs" className={tab}>
             Jobs
           </NavLink>

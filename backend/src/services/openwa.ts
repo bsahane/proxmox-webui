@@ -103,10 +103,36 @@ export async function removeNumber(id: string): Promise<void> {
   await call('delete', `sessions/${id}`, { timeout: 60_000 });
 }
 
+/** A stored message as OpenWA lists it; only the fields the desk reads. */
+export interface WaRow {
+  id: string;
+  createdAt: string;
+  chatId?: string;
+  chatName?: string | null;
+  waMessageId?: string | null;
+  direction?: string;
+  type?: string;
+  body?: string | null;
+  timestamp?: number | null; // seconds
+}
+
+/** 100 stored messages, newest arrival first. */
+export async function listMessages(id: string, after?: string): Promise<WaRow[]> {
+  const page = new URLSearchParams({ limit: '100', inlineMedia: 'false', ...(after ? { after } : {}) });
+  return (await call<{ messages: WaRow[] }>('get', `sessions/${id}/messages?${page}`)).messages;
+}
+
+/** The phone number behind a WhatsApp id, or null when WhatsApp doesn't say. */
+export async function contactPhone(id: string, contactId: string): Promise<string | null> {
+  const r = await call<{ phone?: string | null }>('get', `sessions/${id}/contacts/${encodeURIComponent(contactId)}/phone`).catch(() => null);
+  const digits = String(r?.phone ?? '').replace(/@.*$/, '').replace(/\D/g, '');
+  return /^[1-9]\d{7,14}$/.test(digits) ? digits : null;
+}
+
 /* ── Sending ─────────────────────────────────────────────────────────── */
 
 export type SendResult =
-  | { kind: 'sent' }
+  | { kind: 'sent'; messageId?: string }
   | { kind: 'failed' | 'unknown'; error: string } // final; "unknown" may have arrived, so it is never retried
   | { kind: 'wait'; seconds: number; reason: string }; // the number, not the message, is the problem
 
@@ -134,8 +160,8 @@ export function sendOutcome(status: number | undefined, data?: any): SendResult 
   return { kind: 'failed', error: why || `OpenWA refused it (${status})` };
 }
 
-/** Send one text. The key makes a retry safe: OpenWA answers a repeat without sending again (24 h). */
-export async function sendText(numberId: string, phone: string, text: string, key: string): Promise<SendResult> {
+/** Send one text to a phone number or a chat id. The key makes a retry safe: OpenWA answers a repeat without sending again (24 h). */
+export async function sendText(numberId: string, to: string, text: string, key: string): Promise<SendResult> {
   const g = gateway();
   if (!g) return { kind: 'wait', seconds: 60, reason: 'WhatsApp isn’t set up' };
   try {
@@ -148,8 +174,8 @@ export async function sendText(numberId: string, phone: string, text: string, ke
     return sendOutcome(status === 401 || status === 403 ? status : undefined);
   }
   try {
-    const r = await http(g, 45_000).post(`sessions/${numberId}/messages/send-text`, { chatId: `${phone}@c.us`, text }, { headers: { 'Idempotency-Key': key } });
-    return sendOutcome(r.status, r.data);
+    const r = await http(g, 45_000).post(`sessions/${numberId}/messages/send-text`, { chatId: to.includes('@') ? to : `${to}@c.us`, text }, { headers: { 'Idempotency-Key': key } });
+    return { kind: 'sent', messageId: r.data?.messageId ? String(r.data.messageId) : undefined };
   } catch (e) {
     if (timedOut(e)) return SLOW;
     return isAxiosError(e) ? sendOutcome(e.response?.status, e.response?.data) : sendOutcome(undefined);

@@ -233,6 +233,35 @@ export async function initDatabase(): Promise<void> {
         UNIQUE (broadcast_id, userid)
       );
       CREATE INDEX IF NOT EXISTS idx_wa_messages_queued ON wa_messages (broadcast_id, id) WHERE status = 'queued';
+
+      -- Enquiry desk: people who wrote to the desk number, and the reply drafted for their newest message.
+      CREATE TABLE IF NOT EXISTS desk_chats (
+        id SERIAL PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        wa_chat TEXT NOT NULL,
+        name TEXT,
+        phone TEXT, -- NULL = not looked up yet, '' = WhatsApp hides it
+        muted BOOLEAN NOT NULL DEFAULT FALSE,
+        lead JSONB,
+        draft TEXT,
+        draft_error TEXT,
+        check_reason TEXT,
+        draft_for BIGINT, -- the desk_messages id the draft answers
+        handled_id BIGINT,
+        cleared_at TIMESTAMPTZ,
+        UNIQUE (session_id, wa_chat)
+      );
+      CREATE TABLE IF NOT EXISTS desk_messages (
+        id BIGSERIAL PRIMARY KEY,
+        chat_id INTEGER NOT NULL REFERENCES desk_chats(id) ON DELETE CASCADE,
+        wa_id TEXT NOT NULL,
+        from_me BOOLEAN NOT NULL,
+        body TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL,
+        sent_by TEXT,
+        UNIQUE (chat_id, wa_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_desk_messages_latest ON desk_messages (chat_id, at DESC, id DESC);
     `);
     client.release();
     logger.info('Database connection established successfully');

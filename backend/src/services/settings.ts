@@ -71,6 +71,10 @@ export interface Settings {
   autoscale: AutoscaleSettings;
   openwaUrl: string; // empty = WhatsApp off
   openwaKeyEnc: string; // encryptSecret(); never sent to a browser
+  deskNumberId: string; // the WhatsApp number the enquiry desk reads; empty = desk off
+  deskSince: number; // epoch ms it was switched on; older messages are never read
+  deskFacts: string; // what the AI may tell people about the classes
+  aiKeyEnc: string; // Anthropic API key, encryptSecret()
 }
 
 // Env values are only the starting point; once an admin saves, the database row wins.
@@ -83,6 +87,10 @@ let current: Settings = {
   autoscale: { ...DEFAULT_AUTOSCALE },
   openwaUrl: config.openwa.url,
   openwaKeyEnc: encryptSecret(config.openwa.apiKey),
+  deskNumberId: '',
+  deskSince: 0,
+  deskFacts: '',
+  aiKeyEnc: '',
 };
 
 export const settings = (): Settings => current;

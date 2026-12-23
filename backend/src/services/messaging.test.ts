@@ -7,6 +7,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { closePool, initDatabase, query } from '../database/index.js';
 import { gatewayUrl, sendOutcome, timedOut, type SendResult } from './openwa.js';
+import { chatMessages, clearChat, draftWaiting, listChats, readRow, reply, storeMessage, takeDraft, updateChat, type DraftReply } from './desk.js';
+import { saveSettings, settings } from './settings.js';
 import { deletePost, excerpt, forgetInPosts, openPost, readPost, savePost, visiblePosts, type PostInput } from './posts.js';
 import { broadcastMessages, createBroadcast, getContact, normalizePhone, pausedNumbers, personalise, retryBroadcast, saveContacts, saveOwnContact, sendNext, unpause } from './whatsapp.js';
 
@@ -23,6 +25,7 @@ const cleanUp = async () => {
   await query(`DELETE FROM posts WHERE updated_by = 'msgtest@pve'`);
   await query(`DELETE FROM wa_broadcasts WHERE created_by = 'msgtest@pve'`);
   await query(`DELETE FROM student_contacts WHERE userid LIKE 'msgtest-%'`);
+  await query(`DELETE FROM desk_chats WHERE session_id = 'msgtest-desk'`);
 };
 before(async () => {
   await initDatabase();
@@ -148,4 +151,77 @@ test('the outbox sends in order, waits out a pause with the same key, and retrie
 
   assert.equal(await retryBroadcast(id), 1); // only c
   assert.deepEqual((await broadcastMessages(id)).map((m) => m.status), ['sent', 'unknown', 'queued', 'skipped']);
+});
+
+test('the desk keeps one-to-one messages sent since it was switched on, and nothing else', () => {
+  const row = { id: 'r', createdAt: '2026-01-01T00:00:00Z', chatId: '919800000009@c.us', waMessageId: 'w1', direction: 'incoming', type: 'text', body: ' Fees? ', timestamp: 2000 };
+  assert.equal(readRow(row, 1_000_000)?.body, 'Fees?');
+  assert.equal(readRow(row, 3_000_000), null); // older than the switch-on
+  assert.equal(readRow({ ...row, chatId: '1203@g.us' }, 0), null);
+  assert.equal(readRow({ ...row, chatId: 'status@broadcast' }, 0), null);
+  assert.equal(readRow({ ...row, type: 'revoked' }, 0), null);
+  assert.equal(readRow({ ...row, timestamp: null }, 1), null);
+  assert.equal(readRow({ ...row, type: 'voice', body: '' }, 0)?.body, '[voice]');
+});
+
+test('the desk drafts once per message and sends only what an admin approves for the newest one', async () => {
+  const before = { deskNumberId: settings().deskNumberId, deskFacts: settings().deskFacts };
+  const at = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000);
+  const say = (waId: string, body: string, secondsAgo: number, fromMe = false) =>
+    storeMessage('msgtest-desk', { chatId: '919800000009@c.us', waId, fromMe, body, name: 'Asha', at: at(secondsAgo) });
+  const chat = async () => (await listChats('msgtest-desk'))[0];
+  try {
+    await saveSettings({ deskNumberId: 'msgtest-desk', deskFacts: 'RHCSA costs 1' });
+    await say('m0', 'our own outreach', 200, true);
+    assert.equal(await chat(), undefined); // sending to somebody doesn't open a chat
+    await say('m1', 'RHCSA fees?', 100);
+    await say('m1', 'RHCSA fees?', 100); // fetched twice
+
+    let asked = 0;
+    const ask = async (facts: string, talk: string): Promise<DraftReply> => {
+      asked++;
+      assert.equal(facts, 'RHCSA costs 1');
+      assert.match(talk, /RHCSA fees\?/);
+      return { reply: ' It costs 1. ', check_reason: '', lead: { name: '', course: 'RHCSA', note: '' } };
+    };
+    await draftWaiting(ask);
+    await draftWaiting(ask);
+    assert.equal(asked, 1);
+    const c = await chat();
+    assert.deepEqual([c.waiting, c.draft, c.lead.course, (await chatMessages(c.id)).length], [true, 'It costs 1.', 'RHCSA', 1]);
+
+    const sent: string[] = [];
+    let answer: SendResult = { kind: 'wait', seconds: 10, reason: 'Busy.' };
+    const send = async (_n: string, to: string, text: string, key: string) => {
+      sent.push(`${to} ${text} ${key}`);
+      return answer;
+    };
+    assert.equal((await reply(c.id, 'It costs 1.', c.last_id, 'msgtest@pve', send)).ok, false);
+    answer = { kind: 'sent', messageId: 'out1' };
+    await say('m2', 'And timings?', 50); // they wrote again: the old draft must not go out
+    assert.equal((await reply(c.id, 'It costs 1.', c.last_id, 'msgtest@pve', send)).ok, false);
+    assert.equal(sent.length, 1);
+    const now = await chat();
+    assert.equal(now.draft, null);
+    assert.equal((await reply(c.id, 'Evenings.', now.last_id, 'msgtest@pve', send)).ok, true);
+    await say('out1', 'Evenings.', 0, true); // the same message, fetched back
+    assert.equal((await chatMessages(c.id)).length, 3);
+    assert.equal((await chat()).waiting, false);
+
+    await say('m3', 'Thanks', -1);
+    await updateChat(c.id, 'done');
+    assert.equal((await chat()).waiting, false);
+    await clearChat(c.id);
+    await say('m1', 'RHCSA fees?', 100);
+    assert.equal(await chat(), undefined); // deleted stays deleted
+  } finally {
+    await saveSettings(before);
+  }
+});
+
+test('AI drafts stop at the daily limit for one chat and start again the next day', () => {
+  for (let i = 0; i < 20; i++) assert.equal(takeDraft(-1, 'day-1'), true);
+  assert.equal(takeDraft(-1, 'day-1'), false);
+  assert.equal(takeDraft(-2, 'day-1'), true);
+  assert.equal(takeDraft(-1, 'day-2'), true);
 });

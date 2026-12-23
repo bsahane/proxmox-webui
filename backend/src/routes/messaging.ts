@@ -4,6 +4,9 @@ import { audit } from '../services/audit.js';
 import {
   NUMBER_ID_RE, NUMBER_NAME_RE, createNumber, gateway, gatewayUrl, getNumber, listNumbers, numberQr, removeNumber, startNumber,
 } from '../services/openwa.js';
+import {
+  MAX_FACTS, chatMessages, checkAiKey, clearChat, deskError, isChatChange, listChats, reply as sendDeskReply, updateChat,
+} from '../services/desk.js';
 import { deletePost, inAudience, listPosts, openPost, postBody, readAudience, readPost, savePost, visiblePosts, type Reader } from '../services/posts.js';
 import { asAdmin, authCookie, verifyTicketIdentity } from '../services/proxmox.js';
 import { saveSettings, settings } from '../services/settings.js';
@@ -186,6 +189,69 @@ adminMessagingRouter.post('/whatsapp/messages/:id/retry', wrap(async (req, res) 
   if (!n) return reply(res, 409, 'None of the failed students has a number to try again. Fix the numbers under Students first.');
   await audit(res.locals.admin, 'whatsapp.retry', null, { messageId: id, students: n });
   res.json({ queued: n });
+}));
+
+/* ── Enquiry desk ── */
+
+adminMessagingRouter.get('/desk', wrap(async (_req, res) => {
+  const { deskNumberId, deskFacts, aiKeyEnc } = settings();
+  res.json({ numberId: deskNumberId, facts: deskFacts, aiReady: Boolean(aiKeyEnc), error: deskError(), chats: deskNumberId ? await listChats(deskNumberId) : [] });
+}));
+
+/** An empty numberId switches the desk off. An empty key keeps the saved one; null removes it. */
+adminMessagingRouter.put('/desk', wrap(async (req, res) => {
+  const { numberId, facts, aiKey } = req.body ?? {};
+  if (typeof numberId !== 'string' || typeof facts !== 'string') return reply(res, 400, 'Pick a number and write the class details.');
+  if (facts.length > MAX_FACTS) return reply(res, 400, `Keep the class details under ${MAX_FACTS.toLocaleString('en')} characters.`);
+  const moved = numberId !== settings().deskNumberId;
+  if (numberId && moved && !(await listNumbers()).some((n) => n.id === numberId)) return reply(res, 400, 'That number isn’t linked any more.');
+  const key = typeof aiKey === 'string' ? aiKey.trim() : '';
+  if (key) {
+    const problem = /^[\x21-\x7e]{1,512}$/.test(key) ? await checkAiKey(key) : 'That doesn’t look like an API key.';
+    if (problem) return reply(res, 400, problem);
+  }
+  await saveSettings({
+    deskNumberId: numberId,
+    deskFacts: facts.trim(),
+    ...(moved ? { deskSince: Date.now() } : {}),
+    ...(key ? { aiKeyEnc: encryptSecret(key) } : aiKey === null ? { aiKeyEnc: '' } : {}),
+  });
+  await audit(res.locals.admin, 'desk.settings', null, { on: Boolean(numberId), numberChanged: moved, keyChanged: Boolean(key) || aiKey === null });
+  res.status(204).end();
+}));
+
+const CHAT_GONE = 'That chat isn’t on the desk any more.';
+
+adminMessagingRouter.get('/desk/chats/:id', wrap(async (req, res) => {
+  const id = rowId(req.params.id);
+  res.json(id === null ? [] : await chatMessages(id));
+}));
+
+/** The only way the desk sends anything: an admin pressed Send. */
+adminMessagingRouter.post('/desk/chats/:id/reply', wrap(async (req, res) => {
+  const id = rowId(req.params.id);
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  if (id === null) return reply(res, 404, CHAT_GONE);
+  if (!text || text.length > MAX_TEXT) return reply(res, 400, `Write a reply of up to ${MAX_TEXT} characters.`);
+  const r = await sendDeskReply(id, text, Number(req.body?.lastId), res.locals.admin);
+  if (!r.ok) return reply(res, r.status, r.message);
+  await audit(res.locals.admin, 'desk.reply', null, { chatId: id });
+  res.status(204).end();
+}));
+
+adminMessagingRouter.patch('/desk/chats/:id', wrap(async (req, res) => {
+  const id = rowId(req.params.id);
+  const change = req.body?.change;
+  if (!isChatChange(change)) return reply(res, 400, 'Unknown change.');
+  if (id === null || !(await updateChat(id, change))) return reply(res, 404, CHAT_GONE);
+  res.status(204).end();
+}));
+
+adminMessagingRouter.delete('/desk/chats/:id', wrap(async (req, res) => {
+  const id = rowId(req.params.id);
+  if (id === null || !(await clearChat(id))) return reply(res, 404, CHAT_GONE);
+  await audit(res.locals.admin, 'desk.delete', null, { chatId: id });
+  res.status(204).end();
 }));
 
 /* ── Everyone signed in: /api/updates ────────────────────────────────── */

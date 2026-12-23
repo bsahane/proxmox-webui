@@ -22,6 +22,7 @@ const FILTERS = [
   { prefix: 'cohort.', label: 'Cohorts' },
   { prefix: 'post.', label: 'Updates' },
   { prefix: 'whatsapp.', label: 'WhatsApp' },
+  { prefix: 'desk.', label: 'Desk' },
   { prefix: 'job.', label: 'Jobs' },
   { prefix: 'settings.', label: 'Settings' },
 ];
@@ -56,6 +57,9 @@ const ACTIONS: Record<string, string> = {
   'whatsapp.send': 'Sent a WhatsApp message',
   'whatsapp.cancel': 'Stopped a WhatsApp message',
   'whatsapp.retry': 'Retried a WhatsApp message',
+  'desk.settings': 'Changed the enquiry desk',
+  'desk.reply': 'Replied from the desk',
+  'desk.delete': 'Deleted a desk chat',
   'cohort.create': 'Created a cohort',
   'cohort.delete': 'Deleted a cohort',
   'blueprint.create': 'Created a blueprint',

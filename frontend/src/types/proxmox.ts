@@ -540,6 +540,41 @@ export interface WhatsAppState {
   error?: string;
 }
 
+/** One person's chat on the enquiry desk, with the reply drafted for their newest message. */
+export interface DeskChat {
+  id: number;
+  name: string | null;
+  phone: string | null; // null when WhatsApp hides it
+  userid: string | null; // a student with this number
+  muted: boolean; // no AI drafts
+  lead: { name: string; course: string; note: string } | null;
+  last_id: number;
+  last_body: string;
+  last_from_me: boolean;
+  last_at: string;
+  waiting: boolean;
+  drafted: boolean;
+  draft: string | null;
+  draft_error: string | null;
+  check_reason: string | null;
+}
+
+export interface DeskState {
+  numberId: string; // empty = off
+  facts: string;
+  aiReady: boolean;
+  error: string | null;
+  chats: DeskChat[];
+}
+
+export interface DeskMessage {
+  id: number;
+  from_me: boolean;
+  body: string;
+  at: string;
+  sent_by: string | null;
+}
+
 export type WhatsAppSendStatus = 'queued' | 'sent' | 'failed' | 'unknown' | 'skipped' | 'cancelled';
 
 export interface WhatsAppBroadcast {

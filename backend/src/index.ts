@@ -21,6 +21,7 @@ import { startAutoscaler, stopAutoscaler } from './services/autoscaler.js';
 import { startPointsMeter, stopPointsMeter } from './services/points.js';
 import { recoverJobs } from './services/jobs.js';
 import { startOutbox, stopOutbox } from './services/whatsapp.js';
+import { startDesk, stopDesk } from './services/desk.js';
 
 const app = express();
 
@@ -118,6 +119,7 @@ async function start() {
     startPointsMeter();
     startAutoscaler();
     startOutbox();
+    startDesk();
     logger.info('Auto-stop scheduler, points meter and multi-node autoscaler started');
 
     // Start server
@@ -135,6 +137,7 @@ async function start() {
       stopPointsMeter();
       stopAutoscaler();
       stopOutbox();
+      stopDesk();
       server.close(() => {
         logger.info('HTTP server closed');
         process.exit(0);

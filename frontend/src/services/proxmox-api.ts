@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type { AdminPost, Audience, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
+import type { AdminPost, Audience, DeskMessage, DeskState, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
 import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
@@ -524,6 +524,32 @@ export const proxmoxApi = {
 
   async sendWhatsApp(m: Audience & { numberId: string; text: string }): Promise<{ id: number; queued: number }> {
     return (await messagingApi.post<{ id: number; queued: number }>('whatsapp/messages', m)).data;
+  },
+
+  async desk(): Promise<DeskState> {
+    return (await messagingApi.get<DeskState>('desk')).data;
+  },
+
+  /** An empty numberId turns the desk off. aiKey: '' keeps the saved key, null removes it. */
+  async saveDesk(d: { numberId: string; facts: string; aiKey: string | null }): Promise<void> {
+    await messagingApi.put('desk', d);
+  },
+
+  async deskMessages(id: number): Promise<DeskMessage[]> {
+    return (await messagingApi.get<DeskMessage[]>(`desk/chats/${id}`)).data;
+  },
+
+  /** lastId is the newest message on screen: the server refuses if they wrote again since. */
+  async replyFromDesk(id: number, text: string, lastId: number): Promise<void> {
+    await messagingApi.post(`desk/chats/${id}/reply`, { text, lastId });
+  },
+
+  async changeDeskChat(id: number, change: 'mute' | 'unmute' | 'done' | 'redraft'): Promise<void> {
+    await messagingApi.patch(`desk/chats/${id}`, { change });
+  },
+
+  async deleteDeskChat(id: number): Promise<void> {
+    await messagingApi.delete(`desk/chats/${id}`);
   },
 
   async cancelWhatsApp(id: number): Promise<void> {

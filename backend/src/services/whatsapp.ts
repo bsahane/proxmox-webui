@@ -60,8 +60,9 @@ export async function saveOwnContact(userid: string, phone: string | null): Prom
   );
 }
 
-/** Forget a deleted student: their number, and the copies kept with sent messages. */
+/** Forget a deleted student: their number, desk chat, and the copies kept with sent messages. */
 export async function deleteContact(userid: string): Promise<void> {
+  await query('DELETE FROM desk_chats WHERE phone = (SELECT phone FROM student_contacts WHERE userid = $1)', [userid]);
   await query('DELETE FROM student_contacts WHERE userid = $1', [userid]);
   await query('DELETE FROM wa_messages WHERE userid = $1', [userid]);
 }
