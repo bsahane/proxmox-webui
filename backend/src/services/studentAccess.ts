@@ -6,8 +6,10 @@ import {
   asNodeClient,
   getNodeBySlug,
   getPrimaryNode,
+  hasControllerPrivs,
   listNodes,
   nodeDecryptedToken,
+  refreshNodeStatus,
   type ProxmoxNode,
 } from './nodes.js';
 import { asAdminOn, userCan, verifyTicketIdentity, type Pve, type VerifiedTicket } from './proxmox.js';
@@ -17,6 +19,8 @@ export interface ResolvedGuestAccess {
   node: ProxmoxNode;
   api: Pve;
   pveNode: string;
+  /** True when `api` authenticates upstream with the caller's PVEAuthCookie instead of the node API token. */
+  useCallerTicket: boolean;
   guest: {
     vmid: number;
     node: string;
@@ -106,29 +110,51 @@ export async function authorizeGuestAccess(
   if (!caller) return null;
 
   const node = await resolveRegisteredNode(nodeSlugOrName);
-  if (!node || node.power_state === 'offline' || node.power_state === 'shutting_down') return null;
+  if (!node || (!node.is_primary && (node.power_state === 'offline' || node.power_state === 'shutting_down'))) return null;
 
-  let api: Pve;
-  try {
-    api = nodeDecryptedToken(node)
-      ? asNodeClient(node)
-      : node.is_primary
-        ? asAdminOn(node.host, node.port, { ticket, csrf })
-        : asNodeClient(node);
-  } catch {
-    return null;
-  }
-
-  // Load labs on this node owned by caller (or all labs on this node if admin).
+  // Load labs on this node owned by caller (including Primary labs whose node_id was unset), or all labs if admin.
   const labRows: { id: number; pool: string; username: string }[] = (
     await query(
       caller.isAdmin
-        ? 'SELECT id, pool, username FROM labs WHERE node_id = $1'
-        : 'SELECT id, pool, username FROM labs WHERE node_id = $1 AND username = $2',
-      caller.isAdmin ? [node.id] : [node.id, caller.username],
+        ? 'SELECT id, pool, username FROM labs WHERE node_id = $1 OR ($2::boolean AND node_id IS NULL)'
+        : 'SELECT id, pool, username FROM labs WHERE (node_id = $1 OR ($3::boolean AND node_id IS NULL)) AND username = $2',
+      caller.isAdmin ? [node.id, node.is_primary] : [node.id, caller.username, node.is_primary],
     )
   ).rows;
   const labByPool = new Map(labRows.map((l) => [l.pool, l]));
+
+  // On Primary, the caller's own Proxmox ticket carries their exact LabStudent/admin privileges
+  // (including VM.Console and VM.Snapshot.Rollback) even when the server only has a narrow auto-stop token.
+  if (node.is_primary && (caller.isAdmin || (await userCan(ticket, `/vms/${vmid}`, fallbackPriv)))) {
+    try {
+      const callerApi = asAdminOn(node.host, node.port, { ticket, csrf });
+      const resources: any[] = (await callerApi.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [];
+      if (node.power_state !== 'online') void refreshNodeStatus(node).catch(() => {});
+      const g = resources.find((r) => !r.template && Number(r.vmid) === vmid && (!r.node || r.node === node.pve_node));
+      if (g) {
+        const matchedLab = g.pool ? labByPool.get(String(g.pool)) : undefined;
+        return {
+          caller,
+          node,
+          api: callerApi,
+          pveNode: String(g.node || node.pve_node),
+          useCallerTicket: true,
+          guest: g,
+          labId: matchedLab?.id ?? null,
+          pool: g.pool ? String(g.pool) : null,
+        };
+      }
+    } catch {
+      /* fall through to controller token check below */
+    }
+  }
+
+  let api: Pve;
+  try {
+    api = asNodeClient(node);
+  } catch {
+    return null;
+  }
 
   const resources: any[] = (await api.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [];
   const g = resources.find((r) => !r.template && Number(r.vmid) === vmid && (!r.node || r.node === node.pve_node));
@@ -141,23 +167,9 @@ export async function authorizeGuestAccess(
       node,
       api,
       pveNode: String(g.node || node.pve_node),
+      useCallerTicket: false,
       guest: g,
       labId: matchedLab?.id ?? null,
-      pool: g.pool ? String(g.pool) : null,
-    };
-  }
-
-  // Legacy unmanaged pool/VM on the Primary node: defer to Proxmox ACL directly.
-  if (node.is_primary && (await userCan(ticket, `/vms/${vmid}`, fallbackPriv))) {
-    // Use caller's own ticket on Primary for unmanaged VMs so Proxmox enforces their exact ACL.
-    const callerApi = asAdminOn(node.host, node.port, { ticket, csrf });
-    return {
-      caller,
-      node,
-      api: callerApi,
-      pveNode: String(g.node || node.pve_node),
-      guest: g,
-      labId: null,
       pool: g.pool ? String(g.pool) : null,
     };
   }
@@ -268,7 +280,10 @@ export async function studentFleetView(
   if (primary) activeNodeIds.add(primary.id); // also check primary for legacy unmanaged pools visible to caller
 
   const labByNodeAndPool = new Map<string, (typeof rows)[number]>();
+  const labByPoolAny = new Map<string, (typeof rows)[number]>();
+  const summaryById = new Map<number, StudentLabSummary>(labs.map((l) => [l.id, l]));
   for (const r of rows) {
+    labByPoolAny.set(r.pool, r);
     if (r.node_id) labByNodeAndPool.set(`${r.node_id}:${r.pool}`, r);
   }
 
@@ -277,36 +292,39 @@ export async function studentFleetView(
   await Promise.all(
     [...activeNodeIds].map(async (nodeId) => {
       const node = nodeById.get(nodeId);
-      if (!node || node.power_state === 'offline' || node.power_state === 'shutting_down') return;
+      if (!node || (!node.is_primary && (node.power_state === 'offline' || node.power_state === 'shutting_down'))) return;
 
-      // Primary unmanaged check uses caller's own ticket; managed labs use controller token
+      // Primary unmanaged check uses caller's own ticket; managed labs use controller token when it holds Pool.Audit
       const token = nodeDecryptedToken(node);
       if (token) {
         try {
           const api = asNodeClient(node);
-          const byPool = await guestsByPool(api);
-          for (const [pool, guests] of byPool) {
-            const ownedLab = labByNodeAndPool.get(`${node.id}:${pool}`);
-            if (!ownedLab) continue;
-            for (const g of guests as any[]) {
-              machines.push({
-                id: `${node.slug}/${g.type}/${g.vmid}`,
-                vmid: g.vmid,
-                name: g.name || `${g.type}-${g.vmid}`,
-                node: node.slug,
-                pveNode: g.node || node.pve_node,
-                nodeId: node.id,
-                labId: ownedLab.id,
-                type: g.type,
-                status: g.status,
-                pool: g.pool,
-                lock: g.lock,
-                cpu: g.cpu,
-                maxcpu: g.maxcpu,
-                mem: g.mem,
-                maxmem: g.maxmem,
-                uptime: g.uptime,
-              });
+          if (!node.is_primary || (await hasControllerPrivs(api))) {
+            const byPool = await guestsByPool(api);
+            if (node.power_state !== 'online') void refreshNodeStatus(node).catch(() => {});
+            for (const [pool, guests] of byPool) {
+              const ownedLab = labByNodeAndPool.get(`${node.id}:${pool}`) ?? (node.is_primary ? labByPoolAny.get(pool) : undefined);
+              if (!ownedLab) continue;
+              for (const g of guests as any[]) {
+                machines.push({
+                  id: `${node.slug}/${g.type}/${g.vmid}`,
+                  vmid: g.vmid,
+                  name: g.name || `${g.type}-${g.vmid}`,
+                  node: node.slug,
+                  pveNode: g.node || node.pve_node,
+                  nodeId: node.id,
+                  labId: ownedLab.id,
+                  type: g.type,
+                  status: g.status,
+                  pool: g.pool,
+                  lock: g.lock,
+                  cpu: g.cpu,
+                  maxcpu: g.maxcpu,
+                  mem: g.mem,
+                  maxmem: g.maxmem,
+                  uptime: g.uptime,
+                });
+              }
             }
           }
         } catch {
@@ -314,16 +332,29 @@ export async function studentFleetView(
         }
       }
 
-      // On Primary node, also surface any unmanaged guests Proxmox lets this caller's ticket see directly.
+      // On Primary node, also surface any guests Proxmox lets this caller's ticket see directly
+      // (and self-heal labs whose VMs already exist on Primary even if DB status drifted to 'assigned').
       if (node.is_primary) {
         try {
           const callerApi = asAdminOn(node.host, node.port, { ticket, csrf });
           const raw: any[] = (await callerApi.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [];
+          if (node.power_state !== 'online') void refreshNodeStatus(node).catch(() => {});
           const seenKeys = new Set(machines.filter((m) => m.nodeId === node.id).map((m) => m.vmid));
+          const healedLabIds = new Set<number>();
           for (const g of raw) {
             if (g.template || seenKeys.has(g.vmid)) continue;
-            // If this pool belongs to another student's managed lab and caller is NOT admin, Proxmox ACL won't return it anyway.
-            const ownedLab = g.pool ? labByNodeAndPool.get(`${node.id}:${g.pool}`) : undefined;
+            const ownedLab = g.pool ? (labByNodeAndPool.get(`${node.id}:${g.pool}`) ?? labByPoolAny.get(String(g.pool))) : undefined;
+            if (ownedLab && (ownedLab.status === 'assigned' || ownedLab.node_id === null)) {
+              healedLabIds.add(ownedLab.id);
+              const sum = summaryById.get(ownedLab.id);
+              if (sum) {
+                sum.status = 'ready';
+                sum.node = g.node || node.pve_node;
+                sum.node_slug = node.slug;
+                sum.node_name = node.name;
+                sum.node_power_state = 'online';
+              }
+            }
             machines.push({
               id: `${node.slug}/${g.type}/${g.vmid}`,
               vmid: g.vmid,
@@ -342,6 +373,13 @@ export async function studentFleetView(
               maxmem: g.maxmem,
               uptime: g.uptime,
             });
+          }
+          if (healedLabIds.size > 0) {
+            void query(
+              `UPDATE labs SET status = 'ready', node_id = $2, node = $3, launch_error = NULL
+               WHERE id = ANY($1::int[]) AND (status = 'assigned' OR node_id IS NULL)`,
+              [[...healedLabIds], node.id, node.pve_node],
+            ).catch(() => {});
           }
         } catch {
           /* ignore */

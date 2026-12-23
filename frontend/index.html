@@ -5,7 +5,8 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preload" href="/fonts/red-hat-text-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/red-hat-display-latin.woff2" as="font" type="font/woff2" crossorigin />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="description" content="RHCSA / RHCE practice lab on Proxmox VE" />
     <title>Exam Lab</title>
     <script>
@@ -17,7 +18,9 @@
           if (ok.test(t || '')) localStorage.setItem('examlab-theme', t);
           else t = localStorage.getItem('examlab-theme');
         } catch (e) {}
-        document.documentElement.dataset.theme = ok.test(t || '') ? t : 'skynet';
+        var chosen = ok.test(t || '') ? t : 'skynet';
+        document.documentElement.dataset.theme = chosen;
+        document.documentElement.style.colorScheme = chosen === 'skynet' ? 'dark' : 'light';
       })();
     </script>
   </head>

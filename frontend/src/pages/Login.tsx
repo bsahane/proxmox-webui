@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Loader2, SquareTerminal } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { BrandMark } from '@/components/brand-mark';
 import { ThemeMenu } from '@/components/theme-menu';
 import { useAuthStore } from '@/stores/auth-store';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Button } from '@/components/ui/button';
-import { APP_NAME } from '@/lib/utils';
+import { APP_NAME, cn } from '@/lib/utils';
 import { usePublicSettings } from '@/lib/lab';
 import { HostForm } from '@/pages/Admin';
 
@@ -20,8 +21,10 @@ export default function Login() {
   const [username, setUsername] = useState(() => localStorage.getItem(REMEMBER_KEY) ?? '');
   const [remember, setRemember] = useState(() => localStorage.getItem(REMEMBER_KEY) !== null);
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [realm, setRealm] = useState('');
   const [otp, setOtp] = useState('');
+  const [otpFocused, setOtpFocused] = useState(false);
   const [needsOtp, setNeedsOtp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -71,9 +74,7 @@ export default function Login() {
         <div className="mb-8">
           <div className="mb-6 flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 font-display font-extrabold tracking-tight">
-              <span className="brand-mark h-8 w-8" aria-hidden>
-                <SquareTerminal className="h-6 w-6" />
-              </span>
+              <BrandMark size="md" />
               {APP_NAME}
             </span>
             <ThemeMenu tone="day" />
@@ -114,16 +115,27 @@ export default function Login() {
             <label htmlFor="password" className="field-label">
               Password
             </label>
-            <input
-              id="password"
-              type="password"
-              className="field"
-              autoComplete="current-password"
-              autoFocus={!!username}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
+            <div className="relative">
+              <input
+                id="password"
+                type={showPassword ? 'text' : 'password'}
+                className="field pr-10"
+                autoComplete="current-password"
+                autoFocus={!!username}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                title={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
+              </button>
+            </div>
           </div>
 
           {(realms.data?.length ?? 0) > 1 && !username.includes('@') && (
@@ -146,19 +158,56 @@ export default function Login() {
               <label htmlFor="otp" className="field-label">
                 Authenticator code
               </label>
-              <input
-                id="otp"
-                className="field data tracking-[0.3em]"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                pattern="[0-9]{6}"
-                maxLength={6}
-                autoFocus
-                value={otp}
-                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                required
-              />
-              <p className="mt-1.5 text-sm text-ink-2">This account uses two-factor sign-in.</p>
+              <p id="otp-hint" className="mb-2 text-xs text-ink-2">
+                Enter the 6-digit two-factor code from your authenticator app.
+              </p>
+              {/* Single underlying input preserves native autocomplete="one-time-code" & paste (Modern Web Guidance + 21ar/open-ui snippets/010). */}
+              <div className="relative">
+                <div className="grid grid-cols-6 gap-2" aria-hidden>
+                  {Array.from({ length: 6 }).map((_, idx) => {
+                    const digit = otp[idx] ?? '';
+                    const isCaret = otpFocused && (idx === otp.length || (otp.length === 6 && idx === 5));
+                    const complete = otp.length === 6;
+                    return (
+                      <div
+                        key={idx}
+                        className={cn(
+                          'data relative flex h-11 items-center justify-center rounded-md border text-base font-semibold transition-[border-color,box-shadow,background-color] duration-150',
+                          complete
+                            ? 'border-accent bg-accent-soft/45 text-ink'
+                            : isCaret
+                              ? 'border-accent bg-surface text-ink shadow-[0_0_0_3px_var(--accent-soft)]'
+                              : digit
+                                ? 'border-field-line bg-surface-2/60 text-ink'
+                                : 'border-field-line bg-surface text-ink-2',
+                        )}
+                      >
+                        {digit ? (
+                          <span className="motion-safe:animate-check-pop">{digit}</span>
+                        ) : (
+                          isCaret && <span className="h-4 w-0.5 animate-pulse bg-accent" />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <input
+                  id="otp"
+                  type="text"
+                  className="absolute inset-0 h-full w-full cursor-text opacity-0"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="\d{6}"
+                  maxLength={6}
+                  aria-describedby="otp-hint"
+                  autoFocus
+                  value={otp}
+                  onFocus={() => setOtpFocused(true)}
+                  onBlur={() => setOtpFocused(false)}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  required
+                />
+              </div>
             </div>
           )}
 
@@ -199,9 +248,7 @@ function FirstRun({ onDone }: { onDone: () => void }) {
         <div className="mb-8">
           <div className="mb-6 flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 font-display font-extrabold tracking-tight">
-              <span className="brand-mark h-8 w-8" aria-hidden>
-                <SquareTerminal className="h-6 w-6" />
-              </span>
+              <BrandMark size="md" />
               {APP_NAME}
             </span>
             <ThemeMenu tone="day" />

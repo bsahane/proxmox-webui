@@ -16,6 +16,7 @@ import {
   setLabsPinned,
 } from '../services/labs.js';
 import { audit, listAudit } from '../services/audit.js';
+import { deleteNote, listNotes, noteBody, readNote, saveNote } from '../services/notes.js';
 import { autoscaleErrors, normalizeAutoscale, saveSettings, settings } from '../services/settings.js';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
 import { fixRole, fixZone, fleetInventory, readiness } from '../services/readiness.js';
@@ -586,7 +587,7 @@ adminRouter.delete('/blueprints/:id', wrap(async (req, res) => {
     slug = id === null ? null : await deleteBlueprint(id);
   } catch (e) {
     if ((e as { code?: string }).code !== '23503') throw e; // foreign_key_violation
-    res.status(409).json({ message: 'Labs still use this blueprint. Delete them under Labs first.' });
+    res.status(409).json({ message: 'Labs or notes still use this blueprint. Delete them under Labs and Notes first.' });
     return;
   }
   if (!slug) {
@@ -594,6 +595,63 @@ adminRouter.delete('/blueprints/:id', wrap(async (req, res) => {
     return;
   }
   await audit(res.locals.admin, 'blueprint.delete', slug);
+  res.status(204).end();
+}));
+
+/* ── Notes and question papers (Markdown, shared per student and course) ─ */
+
+adminRouter.get('/notes', wrap(async (_req, res) => {
+  res.json(await listNotes());
+}));
+
+adminRouter.get('/notes/:id', wrap(async (req, res) => {
+  const id = blueprintId(req.params.id);
+  const body = id === null ? null : await noteBody(id);
+  if (body === null) {
+    res.status(404).json({ message: 'That document doesn’t exist any more.' });
+    return;
+  }
+  res.json({ body });
+}));
+
+/** Create or replace; the text and who can see it are saved together. */
+const putNote = wrap(async (req, res) => {
+  const id = req.params.id === undefined ? null : blueprintId(req.params.id);
+  const note = readNote(req.body);
+  if ('error' in note) {
+    res.status(400).json({ message: note.error });
+    return;
+  }
+  let saved: number | null;
+  try {
+    saved = req.params.id !== undefined && id === null ? null : await saveNote(id, note, res.locals.admin);
+  } catch (e) {
+    if ((e as { code?: string }).code !== '23503') throw e; // foreign_key_violation
+    res.status(400).json({ message: 'That course doesn’t exist any more. Pick another one.' });
+    return;
+  }
+  if (saved === null) {
+    res.status(404).json({ message: 'That document doesn’t exist any more.' });
+    return;
+  }
+  await audit(res.locals.admin, id === null ? 'note.create' : 'note.update', note.title, {
+    kind: note.kind,
+    course: note.blueprintId,
+    sharedWith: note.everyone ? 'everyone' : note.labIds,
+  });
+  res.status(id === null ? 201 : 200).json({ id: saved });
+});
+adminRouter.post('/notes', putNote);
+adminRouter.put('/notes/:id', putNote);
+
+adminRouter.delete('/notes/:id', wrap(async (req, res) => {
+  const id = blueprintId(req.params.id);
+  const title = id === null ? null : await deleteNote(id);
+  if (title === null) {
+    res.status(404).json({ message: 'That document doesn’t exist any more.' });
+    return;
+  }
+  await audit(res.locals.admin, 'note.delete', title);
   res.status(204).end();
 }));
 

@@ -19,7 +19,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, StatusDot } from '@/components/machine';
 import { formatBytes } from '@/lib/lab';
-import { cn } from '@/lib/utils';
+import { pushToast } from '@/lib/ui-store';
+import { cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Alert, Loading, Section } from '@/pages/Admin';
 import { Modal } from '@/pages/AdminStudents';
@@ -128,7 +129,7 @@ export default function AdminNodes() {
             No Proxmox nodes registered yet. Add your primary Proxmox server to begin.
           </div>
         ) : (
-          <div className={cn(panel, 'overflow-x-auto')}>
+          <div className={cn(panel, 'relative overflow-x-auto')}>
             <table className="w-full text-left text-sm">
               <thead className="border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2">
                 <tr>
@@ -538,12 +539,11 @@ function AddOrEditNodeModal({
               variant="ghost"
               className="absolute right-1 top-1 h-7 px-2 text-xs"
               onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(controllerSetup);
+                const ok = await copyText(controllerSetup);
+                if (ok) {
                   setCopied(true);
                   setTimeout(() => setCopied(false), 2000);
-                } catch {
-                  /* selectable fallback */
+                  pushToast({ title: 'Copied node setup script', tone: 'ok', durationMs: 2000 });
                 }
               }}
             >

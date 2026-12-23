@@ -207,6 +207,23 @@ export function evaluateAutoscaleDecision(input: AutoscaleEvaluationInput): Auto
 let timer: NodeJS.Timeout | null = null;
 let runningTick = false;
 
+/**
+ * Which registered nodes must be polled on each autoscaler tick:
+ * - Always poll the Primary node and any node without an automated power driver (`power_driver === 'none'`),
+ *   even if cached `power_state` is `'offline'` or `'error'`, so transient network blips or manual reboots
+ *   recover automatically on the next tick.
+ * - Poll managed workers whenever they are `'online'`, `'waking'`, or `'shutting_down'`.
+ */
+export function shouldPollNodeStatus(n: Pick<ProxmoxNode, 'is_primary' | 'power_driver' | 'power_state'>): boolean {
+  return (
+    n.is_primary ||
+    n.power_driver === 'none' ||
+    n.power_state === 'online' ||
+    n.power_state === 'waking' ||
+    n.power_state === 'shutting_down'
+  );
+}
+
 export async function runAutoscalerTick(): Promise<void> {
   if (runningTick) return;
   runningTick = true;
@@ -215,15 +232,17 @@ export async function runAutoscalerTick(): Promise<void> {
     let nodes = await listNodes();
     if (!nodes.length) return;
 
-    // 1. Poll online, waking, and shutting_down nodes to keep power_state and RAM/CPU metrics fresh
+    // 1. Poll active, primary, and manual-power nodes to keep power_state and RAM/CPU metrics fresh
     const refreshed: ProxmoxNode[] = [];
     for (const n of nodes) {
-      if (n.power_state === 'online' || n.power_state === 'waking' || n.power_state === 'shutting_down') {
+      if (shouldPollNodeStatus(n)) {
         const prevState = n.power_state;
         const updated = await refreshNodeStatus(n);
-        if (prevState === 'waking' && updated.power_state === 'online') {
-          logger.info(`Standby Proxmox node ${updated.slug} finished booting and is now online!`);
-          await audit(AUTOSCALER_ACTOR, 'node.online', updated.slug);
+        if (prevState !== 'online' && updated.power_state === 'online') {
+          logger.info(`Proxmox node ${updated.slug} is now online (was ${prevState})`);
+          if (prevState === 'waking') {
+            await audit(AUTOSCALER_ACTOR, 'node.online', updated.slug);
+          }
         }
         refreshed.push(updated);
       } else {

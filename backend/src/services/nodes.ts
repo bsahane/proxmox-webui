@@ -438,6 +438,20 @@ export function asNodeToken(node: Pick<ProxmoxNode, 'name' | 'host' | 'port' | '
 }
 
 /**
+ * Check whether an API client holds the core controller privileges (`Pool.Audit`, `VM.Allocate`,
+ * `VM.Clone`, `SDN.Allocate`) on `/`, distinguishing `ExamLabController` from a narrow `/vms`-only
+ * auto-stop token (`autostop@pve!scheduler`).
+ */
+export async function hasControllerPrivs(api: Pve): Promise<boolean> {
+  try {
+    const perms: Record<string, unknown> = (await api.get('access/permissions', { params: { path: '/' } })).data?.data?.['/'] ?? {};
+    return ['Pool.Audit', 'VM.Allocate', 'VM.Clone', 'SDN.Allocate'].every((p) => p in perms);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Use the node's controller API token if configured; on the Primary node, fall back to the
  * calling admin's browser session so first-run setup works even before a token is added.
  */

@@ -1,12 +1,14 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AxiosError } from 'axios';
-import { Coins, Copy, Download, KeyRound, Loader2, Plus, Trash2, UserPlus } from 'lucide-react';
+import { Check, Coins, Copy, Download, KeyRound, Loader2, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatPoints, POINTS_PER_HOUR, usePublicSettings } from '@/lib/lab';
-import { cn } from '@/lib/utils';
+import { pushToast } from '@/lib/ui-store';
+import { cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Alert, Loading } from '@/pages/Admin';
 import type { Cohort, CreateStudentsResult, Credential, NewStudent, Student } from '@/types/proxmox';
@@ -17,7 +19,19 @@ export default function AdminStudents() {
   const cohorts = useQuery({ queryKey: ['cohorts'], queryFn: () => proxmoxApi.cohorts() });
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students() });
   const [cohort, setCohort] = useState<string | null>(null); // null = all
+  const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (selected.size === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) {
+        setSelected(new Set());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selected.size]);
 
   const error = cohorts.error ?? students.error;
   if (error)
@@ -28,7 +42,18 @@ export default function AdminStudents() {
     );
   if (!cohorts.data || !students.data) return <Loading>Loading students…</Loading>;
 
-  const shown = cohort ? students.data.filter((s) => s.cohort === cohort) : students.data;
+  const byCohort = cohort ? students.data.filter((s) => s.cohort === cohort) : students.data;
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? byCohort.filter(
+        (s) =>
+          s.username.toLowerCase().includes(q) ||
+          s.firstname.toLowerCase().includes(q) ||
+          s.lastname.toLowerCase().includes(q) ||
+          s.email.toLowerCase().includes(q) ||
+          s.cohort.toLowerCase().includes(q),
+      )
+    : byCohort;
   const count = (id: string) => students.data!.filter((s) => s.cohort === id).length;
   const visibleSelected = shown.filter((s) => selected.has(s.userid)).map((s) => s.userid);
   const pick = (c: string | null) => {
@@ -52,19 +77,24 @@ export default function AdminStudents() {
             cohort={cohorts.data.find((c) => c.id === cohort) ?? null}
             cohorts={cohorts.data}
             shown={shown.length}
+            totalInScope={byCohort.length}
+            query={query}
+            onQuery={setQuery}
             onDeleted={() => pick(null)}
           />
           {visibleSelected.length > 0 && <BulkBar userids={visibleSelected} cohorts={cohorts.data} onDone={() => setSelected(new Set())} />}
           {shown.length === 0 ? (
             <p className="px-5 py-12 text-center text-ink-2">
-              {cohorts.data.length === 0
-                ? 'Create a cohort first, then add students to it.'
-                : cohort
-                  ? 'No students in this cohort yet. Use Add students to create their accounts.'
-                  : 'No students yet.'}
+              {q
+                ? `No students match “${query}”.`
+                : cohorts.data.length === 0
+                  ? 'Create a cohort first, then add students to it.'
+                  : cohort
+                    ? 'No students in this cohort yet. Use Add students to create their accounts.'
+                    : 'No students yet.'}
             </p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="relative overflow-x-auto">
               <StudentTable students={shown} selected={selected} setSelected={setSelected} showCohort={!cohort} />
             </div>
           )}
@@ -95,12 +125,12 @@ function CohortBar({
 
   const chip = (active: boolean) =>
     cn(
-      'inline-flex h-8 items-center gap-2 rounded-full border pl-3 pr-1.5 text-sm transition-colors duration-150',
+      'inline-flex h-8 items-center gap-2 rounded-control border pl-3 pr-1.5 text-sm transition-colors duration-150',
       active ? 'border-accent bg-accent-soft font-medium text-ink' : 'border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink',
     );
   const badge = (active: boolean) =>
     cn(
-      'min-w-5 rounded-full px-1.5 text-center text-xs font-semibold leading-5 tabular-nums',
+      'min-w-5 rounded-control px-1.5 text-center text-xs font-semibold leading-5 tabular-nums',
       active ? 'bg-accent text-on-accent' : 'bg-surface-2 text-ink-2',
     );
 
@@ -144,11 +174,17 @@ function RosterHeader({
   cohort,
   cohorts,
   shown,
+  totalInScope,
+  query,
+  onQuery,
   onDeleted,
 }: {
   cohort: Cohort | null;
   cohorts: Cohort[];
   shown: number;
+  totalInScope: number;
+  query: string;
+  onQuery: (q: string) => void;
   onDeleted: () => void;
 }) {
   const qc = useQueryClient();
@@ -161,9 +197,10 @@ function RosterHeader({
     },
   });
 
+  const countText = query.trim() ? `${shown} of ${totalInScope} students` : plural(shown, 'student');
   const facts = cohort
-    ? [cohort.comment, plural(shown, 'student')]
-    : [plural(shown, 'student'), `${plural(cohorts.length, 'cohort')}`];
+    ? [cohort.comment, countText]
+    : [countText, `${plural(cohorts.length, 'cohort')}`];
 
   return (
     <header className="border-b border-line px-4 py-4 sm:px-5">
@@ -174,8 +211,21 @@ function RosterHeader({
           </h2>
           <p className="mt-1 text-sm text-ink-2">{facts.filter(Boolean).join(' · ')}</p>
         </div>
-        <div className="flex items-center gap-2">
-          {cohort && shown === 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {totalInScope > 4 && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
+              <input
+                type="search"
+                className="field h-9 w-48 py-0 pl-8 text-sm sm:w-56"
+                placeholder="Search students…"
+                aria-label="Search students"
+                value={query}
+                onChange={(e) => onQuery(e.target.value)}
+              />
+            </div>
+          )}
+          {cohort && totalInScope === 0 && (
             <Button variant="ghost" size="sm" disabled={del.isPending} onClick={() => setConfirmDelete(true)}>
               {del.isPending ? <Loader2 className="animate-spin" /> : <Trash2 aria-hidden />} Delete cohort
             </Button>
@@ -353,7 +403,7 @@ function StudentTable({
                 <span className="data block text-xs text-ink-2">
                   {s.points ? `${s.points.hours_remaining}h` : '–'}
                   {(s.points?.running_vms ?? 0) > 0 && (
-                    <span className="text-accent"> · {s.points!.running_vms} running</span>
+                    <span className="text-accent-ink"> · {s.points!.running_vms} running</span>
                   )}
                 </span>
               </td>
@@ -391,8 +441,17 @@ function BulkBar({ userids, cohorts, onDone }: { userids: string[]; cohorts: Coh
   const failed = run.data?.failed ?? [];
 
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-2 sm:px-5" role="toolbar" aria-label="Selected students">
-      <span className="mr-1 text-sm font-medium tabular-nums">{userids.length} selected</span>
+    <div
+      className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-2 animate-fade sm:px-5"
+      role="toolbar"
+      aria-label="Selected students"
+    >
+      <span className="mr-1 inline-flex items-center gap-1.5 text-sm font-medium">
+        <span className="data rounded-control bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent">
+          {userids.length}
+        </span>
+        selected
+      </span>
       <Button size="sm" disabled={run.isPending} onClick={() => run.mutate({ enable: true })}>
         Enable
       </Button>
@@ -425,6 +484,9 @@ function BulkBar({ userids, cohorts, onDone }: { userids: string[]; cohorts: Coh
           Move
         </Button>
       </span>
+      <button type="button" className="ml-auto text-sm text-ink-2 underline hover:text-ink" onClick={onDone}>
+        Clear
+      </button>
       {run.isPending && <Loader2 className="h-4 w-4 animate-spin text-ink-2" aria-label="Working" />}
       {run.isError && <Alert>{explain(run.error)}</Alert>}
       {failed.length > 0 && (
@@ -550,7 +612,7 @@ function AddStudents({ cohorts, defaultCohort }: { cohorts: Cohort[]; defaultCoh
               <label htmlFor="add-rows" className="field-label">
                 One per line: username, first name, last name, email
               </label>
-              <label className="cursor-pointer text-sm text-accent hover:underline">
+              <label className="cursor-pointer text-sm text-accent-ink hover:underline">
                 Load CSV…
                 <input
                   type="file"
@@ -645,11 +707,15 @@ function Created({ result, cohort, onClose }: { result: CreateStudentsResult; co
           <>
             <Button
               onClick={async () => {
-                await navigator.clipboard.writeText(creds.map((c) => `${c.userid}\t${c.password}`).join('\n'));
-                setCopied(true);
+                const ok = await copyText(creds.map((c) => `${c.userid}\t${c.password}`).join('\n'));
+                if (ok) {
+                  setCopied(true);
+                  pushToast({ title: `Copied ${creds.length} student credentials`, tone: 'ok' });
+                }
               }}
             >
-              <Copy aria-hidden /> {copied ? 'Copied' : 'Copy all'}
+              {copied ? <Check className="text-ok motion-safe:animate-check-pop" aria-hidden /> : <Copy aria-hidden />}{' '}
+              {copied ? 'Copied' : 'Copy all'}
             </Button>
             <Button onClick={() => downloadCredentials(creds, cohort)}>
               <Download aria-hidden /> Download CSV
@@ -693,29 +759,18 @@ function PointsFormFields({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Adjustment mode">
-        {(
-          [
-            ['add', 'Add points (+)'],
-            ['deduct', 'Deduct (−)'],
-            ['set', 'Set exact (=)'],
-          ] as const
-        ).map(([val, label]) => (
-          <button
-            key={val}
-            type="button"
-            role="radio"
-            aria-checked={mode === val}
-            onClick={() => setMode(val)}
-            className={cn(
-              'h-8 rounded-md border px-3 text-sm font-medium transition-colors',
-              mode === val ? 'border-accent bg-accent-soft text-ink' : 'border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink',
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl
+        ariaLabel="Adjustment mode"
+        value={mode}
+        onChange={setMode}
+        fullWidth
+        size="sm"
+        options={[
+          { value: 'add', label: 'Add points (+)' },
+          { value: 'deduct', label: 'Deduct (−)' },
+          { value: 'set', label: 'Set exact (=)' },
+        ]}
+      />
 
       {mode === 'add' && (
         <div className="flex flex-wrap gap-1.5">
@@ -1010,7 +1065,12 @@ function ResetPassword({ s }: { s: Student }) {
           <p className="text-sm text-ink-2">New password, shown only now:</p>
           <p className="data rounded-md border border-line bg-surface-2 px-3 py-2 text-base">{reset.data.password}</p>
           <div className="flex justify-end gap-2">
-            <Button onClick={() => navigator.clipboard.writeText(reset.data!.password)}>
+            <Button
+              onClick={async () => {
+                const ok = await copyText(reset.data!.password);
+                if (ok) pushToast({ title: `Copied password for ${s.username}`, tone: 'ok' });
+              }}
+            >
               <Copy aria-hidden /> Copy
             </Button>
             <Dialog.Close asChild>
@@ -1114,9 +1174,20 @@ export function Modal({
         <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed left-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg bg-surface p-6 text-ink shadow-pop animate-rise"
+          className="fixed left-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-surface p-6 text-ink shadow-pop animate-rise"
         >
-          <Dialog.Title className="mb-4 text-lg font-semibold leading-snug">{title}</Dialog.Title>
+          <div className="mb-4 flex items-start justify-between gap-4">
+            <Dialog.Title className="text-lg font-semibold leading-snug">{title}</Dialog.Title>
+            <Dialog.Close asChild>
+              <button
+                type="button"
+                aria-label="Close dialog"
+                className="-mr-1.5 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </Dialog.Close>
+          </div>
           {children}
         </Dialog.Content>
       </Dialog.Portal>

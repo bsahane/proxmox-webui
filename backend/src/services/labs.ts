@@ -3,7 +3,7 @@ import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
 import { logger } from '../utils/logger.js';
 import { Cancelled, defineJob, type JobContext } from './jobs.js';
 import { pveError, waitTask, type Pve } from './proxmox.js';
-import { asNodeToken, getNode, getPrimaryNode, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
+import { asNodeToken, getNode, getPrimaryNode, hasControllerPrivs, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
 import { LAB_ROLE, LAB_ZONE, fixRole, fleetInventory, QEMU_DISK, inventory, type NodeInfo, type TemplateInfo } from './readiness.js';
 import { allocateSubnetIndex, labMemoryMiB, matchAnyTemplate, matchTemplateOnNode, resolveLabNetwork, type BlueprintSpec, type Machine } from './blueprints.js';
 import { checkStudentCanRunVm, getStudentPoints, triggerPointsMeterNow } from './points.js';
@@ -713,7 +713,16 @@ async function resolveLabTargetNode(lab: Pick<Lab, 'node_id' | 'node'>, fallback
 async function clientForLab(lab: Pick<Lab, 'node_id' | 'node'>, ctx?: JobContext): Promise<{ api: Pve; regNode: ProxmoxNode | null; nodeKey: string }> {
   const regNode = await resolveLabTargetNode(lab, true);
   if (regNode && nodeDecryptedToken(regNode)) {
-    return { api: asNodeToken(regNode, 30_000), regNode, nodeKey: regNode.slug };
+    const tokenApi = asNodeToken(regNode, 30_000);
+    if (await hasControllerPrivs(tokenApi)) {
+      return { api: tokenApi, regNode, nodeKey: regNode.slug };
+    }
+    if (ctx && regNode.is_primary) {
+      return { api: await ctx.api(), regNode, nodeKey: regNode.slug };
+    }
+    throw new Error(
+      `Node “${regNode.name}” only has a narrow auto-stop token (${regNode.token_id ?? 'missing Pool.Audit / VM.Allocate'}). Add an ExamLabController API token under Admin → Nodes.`,
+    );
   }
   if (ctx && (!regNode || regNode.is_primary)) {
     return { api: await ctx.api(), regNode, nodeKey: regNode?.slug ?? lab.node ?? 'primary' };
@@ -989,8 +998,8 @@ export async function launchLabOnDemand(
   if (!caller.isAdmin && initial.username !== caller.username) {
     throw new Error('You can only launch your own assigned labs.');
   }
-  if (initial.ends_at && Date.parse(initial.ends_at) <= Date.now()) {
-    throw new Error('This lab assignment has ended.');
+  if (initial.ends_at && new Date(initial.ends_at).getTime() <= Date.now()) {
+    throw new Error('This lab assignment has ended. Ask your instructor to extend its end date.');
   }
   if (!caller.isAdmin) {
     const blocked = await checkStudentCanRunVm(initial.username, initial.id);
@@ -1029,6 +1038,11 @@ export async function launchLabOnDemand(
       if (!targetReg || !nodeDecryptedToken(targetReg)) {
         throw new Error(
           `Node “${targetReg?.name ?? chosen.node}” needs an ExamLabController API token under Admin → Nodes before students can launch labs on demand.`,
+        );
+      }
+      if (!(await hasControllerPrivs(asNodeToken(targetReg)))) {
+        throw new Error(
+          `Node “${targetReg.name}” only has an auto-stop token (${targetReg.token_id ?? 'no controller privileges'}). An administrator must add an ExamLabController API token under Admin → Nodes (or pre-warm your lab).`,
         );
       }
       await client.query(
@@ -1140,7 +1154,11 @@ export async function syncStoppedAndReclaimIdleLabs(reclaimAfterMinutes: number)
     const node = nodeById.get(nid);
     if (!node || node.power_state !== 'online' || !nodeDecryptedToken(node)) continue;
     try {
-      poolsByNode.set(nid, await guestsByPool(asNodeToken(node)));
+      const api = asNodeToken(node);
+      // A narrow auto-stop token lacks Pool.Audit on /pools, causing Proxmox to omit `pool` on all VMs.
+      // Never track or reclaim labs using a token that cannot see pool membership.
+      if (!(await hasControllerPrivs(api))) continue;
+      poolsByNode.set(nid, await guestsByPool(api));
     } catch {
       /* skip unreachable node this tick */
     }
@@ -1151,8 +1169,9 @@ export async function syncStoppedAndReclaimIdleLabs(reclaimAfterMinutes: number)
 
   for (const lab of readyLabs) {
     const byPool = poolsByNode.get(lab.node_id!);
-    if (!byPool) continue; // node unreachable right now; don't guess
+    if (!byPool) continue; // node unreachable or lacks controller token; don't guess
     const guests = (byPool.get(lab.pool) ?? []).filter(tagged);
+    if (guests.length === 0) continue; // pool empty or out of sync; never treat 0 visible VMs as stopped-and-reclaimable
     const anyRunning = guests.some((g) => g.status === 'running' || g.status === 'paused');
 
     if (anyRunning) {

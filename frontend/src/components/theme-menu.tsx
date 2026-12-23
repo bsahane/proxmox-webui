@@ -23,7 +23,7 @@ export function ThemeMenu({ tone = 'night' }: { tone?: 'day' | 'night' }) {
           align="end"
           sideOffset={6}
           className={cn(
-            'z-50 min-w-[15rem] rounded-md p-1 shadow-pop animate-fade',
+            'menu-pop z-50 min-w-[15rem] rounded-md p-1 shadow-pop animate-pop',
             night ? 'night border border-night-line bg-night-2 text-night-ink' : 'border border-line bg-surface text-ink',
           )}
         >
@@ -40,7 +40,14 @@ export function ThemeMenu({ tone = 'night' }: { tone?: 'day' | 'night' }) {
               >
                 <span className="flex shrink-0 -space-x-1.5" aria-hidden>
                   {t.swatch.map((c) => (
-                    <span key={c} className="h-4 w-4 rounded-full border border-black/15" style={{ background: c }} />
+                    <span
+                      key={c}
+                      className={cn(
+                        'h-4 w-4 border border-white/20 ring-1 ring-black/25',
+                        t.id === 'skynet' ? 'rounded-[3px]' : 'rounded-full',
+                      )}
+                      style={{ background: c }}
+                    />
                   ))}
                 </span>
                 <span className="min-w-0 flex-1">

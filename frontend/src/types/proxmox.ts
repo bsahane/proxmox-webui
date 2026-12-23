@@ -347,6 +347,19 @@ export type NodeSchedState = 'online' | 'draining' | 'maintenance';
 export type NodePowerState = 'online' | 'waking' | 'shutting_down' | 'offline' | 'error';
 export type PowerDriver = 'none' | 'wol' | 'redfish' | 'ipmi' | 'webhook';
 
+export interface NodePowerSummary {
+  mac?: string;
+  broadcastIp?: string;
+  port?: number;
+  bmcUrl?: string;
+  username?: string;
+  hasPassword?: boolean;
+  systemId?: string;
+  host?: string;
+  wakeUrl?: string;
+  method?: string;
+}
+
 export interface ProxmoxNodeItem {
   id: number;
   slug: string;
@@ -362,7 +375,7 @@ export interface ProxmoxNodeItem {
   power_state: NodePowerState;
   max_ram_ratio: number;
   power_driver: PowerDriver;
-  power_summary: Record<string, any> | null;
+  power_summary: NodePowerSummary | null;
   cached_maxmem: number;
   cached_mem: number;
   cached_maxcpu: number;
@@ -403,6 +416,39 @@ export interface IdleLab {
   id: number;
   pool: string;
   last_started: string | null;
+}
+
+export type NoteKind = 'paper' | 'notes';
+
+/** A document shared with the signed-in student, and the lab pools it belongs to. */
+export interface CourseNote {
+  id: number;
+  kind: NoteKind;
+  title: string;
+  updated_at: string;
+  course: string;
+  pools: string[];
+}
+
+export interface NoteInput {
+  blueprintId: number;
+  kind: NoteKind;
+  title: string;
+  body: string;
+  /** Everyone on the course, now and later; otherwise only the labs in labIds. */
+  everyone: boolean;
+  labIds: number[];
+}
+
+export interface AdminNote {
+  id: number;
+  blueprint_id: number;
+  kind: NoteKind;
+  title: string;
+  everyone: boolean;
+  lab_ids: number[];
+  updated_at: string;
+  updated_by: string;
 }
 
 /** GET /api/admin/audit: one admin action, newest first. */

@@ -34,27 +34,23 @@ RUN apk add --no-cache \
 
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs && \
-    adduser -S nodejs -u 1001
+    adduser -S nodejs -u 1001 && \
+    chown nodejs:nodejs /app
 
 # Copy package files
-COPY package*.json ./
+COPY --chown=nodejs:nodejs package*.json ./
 
-# Install production dependencies only
-RUN npm ci --production && \
+# Install production dependencies as nodejs (avoids slow recursive chown on overlayfs)
+USER nodejs
+RUN npm ci --omit=dev && \
     npm cache clean --force
 
-# Copy built files from builder
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/healthcheck.js ./
+# Copy built files from builder stage
+COPY --from=builder --chown=nodejs:nodejs /app/dist ./dist
+COPY --from=builder --chown=nodejs:nodejs /app/healthcheck.js ./
 
 # Copy database migration scripts
-COPY database ./database
-
-# Set ownership
-RUN chown -R nodejs:nodejs /app
-
-# Switch to non-root user
-USER nodejs
+COPY --chown=nodejs:nodejs database ./database
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \

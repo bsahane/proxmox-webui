@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, Coins, Flame, Loader2, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Square, Timer, Trash2, Undo2 } from 'lucide-react';
+import { CalendarClock, Coins, Flame, Loader2, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Square, Timer, Trash2, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { ConfirmDialog, StatusDot } from '@/components/machine';
 import { cn } from '@/lib/utils';
 import { formatPoints, openConsoleWindow, POINTS_PER_HOUR, usePublicSettings } from '@/lib/lab';
@@ -68,9 +69,21 @@ export default function AdminLabs() {
   });
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [cohort, setCohort] = useState('');
+  const [search, setSearch] = useState('');
   const [idleOnly, setIdleOnly] = useState(false);
   const idle = useQuery({ queryKey: ['labs-idle', IDLE_DAYS], queryFn: () => proxmoxApi.idleLabs(IDLE_DAYS), enabled: idleOnly, staleTime: 60_000 });
   const idleById = new Map((idle.data ?? []).map((l) => [l.id, l.last_started]));
+
+  useEffect(() => {
+    if (selected.size === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) {
+        setSelected(new Set());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selected.size]);
 
   if (labs.isError)
     return (
@@ -81,7 +94,20 @@ export default function AdminLabs() {
   if (!labs.data) return <Loading>Loading labs…</Loading>;
 
   const cohorts = [...new Set(labs.data.map((l) => l.cohort).filter((c): c is string => Boolean(c)))].sort();
-  const shown = labs.data.filter((l) => (!cohort || l.cohort === cohort) && (!idleOnly || (idle.data !== undefined && idleById.has(l.id))));
+  const q = search.trim().toLowerCase();
+  const shown = labs.data.filter(
+    (l) =>
+      (!cohort || l.cohort === cohort) &&
+      (!idleOnly || (idle.data !== undefined && idleById.has(l.id))) &&
+      (!q ||
+        l.username.toLowerCase().includes(q) ||
+        l.slug.toLowerCase().includes(q) ||
+        l.blueprint_name.toLowerCase().includes(q) ||
+        l.pool.toLowerCase().includes(q) ||
+        l.vnet.toLowerCase().includes(q) ||
+        (l.node_slug ?? l.node ?? '').toLowerCase().includes(q) ||
+        l.machines.some((m) => m.name.toLowerCase().includes(q) || (m.ip ?? '').includes(q))),
+  );
   const ids = shown.filter((l) => selected.has(l.id)).map((l) => l.id);
   const allOn = shown.length > 0 && shown.every((l) => selected.has(l.id));
   const toggle = (id: number) => {
@@ -118,6 +144,19 @@ export default function AdminLabs() {
             </select>
           </label>
         )}
+        {labs.data.length > 4 && (
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
+            <input
+              type="search"
+              className="field h-9 w-52 py-0 pl-8 text-sm sm:w-60"
+              placeholder="Filter student, pool, IP…"
+              aria-label="Filter labs"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+        )}
         {idleOnly && idle.isFetching && <Loader2 className="h-4 w-4 animate-spin text-ink-2" aria-label="Checking when labs were last started" />}
         {ids.length > 0 && <BulkBar ids={ids} onDone={() => setSelected(new Set())} />}
       </div>
@@ -153,8 +192,15 @@ export default function AdminLabs() {
 
       {labs.data.length === 0 ? (
         <p className={cn(panel, 'px-5 py-10 text-center text-ink-2')}>No labs yet. Assign a blueprint to some students to create their labs.</p>
+      ) : shown.length === 0 && q ? (
+        <div className={cn(panel, 'flex flex-col items-center gap-2 px-5 py-10 text-center text-ink-2')}>
+          <p>No labs match “{search}”.</p>
+          <Button size="sm" onClick={() => setSearch('')}>
+            Clear filter
+          </Button>
+        </div>
       ) : (
-        <div className={cn(panel, 'overflow-x-auto')}>
+        <div className={cn(panel, 'relative overflow-x-auto')}>
           <table className="w-full text-left text-sm">
             <thead className="border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2">
               <tr>
@@ -168,12 +214,12 @@ export default function AdminLabs() {
                 </th>
                 <th scope="col" className={th}>Student</th>
                 <th scope="col" className={th}>Blueprint</th>
+                <th scope="col" className={th}>Status</th>
                 <th scope="col" className={th}>Machines</th>
                 <th scope="col" className={cn(th, 'whitespace-nowrap')}>Points</th>
                 <th scope="col" className={cn(th, 'whitespace-nowrap')}>Auto-stop</th>
                 <th scope="col" className={th}>Ends</th>
-                <th scope="col" className={cn(th, 'hidden sm:table-cell')}>Network</th>
-                <th scope="col" className={th}>Status</th>
+                <th scope="col" className={cn(th, 'hidden xl:table-cell')}>Network</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -192,6 +238,26 @@ export default function AdminLabs() {
                       <span className="data">{l.slug}</span> <span className="text-ink-2">v{l.blueprint_version}</span>
                       {l.status === 'ready' && l.blueprint_version < l.latest_version && (
                         <span className="block text-xs text-warn-ink">v{l.latest_version} available: re-provision to update</span>
+                      )}
+                    </td>
+                    <td className={cn(td, 'whitespace-nowrap', st.tone)}>
+                      <span className="inline-flex items-center gap-2">
+                        <StatusDot className={st.dot} busy={st.busy} />
+                        {st.label}
+                        {l.pinned && (
+                          <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-ink-2" title="Pinned: exempt from automatic idle reclamation">
+                            Pinned
+                          </span>
+                        )}
+                      </span>
+                      {l.status === 'failed' && l.launch_error && (
+                        <span className="block max-w-xs whitespace-normal text-xs text-danger">{l.launch_error}</span>
+                      )}
+                      {idleOnly && idleById.has(l.id) && <span className="block text-xs text-ink-2">{lastUsed(idleById.get(l.id)!)}</span>}
+                      {l.status !== 'ready' && l.job_id && (
+                        <Link to="/admin/jobs" className="block text-xs text-ink-2 underline hover:text-ink">
+                          See job
+                        </Link>
                       )}
                     </td>
                     <td className={td}>
@@ -238,32 +304,12 @@ export default function AdminLabs() {
                         '—'
                       )}
                     </td>
-                    <td className={cn(td, 'data hidden text-ink-2 sm:table-cell')}>
+                    <td className={cn(td, 'data hidden text-ink-2 xl:table-cell')}>
                       <span className="text-ink">{l.network.cidr}</span>
                       <span className="block text-xs">{l.network.domain}</span>
                       <span className="block text-xs">
                         {l.vnet} · {l.node_slug || l.node || 'on-demand'}
                       </span>
-                    </td>
-                    <td className={cn(td, 'whitespace-nowrap', st.tone)}>
-                      <span className="inline-flex items-center gap-2">
-                        <StatusDot className={st.dot} busy={st.busy} />
-                        {st.label}
-                        {l.pinned && (
-                          <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-ink-2" title="Pinned: exempt from automatic idle reclamation">
-                            Pinned
-                          </span>
-                        )}
-                      </span>
-                      {l.status === 'failed' && l.launch_error && (
-                        <span className="block max-w-xs whitespace-normal text-xs text-danger">{l.launch_error}</span>
-                      )}
-                      {idleOnly && idleById.has(l.id) && <span className="block text-xs text-ink-2">{lastUsed(idleById.get(l.id)!)}</span>}
-                      {l.status !== 'ready' && l.job_id && (
-                        <Link to="/admin/jobs" className="block text-xs text-ink-2 underline hover:text-ink">
-                          See job
-                        </Link>
-                      )}
                     </td>
                   </tr>
                 );
@@ -402,8 +448,13 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
   };
 
   return (
-    <div className={cn(panel, 'flex w-full flex-wrap items-center gap-2 px-3 py-2')} role="toolbar" aria-label="Selected labs">
-      <span className="mr-1 text-sm font-medium">{ids.length} selected</span>
+    <div className={cn(panel, 'flex w-full flex-wrap items-center gap-2 px-3 py-2 animate-fade')} role="toolbar" aria-label="Selected labs">
+      <span className="mr-1 inline-flex items-center gap-1.5 text-sm font-medium">
+        <span className="data rounded-control bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent">
+          {ids.length}
+        </span>
+        selected
+      </span>
       <Button size="sm" disabled={run.isPending} onClick={() => act('prewarm')} title="Materialize on-demand labs onto online nodes ahead of an exam">
         <Flame aria-hidden /> Pre-warm
       </Button>
@@ -486,28 +537,17 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
         }
       >
         <div className="space-y-4">
-          <div className="flex gap-2 border-b border-line pb-2 text-sm">
-            <button
-              type="button"
-              onClick={() => setPtsTab('student')}
-              className={cn(
-                'rounded-md px-3 py-1.5 font-medium',
-                ptsTab === 'student' ? 'bg-accent-soft text-ink' : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
-              )}
-            >
-              Student points
-            </button>
-            <button
-              type="button"
-              onClick={() => setPtsTab('quota')}
-              className={cn(
-                'rounded-md px-3 py-1.5 font-medium',
-                ptsTab === 'quota' ? 'bg-accent-soft text-ink' : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
-              )}
-            >
-              Per-lab point cap
-            </button>
-          </div>
+          <SegmentedControl
+            ariaLabel="Points or quota"
+            value={ptsTab}
+            onChange={setPtsTab}
+            fullWidth
+            size="sm"
+            options={[
+              { value: 'student', label: 'Student points' },
+              { value: 'quota', label: 'Per-lab point cap' },
+            ]}
+          />
 
           {ptsTab === 'student' ? (
             <form
@@ -747,6 +787,7 @@ function BulkBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
           title={dialogs[confirm].title}
           body={dialogs[confirm].body}
           confirmLabel={dialogs[confirm].label}
+          holdToConfirm={confirm === 'destroy' || confirm === 'rebuild'}
           onConfirm={() => act(confirm)}
         />
       )}

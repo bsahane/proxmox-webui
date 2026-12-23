@@ -44,15 +44,23 @@
   src: url('/fonts/red-hat-mono-latin.woff2') format('woff2');
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
+@font-face {
+  font-family: 'Red Hat Mono';
+  font-style: normal;
+  font-weight: 400 500;
+  font-display: swap;
+  src: url('/fonts/red-hat-mono-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+20A0-20AB, U+20AD-20C4, U+2C60-2C7F, U+A720-A7FF;
+}
 
 /*
  * Themes. Every colour, radius and shadow in the app is a token below; a theme only swaps tokens
  * (html[data-theme], set before first paint in index.html, switched from the masthead).
+ *   skynet     default. Cyberdyne Systems / SAC-NORAD defense console aesthetic (Terminator):
+ *              ballistic obsidian & anodized titanium dark surfaces throughout (built for multi-hour
+ *              sessions beside black VM consoles), T-800 optical crimson actions & active reticles,
+ *              machined 3px/4px corners, and a faint Cartesian tactical grid behind every page.
  *   classic    the original lab page: cool neutrals, ink-blue accent, night chrome.
- *   skynet     default. Dark all the way down (students sit beside black consoles for hours):
- *              violet-black ground, electric-cyan actions, a hot-pink chrome accent, pill
- *              controls, chunky Red Hat Display headings, and the "net": a faint node lattice
- *              behind everything.
  *   aesthetic  soft light pastels: blush-lilac ground, violet actions, plum chrome, pill controls.
  */
 @layer base {
@@ -63,20 +71,24 @@
     --surface: oklch(1 0 0);
     --surface-2: oklch(0.952 0.006 250);
     --line: oklch(0.885 0.008 250);
+    --field-line: oklch(0.63 0.012 250);
     --ink: oklch(0.23 0.02 255);
     --ink-2: oklch(0.46 0.02 255);
     --accent: oklch(0.47 0.15 256);
     --accent-hover: oklch(0.41 0.15 256);
     --accent-soft: oklch(0.94 0.03 256);
+    --accent-ink: oklch(0.45 0.15 256);
     --on-accent: oklch(0.99 0 0);
-    --ok: oklch(0.56 0.13 152);
+    --ok: oklch(0.52 0.13 152);
     --warn: oklch(0.72 0.15 72);
     --warn-ink: oklch(0.45 0.1 60);
     --warn-soft: oklch(0.96 0.04 85);
-    --danger: oklch(0.54 0.19 27);
-    --danger-hover: oklch(0.48 0.19 27);
+    --danger: oklch(0.52 0.19 27);
+    --danger-fill: oklch(0.52 0.19 27);
+    --danger-hover: oklch(0.46 0.19 27);
     --danger-soft: oklch(0.96 0.025 25);
-    --idle: oklch(0.7 0.01 255);
+    --on-danger: oklch(0.99 0 0);
+    --idle: oklch(0.62 0.012 255);
 
     /* Night: masthead, exam mode and console chrome sit next to black consoles. */
     --night: oklch(0.17 0.012 255);
@@ -106,50 +118,58 @@
   }
 
   [data-theme='skynet'] {
-    --canvas: oklch(0.155 0.028 272);
-    --surface: oklch(0.195 0.032 272);
-    --surface-2: oklch(0.235 0.038 272);
-    --line: oklch(0.31 0.04 272);
-    --ink: oklch(0.96 0.012 272);
-    --ink-2: oklch(0.76 0.03 272);
-    --accent: oklch(0.82 0.14 205);
-    --accent-hover: oklch(0.88 0.12 205);
-    --accent-soft: oklch(0.33 0.07 220);
-    --on-accent: oklch(0.17 0.03 272);
-    --ok: oklch(0.8 0.17 158);
-    --warn: oklch(0.84 0.15 85);
-    --warn-ink: oklch(0.86 0.13 85);
-    --warn-soft: oklch(0.31 0.06 75);
-    --danger: oklch(0.72 0.19 18);
-    --danger-hover: oklch(0.77 0.17 18);
-    --danger-soft: oklch(0.3 0.08 18);
-    --idle: oklch(0.56 0.03 272);
+    /* Endoskeleton titanium & T-800 optical crimson (Cyberdyne Systems / SAC-NORAD). */
+    --canvas: oklch(0.142 0.008 250);
+    --surface: oklch(0.182 0.01 250);
+    --surface-2: oklch(0.228 0.012 250);
+    --line: oklch(0.32 0.014 250);
+    --field-line: oklch(0.5 0.015 250);
+    --ink: oklch(0.955 0.006 250);
+    --ink-2: oklch(0.75 0.014 250);
+    --accent: oklch(0.545 0.205 27);
+    --accent-hover: oklch(0.495 0.19 27);
+    --accent-soft: oklch(0.25 0.07 27);
+    --accent-ink: oklch(0.73 0.15 27);
+    --on-accent: oklch(0.985 0.004 27);
+    --ok: oklch(0.76 0.16 155);
+    --warn: oklch(0.8 0.15 75);
+    --warn-ink: oklch(0.83 0.14 75);
+    --warn-soft: oklch(0.26 0.055 72);
+    --danger: oklch(0.72 0.16 20);
+    --danger-fill: oklch(0.5 0.185 18);
+    --danger-hover: oklch(0.45 0.17 18);
+    --danger-soft: oklch(0.245 0.065 20);
+    --on-danger: oklch(0.985 0.004 20);
+    --idle: oklch(0.56 0.015 250);
 
-    --night: oklch(0.125 0.028 280);
-    --night-2: oklch(0.17 0.035 280);
-    --night-3: oklch(0.235 0.045 280);
-    --night-line: oklch(0.3 0.05 280);
-    --night-ink: oklch(0.97 0.01 280);
-    --night-ink-2: oklch(0.77 0.03 280);
-    --night-accent: oklch(0.76 0.18 345);
-    --night-danger: oklch(0.76 0.17 18);
-    --night-danger-soft: oklch(0.32 0.09 18);
-    --night-danger-ink: oklch(0.9 0.07 18);
-    --scrim: oklch(0.08 0.03 280 / 0.7);
+    --night: oklch(0.118 0.007 250);
+    --night-2: oklch(0.162 0.009 250);
+    --night-3: oklch(0.215 0.012 250);
+    --night-line: oklch(0.3 0.014 250);
+    --night-ink: oklch(0.96 0.006 250);
+    --night-ink-2: oklch(0.755 0.014 250);
+    --night-accent: oklch(0.66 0.205 27);
+    --night-danger: oklch(0.73 0.155 20);
+    --night-danger-soft: oklch(0.255 0.07 20);
+    --night-danger-ink: oklch(0.88 0.06 20);
+    --scrim: oklch(0.06 0.008 250 / 0.76);
 
-    --r-md: 0.75rem;
-    --r-lg: 1.25rem;
-    --r-control: 9999px;
-    --shadow-panel: 0 1px 2px oklch(0 0 0 / 0.35), 0 12px 32px -16px oklch(0 0 0 / 0.7);
-    --shadow-pop: 0 8px 24px oklch(0 0 0 / 0.45), 0 24px 64px -12px oklch(0.05 0.04 280 / 0.8);
+    --r-md: 0.1875rem;
+    --r-lg: 0.25rem;
+    --r-control: 0.1875rem;
+    --shadow-panel: inset 0 1px 0 oklch(1 0 0 / 0.04), 0 1px 2px oklch(0 0 0 / 0.5), 0 10px 28px -14px oklch(0 0 0 / 0.8);
+    --shadow-pop: inset 0 1px 0 oklch(1 0 0 / 0.06), 0 8px 24px oklch(0 0 0 / 0.6), 0 24px 64px -12px oklch(0 0 0 / 0.88);
     --font-display: 'Red Hat Display';
-    --heading-weight: 800;
-    --heading-tracking: -0.03em;
-    /* The net: one node every 22px, barely there. */
-    --backdrop: radial-gradient(oklch(0.72 0.1 220 / 0.13) 1px, transparent 1.4px);
-    --backdrop-size: 22px 22px;
-    --brand-chip: linear-gradient(135deg, oklch(0.82 0.14 205), oklch(0.76 0.18 345));
-    --brand-ink: oklch(0.15 0.03 272);
+    --heading-weight: 750;
+    --heading-tracking: -0.02em;
+    /* SAC-NORAD tactical coordinate grid with subtle upper optical crimson horizon trace. */
+    --backdrop:
+      radial-gradient(64rem 24rem at 50% -12%, oklch(0.45 0.18 27 / 0.11), transparent 72%),
+      linear-gradient(to right, oklch(0.62 0.015 250 / 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, oklch(0.62 0.015 250 / 0.045) 1px, transparent 1px);
+    --backdrop-size: 100% 100%, 32px 32px, 32px 32px;
+    --brand-chip: oklch(0.182 0.01 250);
+    --brand-ink: oklch(0.66 0.205 27);
 
     color-scheme: dark;
   }
@@ -159,20 +179,24 @@
     --surface: oklch(0.997 0.003 320);
     --surface-2: oklch(0.955 0.018 315);
     --line: oklch(0.9 0.022 310);
+    --field-line: oklch(0.63 0.025 305);
     --ink: oklch(0.25 0.035 300);
     --ink-2: oklch(0.48 0.04 300);
     --accent: oklch(0.54 0.2 292);
     --accent-hover: oklch(0.48 0.2 292);
     --accent-soft: oklch(0.94 0.04 300);
+    --accent-ink: oklch(0.5 0.2 292);
     --on-accent: oklch(0.99 0.005 300);
-    --ok: oklch(0.58 0.13 165);
+    --ok: oklch(0.53 0.13 165);
     --warn: oklch(0.76 0.14 70);
     --warn-ink: oklch(0.47 0.1 60);
     --warn-soft: oklch(0.965 0.04 85);
-    --danger: oklch(0.57 0.2 15);
-    --danger-hover: oklch(0.51 0.2 15);
+    --danger: oklch(0.54 0.2 15);
+    --danger-fill: oklch(0.54 0.2 15);
+    --danger-hover: oklch(0.48 0.2 15);
     --danger-soft: oklch(0.96 0.03 15);
-    --idle: oklch(0.72 0.02 300);
+    --on-danger: oklch(0.99 0.005 15);
+    --idle: oklch(0.64 0.02 300);
 
     --night: oklch(0.22 0.05 300);
     --night-2: oklch(0.27 0.055 300);
@@ -204,6 +228,8 @@
 
   html {
     -webkit-text-size-adjust: 100%;
+    scrollbar-color: var(--field-line) transparent;
+    accent-color: var(--accent);
   }
 
   body {
@@ -240,6 +266,14 @@
     outline-offset: 2px;
   }
 
+  /* Subtree override: night chrome always renders native controls & scrollbars dark, even in Classic/Aesthetic. */
+  .night {
+    color-scheme: dark;
+    color: var(--night-ink);
+    accent-color: var(--night-accent);
+    caret-color: var(--night-accent);
+    scrollbar-color: var(--night-line) transparent;
+  }
   .night ::selection {
     background: var(--night-3);
     color: var(--night-ink);
@@ -247,16 +281,35 @@
   .night :focus-visible {
     outline-color: var(--night-accent);
   }
+  .night input,
+  .night select,
+  .night textarea {
+    caret-color: var(--night-accent);
+  }
 
-  html {
-    scrollbar-color: var(--line) transparent;
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--field-line);
+      border-radius: 9999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
   }
-  .night {
-    scrollbar-color: var(--night-line) transparent;
-  }
+
   input[type='checkbox'],
   input[type='radio'] {
     accent-color: var(--accent);
+  }
+  .night input[type='checkbox'],
+  .night input[type='radio'] {
+    accent-color: var(--night-accent);
   }
 
   input,
@@ -275,9 +328,33 @@
   }
 }
 
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size, 2.25rem);
+  }
+}
+
+@keyframes hide-fade-end {
+  from {
+    --fade-end: var(--fade-size, 2.25rem);
+  }
+}
+
 @layer components {
   .field {
-    @apply block w-full rounded-md border border-line bg-surface px-3 py-2 text-ink;
+    @apply block w-full rounded-md border border-field-line bg-surface px-3 py-2 text-ink;
     transition: border-color 150ms, box-shadow 150ms;
   }
   .field::placeholder {
@@ -291,13 +368,115 @@
   .field-label {
     @apply mb-1.5 block text-sm font-medium text-ink;
   }
-  /* The app's mark. Classic: a plain accent icon. SkyNet / Aesthetic: a duotone chip, the one loud spot in the chrome. */
+
+  /* Origin-anchored Radix popover/dropdown menus (21ar/open-ui snippets/165 & 157). */
+  .menu-pop {
+    transform-origin: var(--radix-dropdown-menu-content-transform-origin, top right);
+  }
+
+  /* Machined keycap badge for shortcuts (⌘K, Esc, 1–9). */
+  .kbd {
+    font-family: 'Red Hat Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    @apply inline-flex h-5 min-w-5 select-none items-center justify-center rounded border border-line bg-surface-2 px-1.5 text-[11px] font-medium leading-none text-ink-2;
+    box-shadow: inset 0 -1px 0 var(--line);
+  }
+  .night .kbd {
+    @apply border-night-line bg-night-3 text-night-ink-2;
+    box-shadow: inset 0 -1px 0 var(--night-line);
+  }
+
+  /*
+   * Sliding active tab underline via CSS Anchor Positioning (Modern Web Guidance + 21ar/open-ui snippets/149),
+   * scoped per rail with automatic static fallback where anchor-scope is unavailable.
+   */
+  .tab-rail {
+    position: relative;
+  }
+  @supports (position-anchor: --tab-active) and (anchor-scope: --tab-active) {
+    .tab-rail {
+      anchor-scope: --tab-active;
+    }
+    .tab-rail [aria-current='page'],
+    .tab-rail [aria-selected='true'] {
+      anchor-name: --tab-active;
+    }
+    .tab-rail::before {
+      content: '';
+      position: absolute;
+      position-anchor: --tab-active;
+      inset-block-end: 0;
+      inset-inline-start: calc(anchor(self-start) + var(--tab-inset, 0px));
+      inset-inline-end: calc(anchor(self-end) + var(--tab-inset, 0px));
+      block-size: 2px;
+      border-radius: var(--r-control);
+      background: var(--tab-indicator, var(--accent));
+      pointer-events: none;
+      z-index: 1;
+    }
+    .night .tab-rail::before,
+    .tab-rail.night-rail::before {
+      background: var(--night-accent);
+    }
+    @media (forced-colors: active) {
+      .tab-rail::before {
+        background: Highlight;
+      }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .tab-rail::before {
+        transition: inset 180ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+    }
+  }
+  @supports not ((position-anchor: --tab-active) and (anchor-scope: --tab-active)) {
+    .tab-rail [aria-current='page']::after,
+    .tab-rail [aria-selected='true']::after {
+      content: '';
+      position: absolute;
+      inset-inline: var(--tab-inset, 0px);
+      inset-block-end: 0;
+      border-block-end: 2px solid var(--tab-indicator, var(--accent));
+      border-radius: var(--r-control);
+    }
+    .night .tab-rail [aria-current='page']::after,
+    .night .tab-rail [aria-selected='true']::after,
+    .tab-rail.night-rail [aria-current='page']::after,
+    .tab-rail.night-rail [aria-selected='true']::after {
+      border-block-end-color: var(--night-accent);
+    }
+  }
+
+  /* Horizontal scrollability edge-fade affordance for overflowing tab bars. */
+  @supports (animation-timeline: scroll()) {
+    .scroll-fade-x {
+      --fade-size: 2.25rem;
+      scroll-padding-inline: 2.25rem;
+      mask:
+        linear-gradient(black, black) no-clip subtract,
+        linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+        linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+      animation: reveal-fade-start linear both, hide-fade-end linear both;
+      animation-timeline: scroll(self inline);
+      animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+    }
+  }
+
+  /* The app's mark. Classic: a plain accent icon. Aesthetic: a duotone chip. SkyNet: Cyberdyne optical core. */
   .brand-mark {
     display: inline-grid;
     place-items: center;
     color: var(--brand-ink, var(--accent));
     background: var(--brand-chip, transparent);
     border-radius: var(--r-md);
+  }
+  [data-theme='skynet'] .brand-mark {
+    border: 1px solid oklch(0.545 0.205 27 / 0.48);
+    box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.06);
+  }
+  [data-theme='skynet'] header.night {
+    border-bottom: 1px solid var(--night-line);
+    box-shadow: 0 1px 0 oklch(0.545 0.205 27 / 0.22);
   }
   .night .brand-mark {
     color: var(--brand-ink, var(--night-accent));
@@ -307,4 +486,114 @@
     font-family: 'Red Hat Mono', ui-monospace, monospace;
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Rendered Markdown (notes and question papers). Outside @layer: Tailwind would drop selectors it can't find in the source. */
+.note-body {
+  --n-line: var(--line);
+  --n-well: var(--surface-2);
+  --n-dim: var(--ink-2);
+  --n-link: var(--accent-ink);
+  max-width: 72ch;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+.night .note-body {
+  --n-line: var(--night-line);
+  --n-well: var(--night-3);
+  --n-dim: var(--night-ink-2);
+  --n-link: var(--night-accent);
+}
+.note-body > * + * {
+  margin-top: 0.75rem;
+}
+.note-body :is(h3, h4, h5, h6) {
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+.note-body .note-h1 {
+  font-size: 1.375rem;
+}
+.note-body .note-h2 {
+  font-size: 1.125rem;
+}
+.note-body > * + :is(h3, h4) {
+  margin-top: 1.75rem;
+}
+.note-body > * + :is(h5, h6) {
+  margin-top: 1.25rem;
+}
+.note-body :is(ul, ol) {
+  padding-inline-start: 1.5rem;
+}
+.note-body ul {
+  list-style: disc;
+}
+.note-body ol {
+  list-style: decimal;
+}
+.note-body li + li,
+.note-body li > :is(ul, ol, p + p, pre) {
+  margin-top: 0.375rem;
+}
+.note-body li::marker {
+  color: var(--n-dim);
+}
+.note-body .contains-task-list {
+  list-style: none;
+  padding-inline-start: 0;
+}
+.note-body .task-list-item input {
+  margin-inline-end: 0.5rem;
+}
+.note-body a {
+  color: var(--n-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.note-body :is(code, pre) {
+  font-family: 'Red Hat Mono', ui-monospace, monospace;
+  font-size: 0.8125rem;
+}
+.note-body :not(pre) > code {
+  border-radius: var(--r-md);
+  background: var(--n-well);
+  padding: 0.125rem 0.3125rem;
+}
+.note-body :is(pre, blockquote) {
+  border-radius: var(--r-md);
+  background: var(--n-well);
+  padding: 0.75rem 1rem;
+}
+.note-body pre {
+  overflow-x: auto;
+  line-height: 1.55;
+}
+/* Wide tables scroll inside the document instead of widening the panel. */
+.note-body table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 0.875rem;
+}
+.note-body :is(th, td) {
+  border: 1px solid var(--n-line);
+  padding: 0.375rem 0.75rem;
+  text-align: start;
+  vertical-align: top;
+}
+.note-body th {
+  background: var(--n-well);
+  font-weight: 600;
+}
+.note-body img {
+  max-width: 100%;
+  height: auto;
+}
+.note-body hr {
+  border-color: var(--n-line);
+  margin-block: 1.5rem;
 }

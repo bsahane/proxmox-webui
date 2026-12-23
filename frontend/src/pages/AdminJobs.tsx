@@ -84,9 +84,28 @@ function JobCard({ j }: { j: Job }) {
         <span className={cn('inline-flex items-center gap-2 text-sm font-medium', st.tone)}>
           <StatusDot className={st.dot} busy={active(j)} />
           {st.label}
-          {j.steps.length > 0 && <span className="font-normal text-ink-2">· {finished} of {j.steps.length} steps</span>}
+          {j.steps.length > 0 && <span className="data font-normal text-ink-2">· {finished} / {j.steps.length}</span>}
         </span>
       </div>
+
+      {j.steps.length > 0 && (
+        <div
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={j.steps.length}
+          aria-valuenow={finished}
+          aria-label="Job step completion"
+          className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-2"
+        >
+          <div
+            className={cn(
+              'h-full transition-[width] duration-200',
+              j.status === 'failed' ? 'bg-danger' : j.status === 'done' ? 'bg-ok' : 'bg-accent',
+            )}
+            style={{ width: `${Math.round((finished / j.steps.length) * 100)}%` }}
+          />
+        </div>
+      )}
 
       {current && active(j) && (
         <p className="mt-3 flex items-center gap-2 text-sm">

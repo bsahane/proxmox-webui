@@ -5,6 +5,7 @@ import { labsByPools, launchLabOnDemand } from '../services/labs.js';
 import { resolveLabNetwork } from '../services/blueprints.js';
 import { authorizeGuestAccess, studentFleetView } from '../services/studentAccess.js';
 import { checkStudentCanRunVm, listPointLedger, triggerPointsMeterNow } from '../services/points.js';
+import { visibleNoteBody, visibleNotes } from '../services/notes.js';
 import { settings } from '../services/settings.js';
 
 export const labsRouter = Router();
@@ -44,6 +45,31 @@ labsRouter.get('/points', wrap(async (_req: Request, res: Response) => {
   }
   const ledger = view.caller.isAdmin ? [] : await listPointLedger(view.caller.username, 25);
   res.json({ points: view.points, ledger });
+}));
+
+/** Notes and question papers shared with the caller's labs. Admins get every shared note, to check what students see. */
+labsRouter.get('/notes', wrap(async (_req: Request, res: Response) => {
+  const caller = await verifyTicketIdentity(res.locals.ticket);
+  if (!caller) {
+    res.status(401).json({ message: 'Your session has ended. Sign in again.' });
+    return;
+  }
+  res.json(await visibleNotes(caller.isAdmin ? null : caller.username));
+}));
+
+labsRouter.get('/notes/:id', wrap(async (req: Request, res: Response) => {
+  const caller = await verifyTicketIdentity(res.locals.ticket);
+  if (!caller) {
+    res.status(401).json({ message: 'Your session has ended. Sign in again.' });
+    return;
+  }
+  const id = /^\d{1,9}$/.test(req.params.id) ? Number(req.params.id) : null;
+  const body = id === null ? null : await visibleNoteBody(id, caller.isAdmin ? null : caller.username);
+  if (body === null) {
+    res.status(404).json({ message: 'This document isn’t shared with you any more.' });
+    return;
+  }
+  res.json({ body });
 }));
 
 /** Launch an assigned on-demand lab onto an available online node (or wake a standby server). */

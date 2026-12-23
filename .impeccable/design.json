@@ -1,0 +1,208 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-22T09:30:00+05:30",
+  "title": "Design System: Exam Lab",
+  "extensions": {
+    "colorMeta": {
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Ballistic Obsidian",
+        "canonical": "oklch(0.142 0.008 250)",
+        "tonalRamp": [
+          "oklch(0.118 0.007 250)",
+          "oklch(0.142 0.008 250)",
+          "oklch(0.182 0.01 250)",
+          "oklch(0.228 0.012 250)",
+          "oklch(0.32 0.014 250)",
+          "oklch(0.5 0.015 250)",
+          "oklch(0.75 0.014 250)",
+          "oklch(0.955 0.006 250)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Optical Crimson",
+        "canonical": "oklch(0.545 0.205 27)",
+        "tonalRamp": [
+          "oklch(0.2 0.06 27)",
+          "oklch(0.25 0.07 27)",
+          "oklch(0.38 0.14 27)",
+          "oklch(0.495 0.19 27)",
+          "oklch(0.545 0.205 27)",
+          "oklch(0.66 0.205 27)",
+          "oklch(0.73 0.15 27)",
+          "oklch(0.92 0.04 27)"
+        ]
+      },
+      "ok": {
+        "role": "semantic-success",
+        "displayName": "Telemetry Emerald",
+        "canonical": "oklch(0.76 0.16 155)",
+        "tonalRamp": [
+          "oklch(0.2 0.04 155)",
+          "oklch(0.28 0.07 155)",
+          "oklch(0.42 0.11 155)",
+          "oklch(0.52 0.13 155)",
+          "oklch(0.65 0.15 155)",
+          "oklch(0.76 0.16 155)",
+          "oklch(0.86 0.1 155)",
+          "oklch(0.95 0.04 155)"
+        ]
+      },
+      "warn": {
+        "role": "semantic-warning",
+        "displayName": "NORAD Tactical Amber",
+        "canonical": "oklch(0.8 0.15 75)",
+        "tonalRamp": [
+          "oklch(0.2 0.04 72)",
+          "oklch(0.26 0.055 72)",
+          "oklch(0.45 0.1 65)",
+          "oklch(0.6 0.13 70)",
+          "oklch(0.72 0.15 72)",
+          "oklch(0.8 0.15 75)",
+          "oklch(0.88 0.1 80)",
+          "oklch(0.96 0.04 85)"
+        ]
+      },
+      "danger": {
+        "role": "semantic-danger",
+        "displayName": "Hazard Oxide",
+        "canonical": "oklch(0.72 0.16 20)",
+        "tonalRamp": [
+          "oklch(0.2 0.05 20)",
+          "oklch(0.245 0.065 20)",
+          "oklch(0.45 0.17 18)",
+          "oklch(0.5 0.185 18)",
+          "oklch(0.62 0.18 20)",
+          "oklch(0.72 0.16 20)",
+          "oklch(0.86 0.09 20)",
+          "oklch(0.96 0.025 25)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display Headline",
+        "purpose": "Screen headings (h1, h2) and Exam Lab wordmark."
+      },
+      "body": {
+        "displayName": "UI Body",
+        "purpose": "Controls, labels, table prose, and operational instructions."
+      },
+      "mono": {
+        "displayName": "Monospace Data",
+        "purpose": "Tabular numerals for IPs, CIDRs, VMIDs, countdown timers, and point balances."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-panel",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.04), 0 1px 2px oklch(0 0 0 / 0.5), 0 10px 28px -14px oklch(0 0 0 / 0.8)",
+        "purpose": "Cards, data tables, and settings panels."
+      },
+      {
+        "name": "shadow-pop",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.06), 0 8px 24px oklch(0 0 0 / 0.6), 0 24px 64px -12px oklch(0 0 0 / 0.88)",
+        "purpose": "Modal dialogs, confirmation prompts, and dropdown menus."
+      }
+    ],
+    "motion": [
+      {
+        "name": "fade",
+        "value": "150ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Dropdowns and modal scrim appearance."
+      },
+      {
+        "name": "rise",
+        "value": "200ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Modal and confirm dialog entrance."
+      }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action CTA such as Launch lab, Console, Start exam, or Save.",
+      "html": "<button class=\"ds-btn-primary\">Launch lab</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 16px; border-radius: var(--r-control, 3px); border: none; background: var(--accent, #cd2023); color: var(--on-accent, #fdf9f9); font: 500 14px/1 'Red Hat Text', sans-serif; cursor: pointer; transition: background-color 150ms; } .ds-btn-primary:hover { background: var(--accent-hover, #b5171b); } .ds-btn-primary:focus-visible { outline: 2px solid var(--accent, #cd2023); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Standard operational control for Start, Shut down, Edit, and secondary actions.",
+      "html": "<button class=\"ds-btn-secondary\">Start all</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 16px; border-radius: var(--r-control, 3px); border: 1px solid var(--field-line, #5d646c); background: var(--surface, #0f1216); color: var(--ink, #edf0f4); font: 500 14px/1 'Red Hat Text', sans-serif; cursor: pointer; transition: background-color 150ms, border-color 150ms; } .ds-btn-secondary:hover { background: var(--surface-2, #181d22); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--accent, #cd2023); outline-offset: 2px; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Confirmed destructive action inside ConfirmDialog.",
+      "html": "<button class=\"ds-btn-danger\">Delete labs</button>",
+      "css": ".ds-btn-danger { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 16px; border-radius: var(--r-control, 3px); border: 1px solid rgba(248, 118, 122, 0.35); background: var(--danger-fill, #b41b39); color: var(--on-danger, #fdf9f9); font: 500 14px/1 'Red Hat Text', sans-serif; cursor: pointer; transition: background-color 150ms; } .ds-btn-danger:hover { background: var(--danger-hover, #9e122f); } .ds-btn-danger:focus-visible { outline: 2px solid var(--danger, #f8767a); outline-offset: 2px; }"
+    },
+    {
+      "name": "Form Field",
+      "kind": "input",
+      "description": "Standard text, search, or numeric input with 3:1+ control border and crimson focus halo.",
+      "html": "<input class=\"ds-field\" type=\"text\" value=\"172.25.250.10\" aria-label=\"Machine IP\" />",
+      "css": ".ds-field { display: block; width: 220px; border-radius: var(--r-md, 3px); border: 1px solid var(--field-line, #5d646c); background: var(--surface, #0f1216); padding: 8px 12px; color: var(--ink, #edf0f4); font: 400 14px/1.4 'Red Hat Mono', monospace; transition: border-color 150ms, box-shadow 150ms; } .ds-field:focus, .ds-field:focus-visible { outline: none; border-color: var(--accent, #cd2023); box-shadow: 0 0 0 3px var(--accent-soft, #3d110e); }"
+    },
+    {
+      "name": "Filter Chip",
+      "kind": "chip",
+      "description": "Cohort and audit category filter tag adapting to theme control radius.",
+      "html": "<button class=\"ds-chip\" aria-pressed=\"true\">rhcsa-2027-jan</button>",
+      "css": ".ds-chip { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: var(--r-control, 3px); border: 1px solid var(--accent, #cd2023); background: var(--accent-soft, #3d110e); color: var(--ink, #edf0f4); font: 500 13px/1 'Red Hat Text', sans-serif; cursor: pointer; } .ds-chip:focus-visible { outline: 2px solid var(--accent, #cd2023); outline-offset: 2px; }"
+    },
+    {
+      "name": "SkyNet Brand Mark",
+      "kind": "custom",
+      "description": "Cyberdyne geometric triad and T-800 optical sensor core emblem.",
+      "html": "<span class=\"ds-brand\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\"><path d=\"M12 3.4L15.3 9.7L12 8.7L8.7 9.7L12 3.4Z\" fill=\"currentColor\"/><path d=\"M20.49 18.1L13.38 17.81L15.9 15.45L16.68 12.09L20.49 18.1Z\" fill=\"currentColor\"/><path d=\"M3.51 18.1L10.62 17.81L8.1 15.45L7.32 12.09L3.51 18.1Z\" fill=\"currentColor\"/><circle cx=\"12\" cy=\"13.2\" r=\"2.25\" stroke=\"currentColor\" stroke-width=\"1.2\" opacity=\"0.78\"/><circle cx=\"12\" cy=\"13.2\" r=\"1\" fill=\"currentColor\"/></svg></span>",
+      "css": ".ds-brand { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 3px; background: #0f1216; color: #f64f47; border: 1px solid rgba(205, 32, 35, 0.48); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Cyberdyne Defense Desk",
+    "overview": "Exam Lab is an Operate surface: students sit for 3–4 hours on the Lab page and in timed Exam Mode beside pure-black noVNC and xterm.js VM consoles, while instructors manage cohorts, nodes, blueprints, and live exams from dense operational tables. The default SkyNet visual system draws directly from The Terminator's Cyberdyne Systems / SAC-NORAD automated defense console lineage: cold ballistic obsidian and anodized titanium surfaces, T-800 infrared optical crimson for primary actions and active telemetry, machined 3–4 px corners, and a faint Cartesian coordinate lattice behind the canvas.\n\nThe visual world lends four things only: typography, palette, density, and one signature move. Layout, navigation, and controls remain standard, immediately legible web primitives — never a novelty terminal costume, glassmorphism, or decorative gradient text. Every colour, radius, shadow, and backdrop is a CSS custom property on html[data-theme] in frontend/src/styles/index.css, applied synchronously before first paint in frontend/index.html alongside color-scheme so native browser inputs and scrollbars never flash.",
+    "keyCharacteristics": [
+      "Zero-Glare Console Adjacency: Dark obsidian-titanium surfaces in SkyNet sit beside #000000 VM viewports for multi-hour sessions without bright border glare.",
+      "Optical Crimson Precision: Primary actions, active tab rails, and focus indicators use Cyberdyne optical crimson, while inline links use a gamut-safe lighter crimson ink (--accent-ink) for >= 7:1 readability on dark surfaces.",
+      "Contrast-Separated Destructive Semantics: Destructive text/icons (--danger) and destructive solid button fills (--danger-fill + --on-danger) are decoupled so both inline error alerts and confirmation buttons exceed 5:1 WCAG AA contrast in dark and light themes.",
+      "Switchable Multi-Theme Token Architecture: Three complete token sets (SkyNet, Aesthetic, Classic) swap via html[data-theme] (localStorage['examlab-theme'] or ?theme=<id>) with zero component hard-coding."
+    ],
+    "rules": [
+      {
+        "name": "The Signal-Only Accent Rule",
+        "body": "Optical crimson (--accent / --night-accent) marks only primary actions, active navigation, current selection, and keyboard focus — never decorative backgrounds or inactive chrome.",
+        "section": "colors"
+      },
+      {
+        "name": "The Dual-Token Danger Rule",
+        "body": "Use text-danger on bg-surface or bg-danger-soft for alerts and inline errors, and bg-danger-fill text-on-danger for destructive confirmation buttons so dark-mode contrast never drops below 5:1.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do use semantic CSS tokens (bg-surface, border-field-line, text-accent-ink, rounded-control) for every component so all three themes work without per-component overrides.",
+      "Do pair every status colour with a word or icon (Running, Waking…, Failed, AlertTriangle) so status is never conveyed by colour alone.",
+      "Do route every destructive action (Power off, Reset, Rebuild, Shut down all, Delete) through ConfirmDialog stating plainly what will be lost.",
+      "Do apply .data (Red Hat Mono + tabular-nums) to every IP, VMID, countdown, byte counter, and point balance.",
+      "Do keep transitions between 150ms and 250ms on state changes only, honoring prefers-reduced-motion: reduce."
+    ],
+    "donts": [
+      "Don't hard-code hex/Tailwind palette colours or rounded-full on interactive buttons and filter chips (reserve rounded-full for status dots and thin meter tracks).",
+      "Don't use gradient text, backdrop-blur glassmorphism, or decorative glowing neon box-shadows.",
+      "Don't render dark subtrees (.night) without color-scheme: dark and explicit accent-color / caret-color resets, so native inputs never leak light-mode browser controls onto dark chrome."
+    ]
+  }
+}

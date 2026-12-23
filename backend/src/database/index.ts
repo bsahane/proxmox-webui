@@ -143,6 +143,23 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE labs ALTER COLUMN subnet_index SET DEFAULT 0;
       ALTER TABLE labs ALTER COLUMN subnet_index SET NOT NULL;
 
+      -- Course documents (Markdown). Visible to everyone on the course, or only to the labs in note_labs.
+      CREATE TABLE IF NOT EXISTS notes (
+        id SERIAL PRIMARY KEY,
+        blueprint_id INTEGER NOT NULL REFERENCES blueprints(id) ON DELETE RESTRICT,
+        kind TEXT NOT NULL CHECK (kind IN ('paper', 'notes')),
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        everyone BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_by TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS note_labs (
+        note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+        lab_id INTEGER NOT NULL REFERENCES labs(id) ON DELETE CASCADE,
+        PRIMARY KEY (note_id, lab_id)
+      );
+
       CREATE TABLE IF NOT EXISTS student_points (
         userid TEXT PRIMARY KEY,
         balance_seconds BIGINT NOT NULL DEFAULT 1080000 CHECK (balance_seconds >= 0),

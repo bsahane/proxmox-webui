@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type { AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
+import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
 const pve = axios.create({ baseURL: '/api2/json/', timeout: 30000 });
@@ -136,6 +136,15 @@ export const proxmoxApi = {
     return (await labsApi.get<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[] }>('points')).data;
   },
 
+  /** Notes and question papers shared with this account (admins: everything that is shared). */
+  async notes(): Promise<CourseNote[]> {
+    return (await labsApi.get<CourseNote[]>('notes')).data;
+  },
+
+  async noteBody(id: number): Promise<string> {
+    return (await labsApi.get<{ body: string }>(`notes/${id}`)).data.body;
+  },
+
   /** All VMs and containers this account can see across all registered Proxmox servers. */
   async machines(): Promise<Machine[]> {
     const data = await this.myFleet();
@@ -158,8 +167,15 @@ export const proxmoxApi = {
   },
 
   /** Proxmox's own noVNC / xterm.js page, served through the scoped cross-node /api/console proxy. */
-  consoleUrl(m: Pick<Machine, 'node' | 'type' | 'vmid' | 'name'>): string {
-    const params = new URLSearchParams({ name: m.name });
+  consoleUrl(m: Pick<Machine, 'node' | 'type' | 'vmid' | 'name'> & { pveNode?: string }): string {
+    const params = new URLSearchParams({
+      console: m.type === 'qemu' ? 'kvm' : 'lxc',
+      [m.type === 'qemu' ? 'novnc' : 'xtermjs']: '1',
+      vmid: String(m.vmid),
+      vmname: m.name,
+      node: m.pveNode || m.node,
+      resize: 'scale',
+    });
     return `/api/console/${encodeURIComponent(m.node)}/${m.type}/${m.vmid}?${params}`;
   },
 
@@ -279,6 +295,23 @@ export const proxmoxApi = {
     await adminApi.delete(`blueprints/${id}`);
   },
 
+  async adminNotes(): Promise<AdminNote[]> {
+    return (await adminApi.get<AdminNote[]>('notes')).data;
+  },
+
+  async adminNoteBody(id: number): Promise<string> {
+    return (await adminApi.get<{ body: string }>(`notes/${id}`)).data.body;
+  },
+
+  /** id null creates. The text and its access list are saved together. */
+  async saveNote(id: number | null, note: NoteInput): Promise<void> {
+    await (id === null ? adminApi.post('notes', note) : adminApi.put(`notes/${id}`, note));
+  },
+
+  async deleteNote(id: number): Promise<void> {
+    await adminApi.delete(`notes/${id}`);
+  },
+
   async labs(): Promise<Lab[]> {
     return (await adminApi.get<Lab[]>('labs')).data;
   },
@@ -359,7 +392,7 @@ export const proxmoxApi = {
     maxRamRatio?: number;
     isPrimary?: boolean;
     powerDriver?: PowerDriver;
-    powerConfig?: Record<string, any> | null;
+    powerConfig?: Record<string, unknown> | null;
   }): Promise<ProxmoxNodeItem> {
     return (await adminApi.post<ProxmoxNodeItem>('nodes', input)).data;
   },
@@ -376,7 +409,7 @@ export const proxmoxApi = {
       schedState?: 'online' | 'draining' | 'maintenance';
       isPrimary?: boolean;
       powerDriver?: PowerDriver;
-      powerConfig?: Record<string, any> | null;
+      powerConfig?: Record<string, unknown> | null;
     },
   ): Promise<ProxmoxNodeItem> {
     return (await adminApi.patch<ProxmoxNodeItem>(`nodes/${id}`, patch)).data;

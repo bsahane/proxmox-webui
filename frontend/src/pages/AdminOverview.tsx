@@ -45,7 +45,7 @@ export default function AdminOverview() {
       <Section
         title="Nodes"
         current={
-          <Link to="/admin/nodes" className="text-accent underline underline-offset-2">
+          <Link to="/admin/nodes" className="text-accent-ink underline underline-offset-2">
             {nodes.filter((n) => n.status === 'online').length} of {nodes.length} online · Manage nodes
           </Link>
         }
@@ -128,7 +128,8 @@ const td = 'px-3 py-2.5 first:pl-0';
 
 function NodesTable({ nodes }: { nodes: NodeInfo[] }) {
   return (
-    <table className="w-full text-left text-sm">
+    <div className="relative overflow-x-auto">
+      <table className="w-full text-left text-sm">
       <thead className="border-b border-line text-xs uppercase tracking-wide text-ink-2">
         <tr>
           <th scope="col" className={th}>Node</th>
@@ -183,7 +184,8 @@ function NodesTable({ nodes }: { nodes: NodeInfo[] }) {
           );
         })}
       </tbody>
-    </table>
+      </table>
+    </div>
   );
 }
 
@@ -194,7 +196,7 @@ function Flag({ on, label }: { on: boolean | null; label: string }) {
 
 function TemplatesTable({ templates }: { templates: TemplateInfo[] }) {
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead className="border-b border-line text-xs uppercase tracking-wide text-ink-2">
           <tr>

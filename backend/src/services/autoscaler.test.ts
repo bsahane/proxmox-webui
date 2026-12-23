@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildWolMagicPacket } from './powerDrivers.js';
-import { evaluateAutoscaleDecision, type ScalerNodeSnapshot } from './autoscaler.js';
+import { evaluateAutoscaleDecision, shouldPollNodeStatus, type ScalerNodeSnapshot } from './autoscaler.js';
+import { hasControllerPrivs } from './nodes.js';
 import { DEFAULT_AUTOSCALE, type AutoscaleSettings } from './settings.js';
 
 const GiB = 1024 ** 3;
@@ -115,4 +116,30 @@ test('autoscaler drains then shuts down highest-priority idle surplus worker onl
   const step6 = evaluateAutoscaleDecision({ nodes: [busyPrimary, readyToOff], policy: policy(), waitingLabsCount: 0, nowMs: now });
   assert.deepEqual(step6.shutdownNodeIds, []);
   assert.deepEqual(step6.undrainNodeIds, [2]);
+});
+
+test('shouldPollNodeStatus always polls Primary and manual-power nodes even when cached power_state is offline or error', () => {
+  assert.equal(shouldPollNodeStatus({ is_primary: true, power_driver: 'none', power_state: 'offline' }), true);
+  assert.equal(shouldPollNodeStatus({ is_primary: true, power_driver: 'wol', power_state: 'error' }), true);
+  assert.equal(shouldPollNodeStatus({ is_primary: false, power_driver: 'none', power_state: 'offline' }), true);
+  assert.equal(shouldPollNodeStatus({ is_primary: false, power_driver: 'wol', power_state: 'offline' }), false);
+  assert.equal(shouldPollNodeStatus({ is_primary: false, power_driver: 'wol', power_state: 'waking' }), true);
+  assert.equal(shouldPollNodeStatus({ is_primary: false, power_driver: 'wol', power_state: 'online' }), true);
+});
+
+test('hasControllerPrivs distinguishes full ExamLabController token from narrow /vms auto-stop token', async () => {
+  const narrowApi: any = {
+    get: async () => ({ data: { data: { '/': {}, '/vms': { 'VM.Audit': 1, 'VM.PowerMgmt': 1 } } } }),
+  };
+  const fullApi: any = {
+    get: async () => ({
+      data: {
+        data: {
+          '/': { 'Pool.Audit': 1, 'VM.Allocate': 1, 'VM.Clone': 1, 'SDN.Allocate': 1, 'VM.PowerMgmt': 1 },
+        },
+      },
+    }),
+  };
+  assert.equal(await hasControllerPrivs(narrowApi), false);
+  assert.equal(await hasControllerPrivs(fullApi), true);
 });

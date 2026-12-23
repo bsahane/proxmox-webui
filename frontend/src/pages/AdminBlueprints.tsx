@@ -490,7 +490,7 @@ function EditorForm({ initial, id }: { initial: Draft; id?: number }) {
             </option>
           ))}
         </datalist>
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="text-xs uppercase tracking-wide text-ink-2">
               <tr>

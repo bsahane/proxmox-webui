@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
@@ -93,7 +93,20 @@ const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…
 
 export default function AdminAudit() {
   const [prefix, setPrefix] = useState('');
+  const [search, setSearch] = useState('');
   const q = useQuery({ queryKey: ['audit', prefix], queryFn: () => proxmoxApi.audit({ action: prefix }) });
+  const needle = search.trim().toLowerCase();
+  const rows = (q.data ?? []).filter((e) => {
+    if (!needle) return true;
+    const detail = summary(e.detail).toLowerCase();
+    return (
+      e.actor.toLowerCase().includes(needle) ||
+      e.action.toLowerCase().includes(needle) ||
+      (ACTIONS[e.action] ?? '').toLowerCase().includes(needle) ||
+      (e.target ?? '').toLowerCase().includes(needle) ||
+      detail.includes(needle)
+    );
+  });
 
   return (
     <div className="mt-6 space-y-4">
@@ -106,26 +119,43 @@ export default function AdminAudit() {
             aria-pressed={prefix === f.prefix}
             onClick={() => setPrefix(f.prefix)}
             className={cn(
-              'h-8 rounded-full border px-3 text-sm font-medium transition-colors',
-              prefix === f.prefix ? 'border-accent bg-accent-soft text-ink' : 'border-line bg-surface text-ink-2 hover:text-ink',
+              'h-8 rounded-control border px-3 text-sm font-medium transition-colors',
+              prefix === f.prefix ? 'border-accent bg-accent-soft text-ink' : 'border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink',
             )}
           >
             {f.label}
           </button>
         ))}
-        <Button variant="ghost" size="sm" className="ml-auto" onClick={() => q.refetch()} disabled={q.isFetching}>
-          <RefreshCw className={cn(q.isFetching && 'animate-spin')} aria-hidden /> Refresh
-        </Button>
+        <div className="ml-auto flex items-center gap-2">
+          {(q.data?.length ?? 0) > 4 && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
+              <input
+                type="search"
+                className="field h-8 w-44 py-0 pl-8 text-sm sm:w-52"
+                placeholder="Filter actor or target…"
+                aria-label="Filter audit entries"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          )}
+          <Button variant="ghost" size="sm" onClick={() => q.refetch()} disabled={q.isFetching}>
+            <RefreshCw className={cn(q.isFetching && 'animate-spin')} aria-hidden /> Refresh
+          </Button>
+        </div>
       </div>
 
       {q.isError ? (
         <Alert>{explain(q.error)}</Alert>
       ) : !q.data ? (
         <Loading>Loading the audit log…</Loading>
-      ) : q.data.length === 0 ? (
-        <p className={cn(panel, 'px-5 py-10 text-center text-ink-2')}>Nothing recorded{prefix && ' of this kind'} yet.</p>
+      ) : rows.length === 0 ? (
+        <p className={cn(panel, 'px-5 py-10 text-center text-ink-2')}>
+          {needle ? `No audit entries match “${search}”.` : `Nothing recorded${prefix && ' of this kind'} yet.`}
+        </p>
       ) : (
-        <div className={cn(panel, 'overflow-x-auto')}>
+        <div className={cn(panel, 'relative overflow-x-auto')}>
           <table className="w-full text-left text-sm">
             <thead className="border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2">
               <tr>
@@ -137,7 +167,7 @@ export default function AdminAudit() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {q.data.map((e) => {
+              {rows.map((e) => {
                 const detail = summary(e.detail);
                 return (
                   <tr key={e.id}>

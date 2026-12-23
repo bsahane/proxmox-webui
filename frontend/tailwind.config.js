@@ -7,9 +7,10 @@ export default {
     extend: {
       colors: Object.fromEntries(
         [
-          'canvas', 'surface', 'surface-2', 'line', 'ink', 'ink-2',
-          'accent', 'accent-hover', 'accent-soft', 'on-accent',
-          'ok', 'warn', 'warn-ink', 'warn-soft', 'danger', 'danger-hover', 'danger-soft', 'idle',
+          'canvas', 'surface', 'surface-2', 'line', 'field-line', 'ink', 'ink-2',
+          'accent', 'accent-hover', 'accent-soft', 'accent-ink', 'on-accent',
+          'ok', 'warn', 'warn-ink', 'warn-soft',
+          'danger', 'danger-fill', 'danger-hover', 'danger-soft', 'on-danger', 'idle',
           'night', 'night-2', 'night-3', 'night-line', 'night-ink', 'night-ink-2',
           'night-accent', 'night-danger', 'night-danger-soft', 'night-danger-ink', 'scrim',
         ].map((n) => [n, v(n)]),
@@ -27,11 +28,21 @@ export default {
       },
       keyframes: {
         fade: { from: { opacity: '0' } },
-        rise: { from: { opacity: '0', transform: 'translate(-50%, calc(-50% + 6px))' } },
+        rise: { from: { opacity: '0', transform: 'translate(-50%, calc(-50% + 8px)) scale(0.97)' } },
+        pop: { from: { opacity: '0', transform: 'scale(0.96)' } },
+        'toast-in': { from: { opacity: '0', transform: 'translateY(8px) scale(0.97)' } },
+        'digit-up': { from: { opacity: '0', transform: 'translateY(55%)' } },
+        'digit-down': { from: { opacity: '0', transform: 'translateY(-55%)' } },
+        'check-pop': { '0%': { opacity: '0', transform: 'scale(0.65)' }, '100%': { opacity: '1', transform: 'scale(1)' } },
       },
       animation: {
         fade: 'fade 150ms cubic-bezier(0.16, 1, 0.3, 1)',
         rise: 'rise 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+        pop: 'pop 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'toast-in': 'toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'digit-up': 'digit-up 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'digit-down': 'digit-down 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'check-pop': 'check-pop 180ms cubic-bezier(0.16, 1, 0.3, 1)',
       },
       boxShadow: {
         panel: 'var(--shadow-panel)',

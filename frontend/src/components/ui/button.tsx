@@ -4,15 +4,16 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-control font-medium transition-[background-color,border-color,color,box-shadow] duration-150 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
+  'inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-control font-medium transition-[background-color,border-color,color,box-shadow,transform] duration-150 motion-safe:active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
         primary: 'bg-accent text-on-accent shadow-sm hover:bg-accent-hover active:shadow-none',
-        secondary: 'border border-line bg-surface text-ink shadow-sm hover:bg-surface-2',
+        secondary: 'border border-field-line bg-surface text-ink shadow-sm hover:bg-surface-2',
         ghost: 'text-ink-2 hover:bg-surface-2 hover:text-ink',
-        danger: 'bg-danger text-on-accent shadow-sm hover:bg-danger-hover',
+        danger: 'border border-danger/35 bg-danger-fill text-on-danger shadow-sm hover:bg-danger-hover active:shadow-none',
         night: 'border border-night-line bg-night-2 text-night-ink hover:bg-night-3',
+        'night-active': 'border border-night-accent bg-night-3 text-night-ink hover:bg-night-3/80',
         'night-ghost': 'text-night-ink-2 hover:bg-night-3 hover:text-night-ink',
       },
       size: {

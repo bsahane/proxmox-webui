@@ -383,7 +383,7 @@ Each phase ships on its own and leaves the app working.
   - `init.sql` no longer creates the unused `system_logs` and `user_sessions` tables, the cleanup function, or the startup log row. Existing volumes keep those tables; nothing drops them.
 - Verified: both typechecks, the production build and 21 backend tests. **Not yet live-tested on PVE:** expiry shutdown (needs the user's token), the proposed delete job, and the idle report against real task history.
 - **Themes (same day).** All colours, radii and shadows are now CSS tokens switched by `html[data-theme]`, set before first paint from localStorage (or `?theme=`). The palette button in the masthead and on the sign-in page switches themes.
-  - **SkyNet** (the default): dark throughout, cyan actions, pink chrome accent, pill buttons, Red Hat Display headings, and a faint dot lattice behind every page.
+  - **SkyNet** (the default): Cyberdyne Systems / SAC-NORAD dark titanium & obsidian throughout, T-800 optical crimson actions & active rails, machined 3/4 px corners, Cyberdyne triad optical emblem, and a faint Cartesian coordinate grid behind every page.
   - **Aesthetic:** soft light pastels with violet actions and plum chrome.
   - **Classic:** the original look. See [DESIGN.md](../DESIGN.md).
 

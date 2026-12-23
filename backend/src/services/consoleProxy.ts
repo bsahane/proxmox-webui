@@ -1,11 +1,12 @@
 import { Router, type Request, type Response } from 'express';
 import https from 'node:https';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
+import net from 'node:net';
 import tls from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { authCookie, NODE_RE, verifyTicketIdentity } from './proxmox.js';
 import { nodeDecryptedToken } from './nodes.js';
-import { authorizeGuestAccess, resolveRegisteredNode } from './studentAccess.js';
+import { authorizeGuestAccess, resolveRegisteredNode, type ResolvedGuestAccess } from './studentAccess.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -62,20 +63,259 @@ export function buildConsoleInterceptorScript(basePrefix: string): string {
     PatchedWS.CLOSED = OrigWS.CLOSED;
     window.WebSocket = PatchedWS;
   }
+  if (typeof HTMLElement !== 'undefined' && HTMLElement.prototype && HTMLElement.prototype.focus) {
+    var origFocus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function(opts) {
+      if (this && (this.id === 'noVNC_keyboardinput' || (this.classList && this.classList.contains('xterm-helper-textarea')))) {
+        try { return origFocus.call(this, { preventScroll: true }); } catch (_) {}
+      }
+      return origFocus.apply(this, arguments);
+    };
+  }
+  if (window.parent && window.parent !== window && window.addEventListener) {
+    var parentState = { isZoomed: false, oneFingerPan: false, scrollLeft: 0, scrollTop: 0 };
+    function parkKeyboardInput() {
+      try {
+        var kbi = document.getElementById('noVNC_keyboardinput');
+        if (kbi) {
+          kbi.style.left = Math.max(0, parentState.scrollLeft + 12) + 'px';
+          kbi.style.top = Math.max(0, parentState.scrollTop + 12) + 'px';
+        }
+      } catch (_) {}
+    }
+    var pinch = null;
+    var swallowUntilAllUp = false;
+    var pan1 = null;
+    var firstTouch = null;
+    var dispatchingCancel = false;
+    function postGesture(msg) {
+      try { window.parent.postMessage(msg, window.location.origin); } catch (_) {}
+    }
+    function inControlBar(t) {
+      return !!(t && t.closest && t.closest('#noVNC_control_bar_anchor, #noVNC_connect_dlg, #noVNC_credentials_dlg, #pve_start_dlg'));
+    }
+    function cancelUnderlyingTouch(saved) {
+      if (!saved || !saved.target) return;
+      dispatchingCancel = true;
+      try {
+        var ce = new TouchEvent('touchcancel', {
+          bubbles: true,
+          cancelable: true,
+          touches: [],
+          targetTouches: [],
+          changedTouches: [saved.touch]
+        });
+        saved.target.dispatchEvent(ce);
+      } catch (_) {
+      } finally {
+        dispatchingCancel = false;
+      }
+    }
+    window.addEventListener('message', function(e) {
+      try {
+        if (e.origin !== window.location.origin || !e.data || e.data.type !== 'examlab-console-state') return;
+        parentState.isZoomed = !!e.data.isZoomed;
+        parentState.oneFingerPan = !!e.data.oneFingerPan;
+        if (typeof e.data.scrollLeft === 'number') parentState.scrollLeft = e.data.scrollLeft;
+        if (typeof e.data.scrollTop === 'number') parentState.scrollTop = e.data.scrollTop;
+        parkKeyboardInput();
+      } catch (_) {}
+    });
+    window.addEventListener('DOMContentLoaded', parkKeyboardInput);
+    window.addEventListener('touchstart', function(e) {
+      if (dispatchingCancel || !e || !e.touches) return;
+      try {
+        if (e.touches.length >= 2) {
+          if (firstTouch) {
+            var ft = firstTouch;
+            firstTouch = null;
+            cancelUnderlyingTouch(ft);
+          }
+          pan1 = null;
+          swallowUntilAllUp = true;
+          var a = e.touches[0], b = e.touches[1];
+          var d0 = Math.hypot(b.screenX - a.screenX, b.screenY - a.screenY);
+          var sx0 = (a.screenX + b.screenX) / 2;
+          var sy0 = (a.screenY + b.screenY) / 2;
+          var fx = ((a.clientX + b.clientX) / 2) / Math.max(1, window.innerWidth || 1);
+          var fy = ((a.clientY + b.clientY) / 2) / Math.max(1, window.innerHeight || 1);
+          pinch = { d0: d0, sx0: sx0, sy0: sy0 };
+          postGesture({ type: 'examlab-console-gesture', phase: 'start', fx: fx, fy: fy });
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        if (e.touches.length === 1 && !swallowUntilAllUp) {
+          var t = e.touches[0];
+          firstTouch = { touch: t, target: e.target };
+          if (parentState.isZoomed && parentState.oneFingerPan && !inControlBar(e.target)) {
+            pan1 = { sx: t.screenX, sy: t.screenY, lastSx: t.screenX, lastSy: t.screenY, dragging: false };
+          } else {
+            pan1 = null;
+          }
+        }
+      } catch (_) {}
+    }, { capture: true, passive: false });
+    window.addEventListener('touchmove', function(e) {
+      if (dispatchingCancel || !e || !e.touches) return;
+      try {
+        if (pinch || swallowUntilAllUp) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (pinch && e.touches.length >= 2) {
+            var a = e.touches[0], b = e.touches[1];
+            var d = Math.hypot(b.screenX - a.screenX, b.screenY - a.screenY);
+            var sx = (a.screenX + b.screenX) / 2;
+            var sy = (a.screenY + b.screenY) / 2;
+            var totalScale = pinch.d0 > 8 && d > 8 ? d / pinch.d0 : 1;
+            postGesture({
+              type: 'examlab-console-gesture',
+              phase: 'move',
+              totalScale: totalScale,
+              totalDx: sx - pinch.sx0,
+              totalDy: sy - pinch.sy0
+            });
+          }
+          return;
+        }
+        var currentPan = pan1;
+        if (currentPan && e.touches.length === 1) {
+          var t = e.touches[0];
+          if (!currentPan.dragging && Math.hypot(t.screenX - currentPan.sx, t.screenY - currentPan.sy) > 7) {
+            currentPan.dragging = true;
+            if (firstTouch) {
+              var ft2 = firstTouch;
+              firstTouch = null;
+              cancelUnderlyingTouch(ft2);
+            }
+          }
+          if (currentPan.dragging) {
+            e.preventDefault();
+            e.stopPropagation();
+            var dx = t.screenX - currentPan.lastSx;
+            var dy = t.screenY - currentPan.lastSy;
+            currentPan.lastSx = t.screenX;
+            currentPan.lastSy = t.screenY;
+            postGesture({ type: 'examlab-console-gesture', phase: 'pan', panDx: dx, panDy: dy });
+          }
+        }
+      } catch (_) {}
+    }, { capture: true, passive: false });
+    function onTouchFinish(e) {
+      if (dispatchingCancel || !e) return;
+      try {
+        if (pinch && (!e.touches || e.touches.length < 2)) {
+          pinch = null;
+          postGesture({ type: 'examlab-console-gesture', phase: 'end' });
+        }
+        if (swallowUntilAllUp) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.touches || e.touches.length === 0) {
+            swallowUntilAllUp = false;
+            firstTouch = null;
+          }
+          return;
+        }
+        if (pan1 && pan1.dragging) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        if (!e.touches || e.touches.length === 0) {
+          pan1 = null;
+          firstTouch = null;
+        }
+      } catch (_) {}
+    }
+    window.addEventListener('touchend', onTouchFinish, { capture: true, passive: false });
+    window.addEventListener('touchcancel', onTouchFinish, { capture: true, passive: false });
+    window.addEventListener('wheel', function(e) {
+      try {
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          postGesture({ type: 'examlab-console-gesture', phase: 'wheel', wheelDelta: e.deltaY });
+        }
+      } catch (_) {}
+    }, { capture: true, passive: false });
+  }
 })();
 </script>`;
 }
 
-export function rewriteConsoleHtml(html: string, basePrefix: string): string {
-  const rewrittenAssets = html.replace(
-    /\b(href|src)=(["'])\/(novnc|xtermjs|pve2|pwt)\//g,
-    `$1=$2${basePrefix}/pve/$3/`,
-  );
-  const script = buildConsoleInterceptorScript(basePrefix);
-  if (/<head(\s[^>]*)?>/i.test(rewrittenAssets)) {
-    return rewrittenAssets.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${script}`);
+export function buildConsoleQuery(
+  type: 'qemu' | 'lxc',
+  vmid: number,
+  vmname: string,
+  pveNode: string,
+): URLSearchParams {
+  return new URLSearchParams({
+    console: type === 'qemu' ? 'kvm' : 'lxc',
+    [type === 'qemu' ? 'novnc' : 'xtermjs']: '1',
+    vmid: String(vmid),
+    vmname,
+    node: pveNode,
+    resize: 'scale',
+  });
+}
+
+const CONSOLE_LAYOUT_STYLE = `<style id="examlab-console-layout">
+html, body, #noVNC_container, #noVNC_container > div {
+  background: #000 !important;
+}
+#noVNC_keyboardinput {
+  position: absolute !important;
+  left: 12px;
+  top: 12px;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  background: transparent !important;
+  color: transparent !important;
+  z-index: -1 !important;
+}
+#noVNC_control_bar_anchor:not(:has(#noVNC_control_bar.noVNC_open)) {
+  top: auto !important;
+  bottom: 12px !important;
+}
+#noVNC_control_bar:not(.noVNC_open) #noVNC_control_bar_handle {
+  transform: none !important;
+  top: auto !important;
+  bottom: 0 !important;
+  height: 36px !important;
+  background-color: rgba(24, 29, 34, 0.84) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65) !important;
+}
+#noVNC_control_bar:not(.noVNC_open) #noVNC_control_bar_handle:after {
+  top: 15px !important;
+}
+@media (orientation: portrait) {
+  #noVNC_container > div > canvas {
+    margin-top: 0 !important;
+    margin-bottom: auto !important;
   }
-  return `${script}${rewrittenAssets}`;
+}
+</style>`;
+
+export function rewriteConsoleHtml(html: string, basePrefix: string): string {
+  const rewrittenAssets = html
+    .replace(
+      /<meta\s+name=["']viewport["'][^>]*>/i,
+      '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />',
+    )
+    .replace(/\b(href|src)=(["'])\/(novnc|xtermjs|pve2|pwt)\//g, `$1=$2${basePrefix}/pve/$3/`)
+    .replace(/\b(from\s+|import\s*\(\s*)(["'])\/(novnc|xtermjs|pve2|pwt)\//g, `$1$2${basePrefix}/pve/$3/`)
+    .replace(/\bINCLUDE_URI\s*=\s*(["'])\/(novnc|xtermjs|pve2|pwt)\//g, `INCLUDE_URI=$1${basePrefix}/pve/$2/`);
+  const injected = `${buildConsoleInterceptorScript(basePrefix)}${CONSOLE_LAYOUT_STYLE}`;
+  if (/<\/head>/i.test(rewrittenAssets)) {
+    return rewrittenAssets.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${buildConsoleInterceptorScript(basePrefix)}`).replace(/<\/head>/i, `${CONSOLE_LAYOUT_STYLE}</head>`);
+  }
+  if (/<head(\s[^>]*)?>/i.test(rewrittenAssets)) {
+    return rewrittenAssets.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${injected}`);
+  }
+  return `${injected}${rewrittenAssets}`;
 }
 
 export function classifyConsoleSubpath(
@@ -110,6 +350,15 @@ export function classifyConsoleSubpath(
   }
 
   return null;
+}
+
+/**
+ * Choose upstream auth consistently across entry HTML, vncproxy/termproxy, and vncwebsocket:
+ * on Primary when the caller's own PVEAuthCookie authorized VM.Console, keep using their ticket
+ * (so narrow auto-stop tokens without VM.Console are never sent upstream and Proxmox emits CSRFPreventionToken).
+ */
+function upstreamConsoleToken(access: ResolvedGuestAccess): string {
+  return access.useCallerTicket ? '' : nodeDecryptedToken(access.node);
 }
 
 function upstreamHeaders(
@@ -187,18 +436,24 @@ consoleRouter.get('/:nodeSlug/:type/:vmid', async (req: Request, res: Response) 
       return;
     }
 
-    const vmname = String(req.query.name || access.guest.name || `${type}-${vmid}`);
-    const query = new URLSearchParams({
-      console: type === 'qemu' ? 'kvm' : 'lxc',
-      [type === 'qemu' ? 'novnc' : 'xtermjs']: '1',
-      vmid: String(vmid),
-      vmname,
-      node: access.pveNode,
-      resize: 'scale',
-    });
-
-    const token = nodeDecryptedToken(access.node);
+    const vmname = String(req.query.vmname || req.query.name || access.guest.name || `${type}-${vmid}`);
+    const query = buildConsoleQuery(type, vmid, vmname, access.pveNode);
     const basePrefix = `/api/console/${encodeURIComponent(access.node.slug)}/${type}/${vmid}`;
+
+    // Proxmox's noVNC (PVEUI) and xterm.js read console/vmid/node/resize directly from window.location.search.
+    // Redirect short or stale URLs to the canonical query string so both clients initialize cleanly.
+    const modeKey = type === 'qemu' ? 'novnc' : 'xtermjs';
+    if (
+      req.query.console !== query.get('console') ||
+      req.query[modeKey] !== '1' ||
+      req.query.vmid !== String(vmid) ||
+      req.query.node !== access.pveNode
+    ) {
+      res.redirect(302, `${basePrefix}?${query.toString()}`);
+      return;
+    }
+
+    const token = upstreamConsoleToken(access);
 
     proxyHttpToProxmox({
       host: access.node.host,
@@ -262,7 +517,7 @@ consoleRouter.all('/:nodeSlug/:type/:vmid/pve/*', async (req: Request, res: Resp
         res.status(403).end();
         return;
       }
-      const token = nodeDecryptedToken(node);
+      const token = node.is_primary ? '' : nodeDecryptedToken(node);
       proxyHttpToProxmox({
         host: node.host,
         port: node.port,
@@ -293,7 +548,7 @@ consoleRouter.all('/:nodeSlug/:type/:vmid/pve/*', async (req: Request, res: Resp
     }
 
     let bodyBuf: Buffer | undefined;
-    const headers = upstreamHeaders(nodeDecryptedToken(access.node), ticket, csrf, access.node.host, access.node.port);
+    const headers = upstreamHeaders(upstreamConsoleToken(access), ticket, csrf, access.node.host, access.node.port);
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.body && typeof req.body === 'object') {
       const formStr = new URLSearchParams(
         Object.entries(req.body as Record<string, unknown>)
@@ -367,13 +622,16 @@ export function attachConsoleWebSocketUpgrade(server: HttpServer): void {
         return;
       }
 
-      const token = nodeDecryptedToken(access.node);
-      const upstreamSocket = tls.connect({
+      const token = upstreamConsoleToken(access);
+      const tlsOpts: tls.ConnectionOptions = {
         host: access.node.host,
         port: access.node.port,
         rejectUnauthorized: false,
-        servername: access.node.host,
-      });
+      };
+      if (!net.isIP(access.node.host)) {
+        tlsOpts.servername = access.node.host;
+      }
+      const upstreamSocket = tls.connect(tlsOpts);
 
       upstreamSocket.setNoDelay(true);
       if ('setNoDelay' in clientSocket && typeof (clientSocket as any).setNoDelay === 'function') {

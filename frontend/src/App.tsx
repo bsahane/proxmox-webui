@@ -1,6 +1,8 @@
 import { useEffect, type ReactElement } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { CommandPalette } from '@/components/command-palette';
+import { ToastViewport } from '@/components/ui/toast';
 import { useAuthStore } from '@/stores/auth-store';
 import { proxmoxApi } from '@/services/proxmox-api';
 import Login from '@/pages/Login';
@@ -13,6 +15,7 @@ import AdminNodes from '@/pages/AdminNodes';
 import AdminStudents from '@/pages/AdminStudents';
 import AdminBlueprints, { BlueprintEditor } from '@/pages/AdminBlueprints';
 import AdminLabs from '@/pages/AdminLabs';
+import AdminNotes from '@/pages/AdminNotes';
 import AdminJobs from '@/pages/AdminJobs';
 import AdminAudit from '@/pages/AdminAudit';
 
@@ -52,6 +55,7 @@ export default function App() {
             <Route path="blueprints/new" element={<BlueprintEditor />} />
             <Route path="blueprints/:id" element={<BlueprintEditor />} />
             <Route path="labs" element={<AdminLabs />} />
+            <Route path="notes" element={<AdminNotes />} />
             <Route path="jobs" element={<AdminJobs />} />
             <Route path="audit" element={<AdminAudit />} />
             <Route path="settings" element={<AdminSettings />} />
@@ -59,6 +63,8 @@ export default function App() {
           <Route path="/console/:node/:type/:vmid" element={<RequireAuth><Console /></RequireAuth>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <CommandPalette />
+        <ToastViewport />
       </BrowserRouter>
     </QueryClientProvider>
   );

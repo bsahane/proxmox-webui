@@ -1,32 +1,46 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
-import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Check, ChevronRight, Copy, ExternalLink, Loader2 } from 'lucide-react';
+import { AlertCircle, Check, ChevronRight, Copy, Eye, EyeOff, ExternalLink, Loader2 } from 'lucide-react';
 import { Masthead } from '@/components/masthead';
 import { Button } from '@/components/ui/button';
 import { useIsAdmin } from '@/lib/lab';
+import { pushToast } from '@/lib/ui-store';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
-import { cn } from '@/lib/utils';
+import { cn, copyText } from '@/lib/utils';
 import type { AdminSettings as Settings } from '@/types/proxmox';
 
 /** The admin area: Masthead, a tab row, and the active tab below it. Only Proxmox admins get in. */
 export default function AdminLayout() {
   const admin = useIsAdmin();
+  const location = useLocation();
+  const navRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    navRef.current
+      ?.querySelector<HTMLElement>('[aria-current="page"]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [location.pathname]);
+
   if (admin.data === false) return <Navigate to="/dashboard" replace />;
 
   const tab = ({ isActive }: { isActive: boolean }) =>
     cn(
       'relative flex h-10 shrink-0 items-center px-1 text-sm font-medium transition-colors',
-      isActive ? 'text-ink after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent' : 'text-ink-2 hover:text-ink',
+      isActive ? 'text-ink' : 'text-ink-2 hover:text-ink',
     );
 
   return (
     <div className="min-h-screen">
       <Masthead />
-      <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:px-6">
+      <main className="mx-auto max-w-6xl px-4 pb-16 pt-6 sm:pt-8 sm:px-6">
         <h1 className="text-2xl font-semibold tracking-tight">Admin</h1>
-        <nav className="mt-4 flex gap-6 overflow-x-auto overflow-y-hidden border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Admin">
+        <nav
+          ref={navRef}
+          className="tab-rail scroll-fade-x mt-4 flex gap-6 overflow-x-auto overflow-y-hidden border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          aria-label="Admin"
+        >
           <NavLink to="/admin" end className={tab}>
             Overview
           </NavLink>
@@ -41,6 +55,9 @@ export default function AdminLayout() {
           </NavLink>
           <NavLink to="/admin/labs" className={tab}>
             Labs
+          </NavLink>
+          <NavLink to="/admin/notes" className={tab}>
+            Notes
           </NavLink>
           <NavLink to="/admin/jobs" className={tab}>
             Jobs
@@ -134,7 +151,7 @@ function TokenSection({ s }: { s: Settings }) {
             <ol className="mt-2 space-y-3">
               <Step n={1} title="Sign in to Proxmox as root@pam">
                 Open{' '}
-                <a href={pveUrl} target="_blank" rel="noreferrer" className="data inline-flex items-center gap-1 text-accent underline underline-offset-2">
+                <a href={pveUrl} target="_blank" rel="noreferrer" className="data inline-flex items-center gap-1 text-accent-ink underline underline-offset-2">
                   {pveUrl}
                   <ExternalLink aria-hidden className="h-3 w-3" />
                 </a>{' '}
@@ -326,6 +343,7 @@ export function HostForm({
   const [port, setPort] = useState(String(initial?.port ?? 8006));
   const [username, setUsername] = useState('root@pam');
   const [password, setPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
   const save = useMutation({
     mutationFn: () => proxmoxApi.setHost({ host: host.trim(), port: Number(port), username: username.trim(), password }),
     onSuccess: () => {
@@ -392,15 +410,26 @@ export function HostForm({
         <label htmlFor="pve-pass" className="field-label">
           Password
         </label>
-        <input
-          id="pve-pass"
-          type="password"
-          className="field"
-          autoComplete="off"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-        />
+        <div className="relative">
+          <input
+            id="pve-pass"
+            type={showPass ? 'text' : 'password'}
+            className="field pr-10"
+            autoComplete="off"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+          <button
+            type="button"
+            onClick={() => setShowPass((v) => !v)}
+            aria-label={showPass ? 'Hide password' : 'Show password'}
+            title={showPass ? 'Hide password' : 'Show password'}
+            className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+          >
+            {showPass ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
+          </button>
+        </div>
       </div>
       {save.isError && <Alert>{explain(save.error)}</Alert>}
       <Button type="submit" variant="primary" disabled={save.isPending}>
@@ -444,17 +473,16 @@ function CopyBlock({ text }: { text: string }) {
         variant="ghost"
         className="absolute right-1.5 top-1.5"
         onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(text);
+          const ok = await copyText(text);
+          if (ok) {
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
-          } catch {
-            /* clipboard blocked (plain http): the text is still selectable */
+            pushToast({ title: 'Copied shell commands', tone: 'ok', durationMs: 2000 });
           }
         }}
       >
-        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-        <span aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
+        {copied ? <Check className="text-ok motion-safe:animate-check-pop" aria-hidden /> : <Copy aria-hidden />}
+        <span>{copied ? 'Copied' : 'Copy'}</span>
       </Button>
     </div>
   );
@@ -493,7 +521,7 @@ export function Loading({ children }: { children: ReactNode }) {
 
 export function Alert({ children }: { children: ReactNode }) {
   return (
-    <div role="alert" className="mt-4 flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2.5 text-sm text-danger first:mt-0">
+    <div role="alert" className="mt-4 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm text-danger first:mt-0">
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
       <span>{children}</span>
     </div>
@@ -502,7 +530,7 @@ export function Alert({ children }: { children: ReactNode }) {
 
 export function Section({ title, current, help, children }: { title: string; current: ReactNode; help: ReactNode; children: ReactNode }) {
   return (
-    <section className="rounded-lg border border-line bg-surface p-6 shadow-panel" aria-label={title}>
+    <section className="rounded-lg border border-line bg-surface p-4 shadow-panel sm:p-6" aria-label={title}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2 className="font-semibold">{title}</h2>
         <div className="text-sm text-ink-2">{current}</div>

@@ -1,9 +1,25 @@
 import { useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Menu from '@radix-ui/react-dropdown-menu';
-import { Loader2, MoreHorizontal, Play, Power, PowerOff, RotateCcw, RotateCw, History, AlertCircle, X } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  Copy,
+  History,
+  Loader2,
+  MoreHorizontal,
+  Play,
+  Power,
+  PowerOff,
+  RotateCcw,
+  RotateCw,
+  X,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
+import { HoldToConfirmButton } from '@/components/ui/hold-button';
+import { pushToast } from '@/lib/ui-store';
+import { cn, copyText } from '@/lib/utils';
 import { ACTIONS, statusOf, usePublicSettings, type LabAction, type useMachineAction } from '@/lib/lab';
 import type { Machine } from '@/types/proxmox';
 
@@ -28,6 +44,58 @@ export function MachineStatus({ m, pending, className }: { m: Machine; pending: 
       <StatusDot className={s.dot} busy={s.busy} />
       {s.label}
     </span>
+  );
+}
+
+/** One-click copyable IP or FQDN badge for SSH / console convenience. */
+export function CopyBadge({
+  value,
+  display,
+  tone = 'day',
+  className,
+}: {
+  value: string;
+  display?: string;
+  tone?: Tone;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const night = tone === 'night';
+
+  return (
+    <button
+      type="button"
+      onClick={async () => {
+        const ok = await copyText(value);
+        if (ok) {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1800);
+          pushToast({ title: 'Copied to clipboard', detail: value, tone: 'ok', durationMs: 2000 });
+        } else {
+          pushToast({ title: 'Couldn’t copy automatically', detail: value, tone: 'warn' });
+        }
+      }}
+      title={copied ? `Copied ${value}` : `Copy ${value}`}
+      aria-label={copied ? `Copied ${value}` : `Copy ${value}`}
+      className={cn(
+        'data group inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs transition-[background-color,color,transform] duration-150 motion-safe:active:scale-[0.97]',
+        copied
+          ? night
+            ? 'bg-night-3 text-ok'
+            : 'bg-surface-2 text-ok'
+          : night
+            ? 'bg-night-3/70 text-night-ink-2 hover:bg-night-3 hover:text-night-ink'
+            : 'bg-surface-2 text-ink-2 hover:text-ink',
+        className,
+      )}
+    >
+      <span>{display ?? value}</span>
+      {copied ? (
+        <Check className="h-3 w-3 shrink-0 text-ok motion-safe:animate-check-pop" aria-hidden />
+      ) : (
+        <Copy className="h-3 w-3 shrink-0 opacity-60 transition-opacity group-hover:opacity-100" aria-hidden />
+      )}
+    </button>
   );
 }
 
@@ -65,6 +133,7 @@ export function ConfirmDialog({
   title,
   body,
   confirmLabel,
+  holdToConfirm = false,
   onConfirm,
 }: {
   tone: Tone;
@@ -73,36 +142,53 @@ export function ConfirmDialog({
   title: string;
   body: ReactNode;
   confirmLabel: string;
+  /** Require a deliberate 1s press-and-hold (or Space/Enter hold) for irreversible data-wiping actions. */
+  holdToConfirm?: boolean;
   onConfirm: () => void;
 }) {
   const night = tone === 'night';
+  const fire = () => {
+    onOpenChange(false);
+    onConfirm();
+  };
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
         <Dialog.Content
           className={cn(
-            'fixed left-1/2 top-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg p-6 shadow-pop animate-rise',
-            night ? 'night border border-night-line bg-night-2 text-night-ink' : 'bg-surface text-ink',
+            'fixed left-1/2 top-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border p-6 shadow-pop animate-rise',
+            night ? 'night border-night-line bg-night-2 text-night-ink' : 'border-line bg-surface text-ink',
           )}
         >
-          <Dialog.Title className="text-lg font-semibold leading-snug">{title}</Dialog.Title>
-          <Dialog.Description className={cn('mt-2 text-sm', night ? 'text-night-ink-2' : 'text-ink-2')}>
-            {body}
-          </Dialog.Description>
-          <div className="mt-6 flex justify-end gap-2">
+          <div className="flex items-start gap-3">
+            <span
+              aria-hidden
+              className={cn(
+                'mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md',
+                night ? 'bg-night-danger-soft text-night-danger-ink' : 'bg-danger-soft text-danger',
+              )}
+            >
+              <AlertTriangle className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <Dialog.Title className="text-lg font-semibold leading-snug">{title}</Dialog.Title>
+              <Dialog.Description className={cn('mt-2 text-sm', night ? 'text-night-ink-2' : 'text-ink-2')}>
+                {body}
+              </Dialog.Description>
+            </div>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
             <Dialog.Close asChild>
               <Button variant={night ? 'night' : 'secondary'}>Cancel</Button>
             </Dialog.Close>
-            <Button
-              variant="danger"
-              onClick={() => {
-                onOpenChange(false);
-                onConfirm();
-              }}
-            >
-              {confirmLabel}
-            </Button>
+            {holdToConfirm ? (
+              <HoldToConfirmButton label={`Hold to ${confirmLabel.toLowerCase()}`} onConfirm={fire} />
+            ) : (
+              <Button variant="danger" onClick={fire}>
+                {confirmLabel}
+              </Button>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>
@@ -172,7 +258,7 @@ export function MachineActions({
             align="end"
             sideOffset={6}
             className={cn(
-              'z-50 min-w-[13rem] rounded-md p-1 shadow-pop animate-fade',
+              'menu-pop z-50 min-w-[13rem] rounded-md p-1 shadow-pop animate-pop',
               night ? 'night border border-night-line bg-night-2 text-night-ink' : 'border border-line bg-surface text-ink',
             )}
           >
@@ -203,6 +289,7 @@ export function MachineActions({
           title={conf.title}
           body={conf.body}
           confirmLabel={ACTIONS[confirming].label}
+          holdToConfirm={confirming === 'rebuild'}
           onConfirm={() => act.run(confirming)}
         />
       )}
@@ -217,13 +304,15 @@ export function ActionError({ act, tone = 'day' }: { act: Act; tone?: Tone }) {
     <div
       role="alert"
       className={cn(
-        'flex items-start gap-2 rounded-md px-3 py-2 text-sm',
-        tone === 'night' ? 'bg-night-danger-soft text-night-ink' : 'bg-danger-soft text-danger',
+        'flex items-start gap-2 rounded-md border px-3 py-2 text-sm',
+        tone === 'night'
+          ? 'border-night-danger/40 bg-night-danger-soft text-night-danger-ink'
+          : 'border-danger/30 bg-danger-soft text-danger',
       )}
     >
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
       <span className="flex-1">{act.error}</span>
-      <button onClick={act.clearError} className="opacity-70 hover:opacity-100" aria-label="Dismiss">
+      <button type="button" onClick={act.clearError} className="opacity-70 hover:opacity-100" aria-label="Dismiss">
         <X className="h-4 w-4" />
       </button>
     </div>

@@ -41,6 +41,9 @@ RUN apk add --no-cache \
 # Copy built files from builder stage
 COPY --from=builder /app/dist /usr/share/nginx/html
 
+# Always revalidate index.html so mobile browsers pick up fresh bundle hashes immediately after deploys
+RUN printf 'server {\n  listen 80;\n  server_name localhost;\n  root /usr/share/nginx/html;\n  index index.html;\n  location = /index.html {\n    add_header Cache-Control "no-cache, must-revalidate" always;\n  }\n  location /assets/ {\n    add_header Cache-Control "public, max-age=31536000, immutable" always;\n  }\n  location / {\n    add_header Cache-Control "no-cache, must-revalidate" always;\n    try_files $uri $uri/ /index.html;\n  }\n}\n' > /etc/nginx/conf.d/default.conf
+
 # Create nginx user (if not exists)
 RUN addgroup -g 101 -S nginx 2>/dev/null || true && \
     adduser -S -D -H -u 101 -h /var/cache/nginx -s /sbin/nologin -G nginx -g nginx nginx 2>/dev/null || true
@@ -61,7 +64,7 @@ RUN mkdir -p /var/cache/nginx/client_temp \
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost/ || exit 1
+    CMD wget --no-verbose --tries=1 --spider http://127.0.0.1/ || exit 1
 
 # Labels
 LABEL maintainer="Proxmox Web Client"

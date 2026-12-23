@@ -1,10 +1,13 @@
 import type { ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Coins, LogOut, PauseCircle, SquareTerminal } from 'lucide-react';
+import { Coins, LogOut, PauseCircle, Search } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth-store';
 import { APP_NAME, cn } from '@/lib/utils';
 import { computeLivePoints, formatDuration, formatPoints, useIsAdmin, useMyFleet, useNow } from '@/lib/lab';
+import { BrandMark } from '@/components/brand-mark';
 import { ThemeMenu } from '@/components/theme-menu';
+import { RollingDigits } from '@/components/ui/rolling-value';
+import { openCommandPalette } from '@/lib/ui-store';
 
 export function Masthead({ children }: { children?: ReactNode }) {
   const navigate = useNavigate();
@@ -13,27 +16,26 @@ export function Masthead({ children }: { children?: ReactNode }) {
 
   const tab = ({ isActive }: { isActive: boolean }) =>
     cn(
-      'relative flex h-12 items-center px-3 text-sm font-medium transition-colors',
-      isActive
-        ? 'text-night-ink after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:bg-night-accent'
-        : 'text-night-ink-2 hover:text-night-ink',
+      'relative flex h-12 shrink-0 items-center whitespace-nowrap px-2 text-sm min-[380px]:px-2.5 font-medium transition-colors sm:px-3',
+      isActive ? 'text-night-ink' : 'text-night-ink-2 hover:text-night-ink',
     );
 
   return (
     <header className="night sticky top-0 z-40 bg-night text-night-ink">
-      <div className="mx-auto flex h-12 max-w-6xl items-center gap-2 px-4 sm:px-6">
-        <span className="mr-3 flex items-center gap-2 font-display font-extrabold tracking-tight">
-          <span className="brand-mark h-7 w-7" aria-hidden>
-            <SquareTerminal className="h-5 w-5" />
-          </span>
-          {APP_NAME}
+      <div className="mx-auto flex h-12 max-w-6xl items-center gap-1.5 px-3 sm:gap-2 sm:px-6">
+        <span className="mr-1 flex shrink-0 items-center gap-2 whitespace-nowrap font-display font-extrabold tracking-tight sm:mr-3">
+          <BrandMark />
+          <span className="hidden sm:inline">{APP_NAME}</span>
         </span>
-        <nav className="flex" aria-label="Main">
+        <nav
+          className="tab-rail night-rail flex min-w-0 items-center [--tab-inset:0.5rem] min-[380px]:[--tab-inset:0.625rem] sm:[--tab-inset:0.75rem]"
+          aria-label="Main"
+        >
           <NavLink to="/dashboard" className={tab}>
             Lab
           </NavLink>
           <NavLink to="/exam" className={tab}>
-            Exam mode
+            Exam<span className="hidden sm:inline">&nbsp;mode</span>
           </NavLink>
           {admin.data && (
             <NavLink to="/admin" className={tab}>
@@ -41,17 +43,33 @@ export function Masthead({ children }: { children?: ReactNode }) {
             </NavLink>
           )}
         </nav>
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           {children}
           {!admin.data && username && <StudentPointsChip />}
-          <ThemeMenu />
-          <span className="data hidden text-xs text-night-ink-2 sm:inline">{username}</span>
           <button
+            type="button"
+            onClick={openCommandPalette}
+            aria-label="Quick actions (Command+K or Control+K)"
+            title="Quick actions (⌘K / Ctrl+K)"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-transparent px-2 text-xs text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink md:border-night-line md:bg-night-2 md:px-2.5"
+          >
+            <Search className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="hidden lg:inline">Quick jump</span>
+            <span className="kbd hidden md:inline-flex" aria-hidden>
+              ⌘K
+            </span>
+          </button>
+          <ThemeMenu />
+          <span className="data hidden whitespace-nowrap text-xs text-night-ink-2 md:inline">{username}</span>
+          <button
+            type="button"
             onClick={() => {
               logout();
               navigate('/');
             }}
-            className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink"
+            aria-label="Sign out"
+            title="Sign out"
+            className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control px-2 text-sm text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink sm:px-2.5"
           >
             <LogOut className="h-4 w-4" aria-hidden />
             <span className="hidden sm:inline">Sign out</span>
@@ -72,7 +90,7 @@ function StudentPointsChip() {
   return (
     <span
       className={cn(
-        'data inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium',
+        'data inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-xs font-medium sm:px-2.5',
         live.exhausted
           ? 'border-night-danger bg-night-danger-soft text-night-danger-ink'
           : live.low
@@ -87,9 +105,16 @@ function StudentPointsChip() {
             : `${formatPoints(live.points)} points (${formatDuration(live.balanceSeconds)} VM time) · paused while VMs are stopped`
       }
     >
-      {running > 0 ? <Coins className="h-3.5 w-3.5 text-night-accent" aria-hidden /> : <PauseCircle className="h-3.5 w-3.5 text-night-ink-2" aria-hidden />}
-      <span>{formatPoints(live.points)} pts</span>
-      <span className="hidden text-night-ink-2 md:inline">
+      {running > 0 ? (
+        <Coins className="h-3.5 w-3.5 shrink-0 text-night-accent" aria-hidden />
+      ) : (
+        <PauseCircle className="h-3.5 w-3.5 shrink-0 text-night-ink-2" aria-hidden />
+      )}
+      <span>
+        <RollingDigits value={formatPoints(live.points)} numericKey={live.points} />
+        <span className="max-sm:sr-only"> pts</span>
+      </span>
+      <span className="hidden text-night-ink-2 lg:inline">
         {live.exhausted ? '· empty' : running > 0 ? `· ${formatDuration(live.wallSeconds ?? 0)}` : '· saved'}
       </span>
     </span>

@@ -1,9 +1,13 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Clock, Coins, Loader2, Minus, MonitorPlay, PauseCircle, Play, Plus, Power, Search, Server } from 'lucide-react';
+import { AlertCircle, CalendarClock, CheckCircle2, Circle, Clock, Coins, Loader2, Minus, MonitorPlay, PauseCircle, Play, Plus, Power, Search, Server, X } from 'lucide-react';
 import { Masthead } from '@/components/masthead';
-import { ActionError, ConfirmDialog, MachineActions, MachineStatus } from '@/components/machine';
+import { ActionError, ConfirmDialog, CopyBadge, MachineActions, MachineStatus } from '@/components/machine';
+import { NoteLinks } from '@/components/notes';
+import { notesForPool, useNotes } from '@/lib/notes';
 import { Button } from '@/components/ui/button';
+import { RollingDigits } from '@/components/ui/rolling-value';
+import { cn } from '@/lib/utils';
 import {
   DEFAULT_AUTOSTOP_MIN,
   MAX_AUTOSTOP_MIN,
@@ -21,7 +25,7 @@ import {
   useSchedules,
 } from '@/lib/lab';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { Machine, StudentLabSummary } from '@/types/proxmox';
+import type { CourseNote, Machine, StudentLabSummary } from '@/types/proxmox';
 
 const isUp = (m: Machine) => m.status === 'running' || m.status === 'paused';
 
@@ -35,7 +39,23 @@ export default function Dashboard() {
   );
   const schedules = useSchedules(list.length ? list : undefined);
   const networks = useLabNetworks(list.length ? list : undefined);
+  const notes = useNotes();
   const [filter, setFilter] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  const showSearch = list.length > 4 || ((list.length > 0) && new Set(list.map((m) => m.pool ?? '')).size > 1);
+
+  useEffect(() => {
+    if (!showSearch) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showSearch]);
 
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -57,11 +77,11 @@ export default function Dashboard() {
   return (
     <div className="min-h-screen">
       <Masthead />
-      <main className="mx-auto max-w-6xl px-4 pb-16 pt-8 sm:px-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+      <main className="mx-auto max-w-6xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">Lab environment</h1>
-            <p className="mt-1 text-ink-2">
+            <p className="mt-1 text-sm text-ink-2 sm:text-[0.9375rem]">
               {fleet.isLoading
                 ? 'Loading your labs…'
                 : list.length === 0 && pendingLabs.length > 0
@@ -72,121 +92,159 @@ export default function Dashboard() {
           {list.length > 0 && <LabControls machines={list} pointsExhausted={Boolean(livePoints?.exhausted)} />}
         </div>
 
-        {livePoints && <PointsBanner live={livePoints} />}
-        {list.length > 0 && <AutoStop machines={list} schedules={schedules} />}
+        {(livePoints || list.length > 0) && (
+          <div
+            className={cn(
+              'mt-5 grid divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface shadow-panel',
+              livePoints && list.length > 0 && 'lg:grid-cols-2 lg:divide-x lg:divide-y-0',
+            )}
+          >
+            {livePoints && <PointsBanner live={livePoints} />}
+            {list.length > 0 && <AutoStop machines={list} schedules={schedules} />}
+          </div>
+        )}
 
         {pendingLabs.length > 0 && (
-          <section className="mt-6 space-y-3" aria-label="On-demand labs">
+          <section className="mt-5 space-y-3" aria-label="On-demand labs">
             {pendingLabs.map((lab) => (
-              <OnDemandLabCard key={lab.id} lab={lab} pointsExhausted={Boolean(livePoints?.exhausted)} />
+              <OnDemandLabCard key={lab.id} lab={lab} notes={notesForPool(notes, lab.pool)} now={now} pointsExhausted={Boolean(livePoints?.exhausted)} />
             ))}
           </section>
         )}
 
-        {list.length > 8 && (
-          <div className="relative mt-6 max-w-xs">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
-            <input
-              type="search"
-              className="field pl-9"
-              placeholder="Filter by name, ID or pool"
-              aria-label="Filter machines"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
+        {list.length > 0 && (
+          <div className="mb-3 mt-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <h2 className="text-base font-semibold">Machines</h2>
+            {showSearch && (
+              <div className="relative w-full sm:w-72">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
+                <input
+                  ref={searchRef}
+                  type="search"
+                  className="field h-9 py-0 pl-9 pr-10 [&::-webkit-search-cancel-button]:hidden"
+                  placeholder="Filter by name, ID or pool"
+                  aria-label="Filter machines"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+                {filter ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilter('');
+                      searchRef.current?.focus();
+                    }}
+                    aria-label="Clear machine filter"
+                    className="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden />
+                  </button>
+                ) : (
+                  <span className="kbd pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 sm:inline-flex" aria-hidden>
+                    /
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         {(fleet.isLoading || fleet.isError || list.length > 0 || pendingLabs.length === 0) && (
-        <section className="mt-6 overflow-hidden rounded-lg border border-line bg-surface shadow-panel" aria-label="Machines">
-          {fleet.isLoading ? (
-            <SkeletonRows />
-          ) : fleet.isError ? (
-            <Notice
-              icon={<AlertCircle className="h-5 w-5 text-danger" />}
-              title="Couldn’t load your machines"
-              body={explain(fleet.error)}
-              action={<Button onClick={() => fleet.refetch()}>Try again</Button>}
-            />
-          ) : list.length === 0 ? (
-            <Notice
-              icon={<Server className="h-5 w-5 text-ink-2" />}
-              title="No lab machines yet"
-              body="Your account doesn’t have any labs assigned yet. Ask your instructor to assign a blueprint, then refresh this page."
-            />
-          ) : shown.length === 0 ? (
-            <Notice
-              title="No machines match"
-              body={`Nothing matches “${filter}”.`}
-              action={<Button onClick={() => setFilter('')}>Clear filter</Button>}
-            />
-          ) : (
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2">
-                <tr>
-                  <th scope="col" className="px-4 py-2.5 font-medium sm:px-5">Machine</th>
-                  <th scope="col" className="hidden px-4 py-2.5 font-medium sm:table-cell">Status</th>
-                  <th scope="col" className="hidden px-4 py-2.5 font-medium lg:table-cell">Usage</th>
-                  <th scope="col" className="px-4 py-2.5 sm:px-5">
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              {groups.map(([pool, ms]) => {
-                const net = pool ? networks.data?.[pool] : undefined;
-                const prefix = net?.cidr.split('/')[1] ?? null;
-                const labInfo = pool ? labByPool.get(pool) : undefined;
-                const labCapExhausted =
-                  labInfo?.quota_seconds !== null &&
-                  labInfo?.quota_seconds !== undefined &&
-                  (labInfo.used_seconds ?? 0) >= labInfo.quota_seconds;
-                const blockStart = Boolean(livePoints?.exhausted || labCapExhausted);
-                const blockReason = livePoints?.exhausted
-                  ? '0 points remaining — ask your instructor to add points'
-                  : labCapExhausted
-                    ? 'This lab has reached its allocated point limit'
-                    : undefined;
-                return (
-                  <tbody key={pool} className="divide-y divide-line border-b border-line last:border-b-0">
-                    {(groups.length > 1 || net || labInfo?.quota_points != null) && (
-                      <tr className="bg-canvas">
-                        <th colSpan={4} scope="rowgroup" className="px-4 py-2 text-sm font-semibold sm:px-5">
-                          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-                            <span>
-                              {pool || 'No pool'} <span className="font-normal text-ink-2">· {ms.length}</span>
-                              {labInfo?.quota_points != null && (
-                                <span className={`data ml-2 text-xs font-normal ${labCapExhausted ? 'text-danger' : 'text-ink-2'}`}>
-                                  · lab quota {formatPoints(labInfo.used_points ?? 0)} / {formatPoints(labInfo.quota_points)} pts used
+          <section
+            className={cn('overflow-hidden rounded-lg border border-line bg-surface shadow-panel', list.length === 0 && 'mt-6')}
+            aria-label="Machines"
+          >
+            {fleet.isLoading ? (
+              <SkeletonRows />
+            ) : fleet.isError ? (
+              <Notice
+                icon={<AlertCircle className="h-5 w-5 text-danger" />}
+                title="Couldn’t load your machines"
+                body={explain(fleet.error)}
+                action={<Button onClick={() => fleet.refetch()}>Try again</Button>}
+              />
+            ) : list.length === 0 ? (
+              <Notice
+                icon={<Server className="h-5 w-5 text-ink-2" />}
+                title="No lab machines yet"
+                body="Your account doesn’t have any labs assigned yet. Ask your instructor to assign a blueprint, then refresh this page."
+              />
+            ) : shown.length === 0 ? (
+              <Notice
+                title="No machines match"
+                body={`Nothing matches “${filter}”.`}
+                action={<Button onClick={() => setFilter('')}>Clear filter</Button>}
+              />
+            ) : (
+              <table className="w-full text-left text-sm">
+                <thead className="hidden border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2 sm:table-header-group">
+                  <tr>
+                    <th scope="col" className="px-4 py-2.5 font-medium sm:px-5">Machine</th>
+                    <th scope="col" className="hidden px-4 py-2.5 font-medium sm:table-cell">Status</th>
+                    <th scope="col" className="hidden px-4 py-2.5 font-medium lg:table-cell">Usage</th>
+                    <th scope="col" className="px-4 py-2.5 sm:px-5">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                {groups.map(([pool, ms]) => {
+                  const net = pool ? networks.data?.[pool] : undefined;
+                  const prefix = net?.cidr.split('/')[1] ?? null;
+                  const labInfo = pool ? labByPool.get(pool) : undefined;
+                  const docs = notesForPool(notes, pool);
+                  const labCapExhausted =
+                    labInfo?.quota_seconds !== null &&
+                    labInfo?.quota_seconds !== undefined &&
+                    (labInfo.used_seconds ?? 0) >= labInfo.quota_seconds;
+                  const blockStart = Boolean(livePoints?.exhausted || labCapExhausted);
+                  const blockReason = livePoints?.exhausted
+                    ? '0 points remaining — ask your instructor to add points'
+                    : labCapExhausted
+                      ? 'This lab has reached its allocated point limit'
+                      : undefined;
+                  return (
+                    <tbody key={pool} className="divide-y divide-line border-b border-line last:border-b-0">
+                      {(groups.length > 1 || net || labInfo || docs.length > 0) && (
+                        <tr className="bg-canvas">
+                          <th colSpan={4} scope="rowgroup" className="px-4 py-2.5 text-sm font-semibold sm:px-5">
+                            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                              <span>
+                                {labInfo?.blueprint_name ?? (pool || 'No pool')}
+                                {labInfo && <span className="data ml-2 text-xs font-normal text-ink-2">{pool}</span>}
+                                {labInfo?.quota_points != null && (
+                                  <span className={`data ml-2 text-xs font-normal ${labCapExhausted ? 'text-danger' : 'text-ink-2'}`}>
+                                    lab quota {formatPoints(labInfo.used_points ?? 0)} / {formatPoints(labInfo.quota_points)} pts used
+                                  </span>
+                                )}
+                              </span>
+                              {net && (
+                                <span className="data text-xs font-normal text-ink-2">
+                                  {net.cidr} · {net.domain}
+                                  {net.gateway && ` · gw ${net.gateway}`}
                                 </span>
                               )}
-                            </span>
-                            {net && (
-                              <span className="data text-xs font-normal text-ink-2">
-                                {net.cidr} · {net.domain}
-                                {net.gateway && ` · gw ${net.gateway}`}
-                              </span>
-                            )}
-                          </div>
-                        </th>
-                      </tr>
-                    )}
-                    {ms.map((m) => (
-                      <MachineRow
-                        key={m.id}
-                        m={m}
-                        ip={net?.machines[m.name] ?? null}
-                        prefix={prefix}
-                        domain={net?.domain ?? null}
-                        startDisabled={blockStart}
-                        startDisabledReason={blockReason}
-                      />
-                    ))}
-                  </tbody>
-                );
-              })}
-            </table>
-          )}
-        </section>
+                            </div>
+                            <NoteLinks notes={docs} className="mt-2" />
+                          </th>
+                        </tr>
+                      )}
+                      {ms.map((m) => (
+                        <MachineRow
+                          key={m.id}
+                          m={m}
+                          ip={net?.machines[m.name] ?? null}
+                          prefix={prefix}
+                          domain={net?.domain ?? null}
+                          startDisabled={blockStart}
+                          startDisabledReason={blockReason}
+                        />
+                      ))}
+                    </tbody>
+                  );
+                })}
+              </table>
+            )}
+          </section>
         )}
       </main>
     </div>
@@ -195,56 +253,79 @@ export default function Dashboard() {
 
 function PointsBanner({ live }: { live: NonNullable<ReturnType<typeof computeLivePoints>> }) {
   const toneClass = live.exhausted
-    ? 'border-danger bg-danger-soft text-danger'
+    ? 'bg-danger-soft text-danger'
     : live.low
-      ? 'border-warn bg-warn-soft'
-      : 'border-line bg-surface';
+      ? 'bg-warn-soft'
+      : '';
 
   return (
-    <div className={`mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-4 py-3 text-sm sm:px-5 ${toneClass}`}>
-      <span className="flex items-center gap-2 font-medium">
-        {live.runningVms > 0 ? (
-          <Coins className={`h-4 w-4 ${live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-accent'}`} aria-hidden />
-        ) : (
-          <PauseCircle className={`h-4 w-4 ${live.exhausted ? 'text-danger' : 'text-ok'}`} aria-hidden />
-        )}
-        Points
-      </span>
-
-      <span className="data font-semibold">
-        {formatPoints(live.points)} pts
-        <span className={`font-normal ${live.exhausted ? 'text-danger' : 'text-ink-2'}`}>
-          {' '}
-          ({formatDuration(live.balanceSeconds)} VM time · 1 pt = 15 min)
+    <div className={cn('px-4 py-3 text-sm sm:px-5', toneClass)}>
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-4">
+        <span className="flex items-center gap-2 font-medium">
+          {live.runningVms > 0 ? (
+            <Coins className={`h-4 w-4 ${live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-accent-ink'}`} aria-hidden />
+          ) : (
+            <PauseCircle className={`h-4 w-4 ${live.exhausted ? 'text-danger' : 'text-ok'}`} aria-hidden />
+          )}
+          Points
         </span>
-      </span>
 
-      <span className={`flex-1 ${live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-ink-2'}`}>
+        <span className="data font-semibold">
+          <RollingDigits value={formatPoints(live.points)} numericKey={live.points} /> pts
+          <span className={`font-normal ${live.exhausted ? 'text-danger' : 'text-ink-2'}`}>
+            {' '}
+            ({formatDuration(live.balanceSeconds)} VM time · 1 pt = 15 min)
+          </span>
+        </span>
+      </div>
+
+      <p className={`mt-1 ${live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-ink-2'}`}>
         {live.exhausted ? (
           'Out of points — running machines shut down automatically. Ask your instructor to add points.'
         ) : live.runningVms > 0 ? (
           <>
             Burning <strong className="data font-medium text-ink">{live.burnPointsPerHour} pts/hr</strong> across {live.runningVms} running{' '}
-            {live.runningVms === 1 ? 'VM' : 'VMs'} (<strong className="data font-medium text-ink">{formatClock(live.wallSeconds ?? 0)}</strong>{' '}
+            {live.runningVms === 1 ? 'VM' : 'VMs'} (
+            <strong className="data font-medium text-ink">
+              {(live.wallSeconds ?? 0) >= 86_400 ? (
+                formatDuration(live.wallSeconds ?? 0)
+              ) : (
+                <RollingDigits value={formatClock(live.wallSeconds ?? 0)} numericKey={live.wallSeconds ?? 0} />
+              )}
+            </strong>{' '}
             left at current usage). Stop unused VMs to save points.
           </>
         ) : (
           'Paused — all VMs are stopped, saving your points and remaining lab time.'
         )}
-      </span>
+      </p>
     </div>
   );
 }
 
-function OnDemandLabCard({ lab, pointsExhausted }: { lab: StudentLabSummary; pointsExhausted: boolean }) {
+function OnDemandLabCard({
+  lab,
+  notes,
+  now,
+  pointsExhausted,
+}: {
+  lab: StudentLabSummary;
+  notes: CourseNote[];
+  now: number;
+  pointsExhausted: boolean;
+}) {
   const qc = useQueryClient();
   const launch = useMutation({
     mutationFn: () => proxmoxApi.launchLab(lab.id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['machines'] }),
   });
 
+  const labEnded = Boolean(lab.ends_at && Date.parse(lab.ends_at) <= now);
+  const endDateLabel = lab.ends_at
+    ? new Date(lab.ends_at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+    : null;
   const labCapExhausted = lab.quota_seconds != null && (lab.used_seconds ?? 0) >= lab.quota_seconds;
-  const blockedByPoints = pointsExhausted || labCapExhausted;
+  const blockedByPoints = pointsExhausted || labCapExhausted || labEnded;
   const busy = launch.isPending || lab.status === 'provisioning' || lab.status === 'waiting_for_node' || lab.status === 'reclaiming';
   const statusMsg =
     lab.status === 'waiting_for_node'
@@ -257,11 +338,21 @@ function OnDemandLabCard({ lab, pointsExhausted }: { lab: StudentLabSummary; poi
 
   return (
     <div className="rounded-lg border border-line bg-surface p-4 shadow-panel sm:px-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
         <div className="space-y-1">
-          <div className="flex flex-wrap items-baseline gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">{lab.blueprint_name}</h2>
             <span className="data text-xs text-ink-2">{lab.pool}</span>
+            {endDateLabel && (
+              <span
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium ${
+                  labEnded ? 'bg-danger-soft text-danger' : 'bg-surface-2 text-ink-2'
+                }`}
+              >
+                <CalendarClock className="h-3 w-3" aria-hidden />
+                {labEnded ? `Ended ${endDateLabel}` : `Ends ${endDateLabel}`}
+              </span>
+            )}
           </div>
           <p className="data text-xs text-ink-2">
             {lab.network.cidr} · {lab.network.domain}
@@ -280,13 +371,16 @@ function OnDemandLabCard({ lab, pointsExhausted }: { lab: StudentLabSummary; poi
 
         <Button
           variant="primary"
+          className="w-full sm:w-auto"
           disabled={busy || blockedByPoints}
           title={
-            pointsExhausted
-              ? '0 points remaining — ask your instructor to add points'
-              : labCapExhausted
-                ? 'This lab has reached its allocated point limit'
-                : undefined
+            labEnded
+              ? `This assignment ended on ${endDateLabel} — ask your instructor to extend it`
+              : pointsExhausted
+                ? '0 points remaining — ask your instructor to add points'
+                : labCapExhausted
+                  ? 'This lab has reached its allocated point limit'
+                  : undefined
           }
           onClick={() => launch.mutate()}
         >
@@ -301,18 +395,97 @@ function OnDemandLabCard({ lab, pointsExhausted }: { lab: StudentLabSummary; poi
         </Button>
       </div>
 
-      {statusMsg && (
-        <p className="mt-3 flex items-center gap-2 text-sm text-ink-2">
-          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" aria-hidden />
-          {statusMsg}
-        </p>
+      <NoteLinks notes={notes} className="mt-3 border-t border-line pt-3" />
+
+      {labEnded && (
+        <div role="alert" className="mt-3 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+          <span>This lab assignment ended on <strong>{endDateLabel}</strong>. Ask your instructor to extend or clear its end date.</span>
+        </div>
+      )}
+      {(lab.status === 'waiting_for_node' || lab.status === 'provisioning' || launch.isPending) ? (
+        <ProvisioningSteps
+          status={lab.status === 'waiting_for_node' ? 'waiting_for_node' : 'provisioning'}
+          machineCount={lab.planned_machines.length}
+          nodeName={lab.node_name}
+        />
+      ) : (
+        statusMsg && (
+          <p className="mt-3 flex items-center gap-2 text-sm text-ink-2">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent-ink" aria-hidden />
+            {statusMsg}
+          </p>
+        )
       )}
       {(launch.isError || (lab.status === 'failed' && lab.launch_error)) && (
-        <p role="alert" className="mt-3 text-sm text-danger">
-          {launch.isError ? explain(launch.error) : lab.launch_error}
-        </p>
+        <div role="alert" className="mt-3 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+          <span>{launch.isError ? explain(launch.error) : lab.launch_error}</span>
+        </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Progressive 3-stage provisioning checklist (adapted from 21ar/open-ui snippets/128 Finma Generating Checklist).
+ */
+export function ProvisioningSteps({
+  status,
+  machineCount,
+  nodeName,
+  tone = 'day',
+}: {
+  status: 'waiting_for_node' | 'provisioning';
+  machineCount: number;
+  nodeName?: string | null;
+  tone?: 'day' | 'night';
+}) {
+  const night = tone === 'night';
+  const activeStep = status === 'waiting_for_node' ? 0 : 1;
+  const steps = [
+    {
+      label:
+        status === 'waiting_for_node'
+          ? 'Waking standby Proxmox lab server (usually 2–3 min)…'
+          : `Allocated lab host${nodeName ? ` (${nodeName})` : ''}`,
+    },
+    {
+      label:
+        activeStep === 1
+          ? `Creating isolated SDN VNet & cloning ${machineCount} ${machineCount === 1 ? 'machine' : 'machines'} (15–30s)…`
+          : 'Create isolated SDN VNet & linked clones',
+    },
+    { label: 'Verify snapshot & hand over console access' },
+  ];
+
+  return (
+    <ol
+      aria-live="polite"
+      className={cn(
+        'mt-4 space-y-1.5 border-t pt-3.5 text-xs sm:text-sm',
+        night ? 'border-night-line text-night-ink-2' : 'border-line text-ink-2',
+      )}
+    >
+      {steps.map((s, idx) => {
+        const done = idx < activeStep;
+        const current = idx === activeStep;
+        return (
+          <li key={idx} className="flex items-center gap-2">
+            {done ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-ok motion-safe:animate-check-pop" aria-hidden />
+            ) : current ? (
+              <Loader2 className={cn('h-4 w-4 shrink-0 animate-spin', night ? 'text-night-accent' : 'text-accent-ink')} aria-hidden />
+            ) : (
+              <Circle className="h-3.5 w-3.5 shrink-0 opacity-45" aria-hidden />
+            )}
+            <span className={cn(done && (night ? 'text-night-ink' : 'text-ink'), current && cn('font-medium', night ? 'text-night-ink' : 'text-ink'))}>
+              {s.label}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -333,22 +506,19 @@ function MachineRow({
 }) {
   const act = useMachineAction(m);
   const up = isUp(m);
+  const cpuPct = Math.min(100, Math.round((m.cpu ?? 0) * 100));
+  const memPct = m.maxmem ? Math.min(100, Math.round(((m.mem ?? 0) / m.maxmem) * 100)) : 0;
   return (
     <>
-      <tr className="align-middle">
-        <td className="px-4 py-3 sm:px-5">
-          <div className="flex flex-wrap items-baseline gap-x-2">
+      <tr className="align-middle transition-colors hover:bg-surface-2/40">
+        <td className="min-w-0 py-3 pl-3.5 pr-2 sm:px-5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-medium">{m.name}</span>
-            {ip && (
-              <span className="data text-xs text-ink-2">
-                {ip}
-                {prefix ? `/${prefix}` : ''}
-              </span>
-            )}
+            {ip && <CopyBadge value={ip} display={`${ip}${prefix ? `/${prefix}` : ''}`} />}
           </div>
           <div className="data mt-0.5 text-xs text-ink-2">
             {m.type === 'qemu' ? 'VM' : 'CT'} {m.vmid} · {m.node}
-            {domain && ` · ${m.name}.${domain}`}
+            {domain && <span className="hidden sm:inline"> · {m.name}.{domain}</span>}
           </div>
           <MachineStatus m={m} pending={act.pending} className="mt-1 text-xs text-ink-2 sm:hidden" />
         </td>
@@ -357,22 +527,37 @@ function MachineRow({
         </td>
         <td className="data hidden px-4 py-3 text-xs text-ink-2 lg:table-cell">
           {up ? (
-            <>
-              CPU {Math.round((m.cpu ?? 0) * 100)}% of {m.maxcpu} · {formatBytes(m.mem)} / {formatBytes(m.maxmem)}
-              <br />
-              Up {formatDuration(m.uptime ?? 0)}
-            </>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span>
+                  CPU {cpuPct}% of {m.maxcpu} · {formatBytes(m.mem)} / {formatBytes(m.maxmem)}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center gap-1.5" title={`Memory ${memPct}%`}>
+                  <span className="h-1.5 w-16 overflow-hidden rounded-full bg-surface-2" aria-hidden>
+                    <span
+                      className={cn('block h-full transition-[width] duration-200', memPct > 85 ? 'bg-danger' : 'bg-accent')}
+                      style={{ width: `${memPct}%` }}
+                    />
+                  </span>
+                </span>
+                <span>Up {formatDuration(m.uptime ?? 0)}</span>
+              </div>
+            </div>
           ) : (
             '—'
           )}
         </td>
-        <td className="px-4 py-3 sm:px-5">
-          <div className="flex items-center justify-end gap-1.5">
+        <td className="whitespace-nowrap py-3 pl-1 pr-3 sm:px-5">
+          <div className="flex items-center justify-end gap-1.5 [@media(pointer:coarse)]:[&_button]:max-sm:h-9 [@media(pointer:coarse)]:[&_button]:max-sm:min-w-9">
             <Button
               size="sm"
               variant="primary"
+              className="max-sm:w-9 max-sm:px-0"
               disabled={!up}
-              title={up ? undefined : 'Start the machine to open its console'}
+              aria-label={`Open console for ${m.name}`}
+              title={up ? `Open console for ${m.name}` : 'Start the machine to open its console'}
               onClick={() => openConsoleWindow(m)}
             >
               <MonitorPlay />
@@ -425,8 +610,8 @@ function LabControls({ machines, pointsExhausted }: { machines: Machine[]; point
   });
 
   return (
-    <div className="flex flex-col items-end gap-2">
-      <div className="flex gap-2">
+    <div className="flex flex-col gap-2 sm:items-end">
+      <div className="grid grid-cols-2 gap-2 sm:flex">
         <Button
           disabled={bulk.isPending || stopped.length === 0 || pointsExhausted}
           title={pointsExhausted ? '0 points remaining — ask your instructor to add points' : undefined}
@@ -482,6 +667,7 @@ function AutoStop({ machines, schedules }: { machines: Machine[]; schedules: Ret
   const unavailable = schedules.isError || (schedules.data && !schedules.data.enabled);
 
   let body: ReactNode;
+  let control: ReactNode = null;
   if (unavailable) {
     body = <span className="text-ink-2">Off on this server. Machines keep running until you shut them down.</span>;
   } else if (running.length === 0) {
@@ -491,59 +677,67 @@ function AutoStop({ machines, schedules }: { machines: Machine[]; schedules: Ret
       </span>
     );
   } else if (!deadline) {
-    body = (
-      <>
-        <span className="flex-1">Running machines won’t stop on their own.</span>
-        <Button size="sm" disabled={set.isPending} onClick={() => set.mutate(DEFAULT_AUTOSTOP_MIN)}>
-          Stop after {DEFAULT_AUTOSTOP_MIN / 60} h
-        </Button>
-      </>
+    body = 'Running machines won’t stop on their own.';
+    control = (
+      <Button size="sm" disabled={set.isPending} onClick={() => set.mutate(DEFAULT_AUTOSTOP_MIN)}>
+        Stop after {DEFAULT_AUTOSTOP_MIN / 60} h
+      </Button>
     );
   } else {
     body = (
       <>
-        <span className="flex-1">
-          Running machines shut down in <strong className="font-semibold tabular-nums">{formatDuration(remainingMin * 60)}</strong>
-          <span className="text-ink-2"> · at {deadline.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-        </span>
-        <div className="flex items-center gap-1" role="group" aria-label="Adjust auto-stop">
-          <Button
-            size="sm"
-            disabled={set.isPending || remainingMin <= STEP_MIN}
-            onClick={() => set.mutate(clamp(remainingMin - STEP_MIN))}
-            aria-label={`Shut down ${STEP_MIN} minutes sooner`}
-          >
-            <Minus /> {STEP_MIN} min
-          </Button>
-          <Button
-            size="sm"
-            disabled={set.isPending || remainingMin >= MAX_AUTOSTOP_MIN}
-            onClick={() => set.mutate(clamp(remainingMin + STEP_MIN))}
-            aria-label={`Keep running ${STEP_MIN} minutes longer`}
-          >
-            <Plus /> {STEP_MIN} min
-          </Button>
-        </div>
+        Running machines shut down in{' '}
+        <strong className="font-semibold text-ink">
+          <RollingDigits value={formatDuration(remainingMin * 60)} numericKey={remainingMin} />
+        </strong>
+        <span className="text-ink-2"> · at {deadline.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
       </>
+    );
+    control = (
+      <div
+        className="inline-flex h-8 shrink-0 items-stretch divide-x divide-line overflow-hidden rounded-control border border-field-line bg-surface shadow-sm"
+        role="group"
+        aria-label="Adjust auto-stop"
+      >
+        <button
+          type="button"
+          disabled={set.isPending || remainingMin <= STEP_MIN}
+          onClick={() => set.mutate(clamp(remainingMin - STEP_MIN))}
+          aria-label={`Shut down ${STEP_MIN} minutes sooner`}
+          title={`−${STEP_MIN} minutes`}
+          className="inline-flex items-center gap-1 px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 motion-safe:active:scale-[0.97] disabled:pointer-events-none disabled:opacity-45"
+        >
+          <Minus className="h-3.5 w-3.5" aria-hidden /> {STEP_MIN}m
+        </button>
+        <button
+          type="button"
+          disabled={set.isPending || remainingMin >= MAX_AUTOSTOP_MIN}
+          onClick={() => set.mutate(clamp(remainingMin + STEP_MIN))}
+          aria-label={`Keep running ${STEP_MIN} minutes longer`}
+          title={`+${STEP_MIN} minutes`}
+          className="inline-flex items-center gap-1 px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 motion-safe:active:scale-[0.97] disabled:pointer-events-none disabled:opacity-45"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden /> {STEP_MIN}m
+        </button>
+      </div>
     );
   }
 
   const soon = deadline && running.length > 0 && remainingMin <= 15;
   return (
-    <div
-      className={`mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-4 py-3 text-sm sm:px-5 ${
-        soon ? 'border-warn bg-warn-soft' : 'border-line bg-surface'
-      }`}
-    >
-      <span className="flex items-center gap-2 font-medium">
-        <Clock className={`h-4 w-4 ${soon ? 'text-warn-ink' : 'text-ink-2'}`} aria-hidden />
-        Auto-stop
-      </span>
-      {body}
-      {set.isError && (
-        <span className="w-full text-danger" role="alert">
-          {explain(set.error)}
+    <div className={cn('px-4 py-3 text-sm sm:px-5', soon && 'bg-warn-soft')}>
+      <div className="flex min-h-8 items-center justify-between gap-4">
+        <span className="flex items-center gap-2 font-medium">
+          <Clock className={`h-4 w-4 ${soon ? 'text-warn-ink' : 'text-ink-2'}`} aria-hidden />
+          Auto-stop
         </span>
+        {control}
+      </div>
+      <p className="mt-1 text-ink-2">{body}</p>
+      {set.isError && (
+        <p className="mt-1 text-danger" role="alert">
+          {explain(set.error)}
+        </p>
       )}
     </div>
   );
