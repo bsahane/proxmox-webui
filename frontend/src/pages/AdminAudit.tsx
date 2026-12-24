@@ -59,6 +59,7 @@ const ACTIONS: Record<string, string> = {
   'whatsapp.cancel': 'Stopped a WhatsApp message',
   'whatsapp.retry': 'Retried a WhatsApp message',
   'desk.settings': 'Changed the enquiry desk',
+  'desk.study': 'Changed course help for students',
   'desk.ai': 'Changed the desk’s AI provider',
   'desk.reply': 'Replied from the desk',
   'desk.auto': 'AI replied by itself',

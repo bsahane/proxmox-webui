@@ -588,10 +588,17 @@ export interface AiProviderInput {
   models: Record<string, string>;
 }
 
+/** Answers to students' questions about the course subject. */
+export interface StudyHelp {
+  mode: 'off' | 'draft' | 'auto';
+  rules: string;
+}
+
 export interface DeskState {
   on: boolean; // at least one number is on the desk
   facts: string;
   aiReady: boolean;
+  study: StudyHelp;
   questionTypes: { id: string; label: string }[];
   provider: string; // the one in use
   providers: AiProvider[];

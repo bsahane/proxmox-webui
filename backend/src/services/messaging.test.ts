@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { z } from 'zod/v4';
 import { closePool, initDatabase, query } from '../database/index.js';
 import { gatewayUrl, sendOutcome, timedOut, type SendResult } from './openwa.js';
-import { chatMessages, clearChat, draftWaiting, listChats, readRow, reply, storeMessage, takeDraft, unsupported, updateChat, type DraftReply } from './desk.js';
+import { chatMessages, clearChat, draftWaiting, listChats, readRow, reply, storeMessage, studyProblem, takeDraft, unsupported, updateChat, type DraftReply } from './desk.js';
 import { askAi, explainAi, listModels, modelFor, type AiTarget } from './ai.js';
 import { aiTarget } from '../routes/messaging.js';
 import { encryptSecret } from '../utils/crypto.js';
@@ -193,7 +193,7 @@ test('the desk drafts once per message and sends only what an admin approves for
       asked++;
       assert.equal(facts, 'RHCSA costs 1');
       assert.match(talk, /RHCSA fees\?/);
-      return { reply: ' It costs 1. ', check_reason: '', lead: { name: '', course: 'RHCSA', note: '' } };
+      return { reply: ' It costs 1. ', check_reason: '', study: false, lead: { name: '', course: 'RHCSA', note: '' } };
     };
     await draftWaiting(ask);
     assert.equal(asked, 0); // AI is off for this number
@@ -298,7 +298,7 @@ test('a reply that states a number or link missing from the class details is cau
 });
 
 test('auto-send answers only new, covered questions, and stops when a person steps in', async () => {
-  const before = { waNumbers: settings().waNumbers, deskFacts: settings().deskFacts };
+  const before = { waNumbers: settings().waNumbers, deskFacts: settings().deskFacts, study: settings().study };
   const S = 'msgtest-desk';
   const use = (autoSince: number) => saveSettings({ waNumbers: { [S]: { deskSince: 1, ai: true, autoSince } } });
   let n = 0;
@@ -313,7 +313,7 @@ test('auto-send answers only new, covered questions, and stops when a person ste
   let onRefresh = async () => {};
   const run = () =>
     draftWaiting(
-      async (_f, _t, byItself) => ((told = byItself), { reply: 'It costs 15000.', check_reason: '', lead: { name: '', course: '', note: '' }, ...answer }),
+      async (_f, _t, byItself) => ((told = byItself), { reply: 'It costs 15000.', check_reason: '', study: false, lead: { name: '', course: '', note: '' }, ...answer }),
       async (_n, to, text) => (sent.push(`${to[11]} ${text}`), result.kind === 'sent' ? { kind: 'sent', messageId: `ai${++n}` } : result),
       () => onRefresh(),
     );
@@ -360,6 +360,25 @@ test('auto-send answers only new, covered questions, and stops when a person ste
     await say('5', 16);
     await run();
     assert.equal(sent.at(-1), '5 It costs 15000.');
+
+    // Course answers: only for saved students, and only as far as the admin allows.
+    const student = 'msgtest-study@pve';
+    await query(`INSERT INTO student_contacts (userid, phone, updated_by) VALUES ($1, '919800000107', 'test') ON CONFLICT (userid) DO UPDATE SET phone = EXCLUDED.phone`, [student]);
+    const course = async (mode: 'off' | 'draft' | 'auto', who: string, secondsAgo: number) => {
+      await saveSettings({ study: { mode, rules: 'RHCSA' } });
+      await say(who, secondsAgo);
+      await query(`UPDATE desk_chats SET phone = split_part(wa_chat, '@', 1) WHERE session_id = $1`, [S]); // fetching does this
+      const was = sent.length;
+      await run();
+      return [sent.length - was, (await chat(who)).check_reason];
+    };
+    answer = { study: true, reply: 'Run lvextend -r -L +5G /dev/vg0/lv0, then check httpd.conf.' };
+    assert.match((await course('off', '7', 45))[1] as string, /number 5 /);
+    assert.match((await course('draft', '7', 40))[1] as string, /^Course answers wait/);
+    assert.match((await course('auto', '8', 40))[1] as string, /number 5 /); // not a student
+    assert.deepEqual(await course('auto', '7', 35), [1, null]);
+    answer = {};
+    await query(`DELETE FROM student_contacts WHERE userid = $1`, [student]);
 
     result = { kind: 'wait', seconds: 10, reason: 'Busy.' };
     await say('6');
@@ -441,4 +460,9 @@ test('each question type gets its own model, and sorting happens only when it ca
   } finally {
     await new Promise((done) => server.close(done));
   }
+});
+
+test('a course answer may hold any command, but not money, promises or unknown links', () => {
+  for (const ok of ['Use chmod 640 file, then ls -l.', 'Edit /etc/chrony.conf and add server 192.168.1.1', 'Mount it with mount -o rsize=8192']) assert.equal(studyProblem(ok, 'RHCSA 15,000'), null, ok);
+  for (const bad of ['The fee is 9000', 'Only Rs 500 more', 'Read https://evil.example/x', 'फीस 9000 है']) assert.ok(studyProblem(bad, 'RHCSA 15,000'), bad);
 });

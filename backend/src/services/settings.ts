@@ -71,6 +71,12 @@ export interface NumberUse {
   autoSince?: number; // epoch ms the AI was allowed to send by itself; only newer messages get that. 0 = an admin sends
 }
 
+/** Answers to students' questions about the course subject. auto = sent without an admin, on numbers that allow that. */
+export interface StudyHelp {
+  mode: 'off' | 'draft' | 'auto';
+  rules: string; // the courses it may help with, and how
+}
+
 export interface Settings {
   host: string; // empty until first-run setup (or PROXMOX_HOST) sets it
   port: number;
@@ -82,6 +88,7 @@ export interface Settings {
   openwaKeyEnc: string; // encryptSecret(); never sent to a browser
   waNumbers: Record<string, NumberUse>; // by OpenWA session id
   deskFacts: string; // what the AI may tell people about the classes
+  study: StudyHelp;
   aiProvider: ProviderId; // the one in use
   ai: Partial<Record<ProviderId, { keyEnc: string; model: string; url: string; models?: ModelByType }>>; // keyEnc: encryptSecret()
 }
@@ -98,6 +105,7 @@ let current: Settings = {
   openwaKeyEnc: encryptSecret(config.openwa.apiKey),
   waNumbers: {},
   deskFacts: '',
+  study: { mode: 'off', rules: '' },
   aiProvider: 'anthropic',
   ai: {},
 };

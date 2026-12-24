@@ -199,7 +199,7 @@ function Uses({ n }: { n: WhatsAppNumber & NumberUse }) {
         open={confirm}
         onOpenChange={setConfirm}
         title={`Let AI answer on “${n.name}” by itself?`}
-        body="New questions that your class details fully answer get a reply without you reading it first. Anything else waits on the Desk. In a chat where you or someone else has replied, the AI only drafts until you hand it back. One person gets at most 10 automatic replies in 24 hours."
+        body="New questions that your class details fully answer get a reply without you reading it first. So do students’ course questions, if you allow that on the Desk. Anything else waits on the Desk. In a chat where you or someone else has replied, the AI only drafts until you hand it back. One person gets at most 10 automatic replies in 24 hours."
         confirmLabel="Send automatically"
         onConfirm={() => change.mutate({ auto: true })}
       />

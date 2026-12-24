@@ -8,7 +8,7 @@ import { plural, useWhatsApp } from '@/lib/updates';
 import { cn } from '@/lib/utils';
 import { Alert, Loading } from '@/pages/Admin';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { AiProvider, DeskChat, DeskState } from '@/types/proxmox';
+import type { AiProvider, DeskChat, DeskState, StudyHelp } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
@@ -101,6 +101,7 @@ export default function AdminDesk() {
         </section>
       )}
       <ClassDetails saved={facts} />
+      <CourseHelp saved={desk.data.study} autoNumbers={auto} />
       <AiSettings desk={desk.data} />
     </div>
   );
@@ -290,7 +291,7 @@ function ClassDetails({ saved }: { saved: string }) {
             What the AI may tell people
           </label>
           <textarea id="desk-facts" className="field min-h-48 py-2" rows={10} maxLength={20000} placeholder={EXAMPLE} value={facts} onChange={(e) => setFacts(e.target.value)} />
-          <p className="mt-2 max-w-prose text-sm text-ink-2">Drafts use only what you write here. For anything missing, the draft says you will confirm it.</p>
+          <p className="mt-2 max-w-prose text-sm text-ink-2">About the class, drafts use only what you write here. For anything missing, the draft says you will confirm it.</p>
         </div>
         {save.isError && <Alert>{explain(save.error)}</Alert>}
         <div className="flex items-center gap-2">
@@ -298,6 +299,71 @@ function ClassDetails({ saved }: { saved: string }) {
             {save.isPending && <Loader2 className="animate-spin" />} Save details
           </Button>
           {save.isSuccess && facts.trim() === saved && (
+            <p role="status" className="text-sm text-ok">
+              Saved
+            </p>
+          )}
+        </div>
+      </form>
+    </details>
+  );
+}
+
+const STUDY_MODES = [
+  { id: 'off', label: 'Off', text: 'Course questions wait for you.' },
+  { id: 'draft', label: 'Draft an answer for me', text: 'You read it and press Send.' },
+  { id: 'auto', label: 'Answer automatically', text: 'Only on numbers that send AI replies automatically. On others, you press Send.' },
+] as const;
+
+const STUDY_EXAMPLE = `Help with: RHCSA and RHCE topics (users, permissions, LVM, SELinux, systemd, networking, Ansible)
+Teach on: RHEL 10
+For practice exam tasks: give a hint and the man page to read, not the full solution
+Don't help with: other subjects, other people's servers`;
+
+function CourseHelp({ saved, autoNumbers }: { saved: StudyHelp; autoNumbers: string[] }) {
+  const qc = useQueryClient();
+  const [mode, setMode] = useState(saved.mode);
+  const [rules, setRules] = useState(saved.rules);
+  const save = useMutation({ mutationFn: () => proxmoxApi.saveStudyHelp({ mode, rules }), onSuccess: () => qc.invalidateQueries({ queryKey: ['desk'] }) });
+  const isSaved = mode === saved.mode && rules.trim() === saved.rules;
+  return (
+    <details className={cn(panel, 'group')}>
+      {fold(`Course help for students: ${STUDY_MODES.find((m) => m.id === saved.mode)?.label.toLowerCase()}`)}
+      <form
+        className="space-y-5 border-t border-line px-4 py-4 sm:px-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <fieldset className="space-y-2">
+          <legend className="field-label">When a student asks about the course subject</legend>
+          {STUDY_MODES.map((m) => (
+            <label key={m.id} className="flex cursor-pointer items-start gap-2 text-sm">
+              <input type="radio" name="study-mode" className="mt-1" checked={mode === m.id} onChange={() => setMode(m.id)} />
+              <span>
+                <span className="block font-medium">{m.label}</span>
+                <span className="text-ink-2">{m.text}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        {mode === 'auto' && autoNumbers.length === 0 && <p className="text-sm text-warn-ink">No number sends AI replies automatically yet, so these answers will wait for you.</p>}
+        <div>
+          <label htmlFor="study-rules" className="field-label">
+            Courses and rules
+          </label>
+          <textarea id="study-rules" className="field min-h-32 py-2" rows={6} maxLength={20000} required={mode !== 'off'} placeholder={STUDY_EXAMPLE} value={rules} onChange={(e) => setRules(e.target.value)} />
+          <p className="mt-2 max-w-prose text-sm text-ink-2">
+            Only people whose WhatsApp number is saved under Students get course help. These answers come from the AI’s own knowledge, so they can be wrong. To stop it for one student, press “Stop drafting here” in their chat.
+          </p>
+        </div>
+        {save.isError && <Alert>{explain(save.error)}</Alert>}
+        <div className="flex items-center gap-2">
+          <Button type="submit" variant="primary" disabled={save.isPending}>
+            {save.isPending && <Loader2 className="animate-spin" />} Save course help
+          </Button>
+          {save.isSuccess && isSaved && (
             <p role="status" className="text-sm text-ok">
               Saved
             </p>

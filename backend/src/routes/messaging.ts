@@ -220,13 +220,13 @@ adminMessagingRouter.post('/whatsapp/messages/:id/retry', wrap(async (req, res) 
 /* ── Enquiry desk ── */
 
 adminMessagingRouter.get('/desk', wrap(async (_req, res) => {
-  const { deskFacts, aiProvider, ai } = settings();
+  const { deskFacts, study, aiProvider, ai } = settings();
   const providers = (Object.keys(PROVIDERS) as ProviderId[]).map((id) => {
     const { model, url } = savedAi(id);
     return { id, label: PROVIDERS[id].label, model, url: PROVIDERS[id].url ? '' : url, keySaved: Boolean(ai[id]?.keyEnc), models: ai[id]?.models ?? {} };
   });
   const questionTypes = Object.entries(QUESTION_TYPES).map(([id, { label }]) => ({ id, label }));
-  res.json({ questionTypes, on: deskNumbers().length > 0, facts: deskFacts, aiReady: activeAi() !== null, provider: aiProvider, providers, error: deskError(), chats: await listChats() });
+  res.json({ study, questionTypes, on: deskNumbers().length > 0, facts: deskFacts, aiReady: activeAi() !== null, provider: aiProvider, providers, error: deskError(), chats: await listChats() });
 }));
 
 adminMessagingRouter.put('/desk', wrap(async (req, res) => {
@@ -235,6 +235,17 @@ adminMessagingRouter.put('/desk', wrap(async (req, res) => {
   if (facts.length > MAX_FACTS) return reply(res, 400, `Keep the class details under ${MAX_FACTS.toLocaleString('en')} characters.`);
   await saveSettings({ deskFacts: facts.trim() });
   await audit(res.locals.admin, 'desk.settings', null);
+  res.status(204).end();
+}));
+
+/** Whether the AI may answer students' questions about the course subject, and within which rules. */
+adminMessagingRouter.put('/desk/study', wrap(async (req, res) => {
+  const { mode, rules } = req.body ?? {};
+  if (!['off', 'draft', 'auto'].includes(mode) || typeof rules !== 'string') return reply(res, 400, 'Pick how course questions are answered.');
+  if (rules.length > MAX_FACTS) return reply(res, 400, `Keep the rules under ${MAX_FACTS.toLocaleString('en')} characters.`);
+  if (mode !== 'off' && !rules.trim()) return reply(res, 400, 'Write which courses the AI may help with.');
+  await saveSettings({ study: { mode, rules: rules.trim() } });
+  await audit(res.locals.admin, 'desk.study', null, { mode });
   res.status(204).end();
 }));
 
