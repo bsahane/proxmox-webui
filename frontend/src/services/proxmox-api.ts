@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
-import type { AdminPost, Audience, AiProviderInput, DeskMessage, NumberUse, DeskState, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
+import type { AdminPost, Audience, AiProviderInput, DeskMessage, NumberUse, DeskState, StudyHelp, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
 import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, TemplateSource, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
@@ -552,6 +552,10 @@ export const proxmoxApi = {
     await messagingApi.put('desk', { facts });
   },
 
+  async saveStudyHelp(study: StudyHelp): Promise<void> {
+    await messagingApi.put('desk/study', study);
+  },
+
   async aiModels(p: AiProviderInput): Promise<string[]> {
     return (await messagingApi.post<string[]>('desk/ai/models', p)).data;
   },
@@ -574,7 +578,7 @@ export const proxmoxApi = {
     await messagingApi.post(`desk/chats/${id}/reply`, { text, lastId });
   },
 
-  async changeDeskChat(id: number, change: 'mute' | 'unmute' | 'done' | 'redraft'): Promise<void> {
+  async changeDeskChat(id: number, change: 'mute' | 'unmute' | 'done' | 'redraft' | 'handover'): Promise<void> {
     await messagingApi.patch(`desk/chats/${id}`, { change });
   },
 

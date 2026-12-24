@@ -149,7 +149,7 @@ function Numbers({ state }: { state: WhatsAppState }) {
       )}
       {state.numbers.length > 0 && (
         <p className="border-t border-line px-4 py-3 text-sm text-ink-2 sm:px-5">
-          A number that is switched off stays linked, but this app doesn’t send from it or read it. Collecting chats copies every one-to-one chat from the moment you tick it, so don’t use it on a personal number. AI only drafts; you approve every reply on the Desk.
+          A number that is switched off stays linked, but this app doesn’t send from it or read it. Collecting chats copies every one-to-one chat from the moment you tick it, so don’t use it on a personal number. AI only drafts replies, and you send them from the Desk, unless you let it send by itself.
         </p>
       )}
       <Modal open={linking !== null} onOpenChange={(o) => !o && setLinking(null)} title={linking ? `Connect “${linking.name}”` : ''}>
@@ -174,10 +174,11 @@ function Uses({ n }: { n: WhatsAppNumber & NumberUse }) {
     mutationFn: (c: Partial<NumberUse>) => proxmoxApi.useWhatsAppNumber(n.id, c),
     onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['whatsapp'] }), qc.invalidateQueries({ queryKey: ['desk'] })]),
   });
-  const now = { on: n.on, desk: n.desk, ai: n.ai, ...(change.isPending ? change.variables : {}) };
+  const [confirm, setConfirm] = useState(false);
+  const now = { on: n.on, desk: n.desk, ai: n.ai, auto: n.auto, ...(change.isPending ? change.variables : {}) };
   const box = (key: keyof NumberUse, label: string, enabled: boolean) => (
     <label className={cn('flex min-h-8 items-center gap-2', enabled ? 'cursor-pointer' : 'text-ink-2')}>
-      <input type="checkbox" className="h-4 w-4 shrink-0" checked={enabled && now[key]} disabled={!enabled || change.isPending} onChange={(e) => change.mutate({ [key]: e.target.checked })} />
+      <input type="checkbox" className="h-4 w-4 shrink-0" checked={enabled && now[key]} disabled={!enabled || change.isPending} onChange={(e) => (key === 'auto' && e.target.checked ? setConfirm(true) : change.mutate({ [key]: e.target.checked }))} />
       {label}
     </label>
   );
@@ -187,11 +188,21 @@ function Uses({ n }: { n: WhatsAppNumber & NumberUse }) {
       {box('on', 'Switched on', true)}
       {box('desk', 'Collect chats on the Desk', now.on)}
       {box('ai', 'Draft replies with AI', now.on && now.desk)}
+      {box('auto', 'Send AI replies automatically', now.on && now.desk && now.ai)}
       {change.isError && (
         <p role="alert" className="basis-full text-danger">
           {explain(change.error)}
         </p>
       )}
+      <ConfirmDialog
+        tone="day"
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={`Let AI answer on “${n.name}” by itself?`}
+        body="New questions that your class details fully answer get a reply without you reading it first. So do students’ course questions, if you allow that on the Desk. Anything else waits on the Desk. In a chat where you or someone else has replied, the AI only drafts until you hand it back. One person gets at most 10 automatic replies in 24 hours."
+        confirmLabel="Send automatically"
+        onConfirm={() => change.mutate({ auto: true })}
+      />
     </fieldset>
   );
 }

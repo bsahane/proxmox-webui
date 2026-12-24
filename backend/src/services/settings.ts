@@ -1,7 +1,7 @@
 import { query } from '../database/index.js';
 import { config } from '../config/index.js';
 import { encryptSecret } from '../utils/crypto.js';
-import type { ProviderId } from './ai.js';
+import type { ModelByType, ProviderId } from './ai.js';
 
 export interface AutoscaleSettings {
   enabled: boolean;
@@ -68,6 +68,13 @@ export interface NumberUse {
   off?: boolean; // neither sends nor reads
   deskSince?: number; // epoch ms the enquiry desk was switched on for it; older messages are never read. 0 = not on the desk
   ai?: boolean; // draft replies for its chats
+  autoSince?: number; // epoch ms the AI was allowed to send by itself; only newer messages get that. 0 = an admin sends
+}
+
+/** Answers to students' questions about the course subject. auto = sent without an admin, on numbers that allow that. */
+export interface StudyHelp {
+  mode: 'off' | 'draft' | 'auto';
+  rules: string; // the courses it may help with, and how
 }
 
 export interface Settings {
@@ -81,8 +88,9 @@ export interface Settings {
   openwaKeyEnc: string; // encryptSecret(); never sent to a browser
   waNumbers: Record<string, NumberUse>; // by OpenWA session id
   deskFacts: string; // what the AI may tell people about the classes
+  study: StudyHelp;
   aiProvider: ProviderId; // the one in use
-  ai: Partial<Record<ProviderId, { keyEnc: string; model: string; url: string }>>; // keyEnc: encryptSecret()
+  ai: Partial<Record<ProviderId, { keyEnc: string; model: string; url: string; models?: ModelByType }>>; // keyEnc: encryptSecret()
 }
 
 // Env values are only the starting point; once an admin saves, the database row wins.
@@ -97,6 +105,7 @@ let current: Settings = {
   openwaKeyEnc: encryptSecret(config.openwa.apiKey),
   waNumbers: {},
   deskFacts: '',
+  study: { mode: 'off', rules: '' },
   aiProvider: 'anthropic',
   ai: {},
 };

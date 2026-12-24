@@ -546,6 +546,7 @@ export interface NumberUse {
   on: boolean; // off = neither sends nor reads
   desk: boolean; // its one-to-one chats are collected on the Desk
   ai: boolean; // replies are drafted for them
+  auto: boolean; // drafts the class details fully cover go out without an admin
 }
 
 export interface WhatsAppState {
@@ -569,12 +570,14 @@ export interface DeskChat {
   last_id: number;
   last_body: string;
   last_from_me: boolean;
+  last_by_ai: boolean;
   last_at: string;
   waiting: boolean;
   drafted: boolean;
   draft: string | null;
   draft_error: string | null;
   check_reason: string | null;
+  taken_over: boolean; // someone answered by hand, so the AI no longer sends here by itself
 }
 
 export interface AiProvider {
@@ -583,6 +586,7 @@ export interface AiProvider {
   model: string; // the default model; empty until one is saved
   url: string; // only for the self-hosted one
   keySaved: boolean;
+  models: Record<string, string>; // by question type; a missing one uses the default model
 }
 
 /** What an admin typed for a provider. An empty key means the saved one. */
@@ -591,12 +595,21 @@ export interface AiProviderInput {
   url: string;
   key: string;
   model: string;
+  models: Record<string, string>;
+}
+
+/** Answers to students' questions about the course subject. */
+export interface StudyHelp {
+  mode: 'off' | 'draft' | 'auto';
+  rules: string;
 }
 
 export interface DeskState {
   on: boolean; // at least one number is on the desk
   facts: string;
   aiReady: boolean;
+  study: StudyHelp;
+  questionTypes: { id: string; label: string }[];
   provider: string; // the one in use
   providers: AiProvider[];
   error: string | null;

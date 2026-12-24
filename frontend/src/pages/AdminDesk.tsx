@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Check, ChevronRight, Loader2, RotateCw, Send, Trash2 } from 'lucide-react';
@@ -8,7 +8,7 @@ import { plural, useWhatsApp } from '@/lib/updates';
 import { cn } from '@/lib/utils';
 import { Alert, Loading } from '@/pages/Admin';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { AiProvider, DeskChat, DeskState } from '@/types/proxmox';
+import type { AiProvider, DeskChat, DeskState, StudyHelp } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
@@ -35,6 +35,8 @@ export default function AdminDesk() {
   const numbers = wa.data.numbers;
   const several = numbers.filter((n) => n.on && n.desk).length > 1;
   const drafts = (c: DeskChat) => aiReady && facts !== '' && numbers.some((n) => n.id === c.session_id && n.ai);
+  const sendsItself = (c: DeskChat) => drafts(c) && numbers.some((n) => n.id === c.session_id && n.auto);
+  const auto = numbers.filter((n) => n.auto).map((n) => `“${n.name}”`);
   const numberOf = (c: DeskChat) => (several ? numbers.find((n) => n.id === c.session_id)?.name : undefined);
   const waiting = chats.filter((c) => c.waiting).length;
   const open = chats.find((c) => c.id === openId);
@@ -42,7 +44,8 @@ export default function AdminDesk() {
   return (
     <div className="mt-6 space-y-6">
       <p className="max-w-prose text-ink-2">
-        People who write to your enquiry numbers appear here with a reply drafted from your class details. Nothing is sent until you press Send.
+        People who write to your enquiry numbers appear here with a reply drafted from your class details.{' '}
+        {auto.length ? `On ${auto.join(', ')}, AI sends replies your class details fully cover. The rest wait for you.` : 'Nothing is sent until you press Send.'}
       </p>
       {error && <Alert>New messages can’t be fetched right now. {error}</Alert>}
       {on && (!aiReady || !facts) && (
@@ -80,7 +83,7 @@ export default function AdminDesk() {
                         <span className="data shrink-0 text-xs text-ink-2">{when(c.last_at)}</span>
                       </span>
                       <span className="mt-0.5 block truncate text-ink-2">
-                        {c.last_from_me && 'You: '}
+                        {c.last_from_me && (c.last_by_ai ? 'AI: ' : 'You: ')}
                         {c.last_body}
                       </span>
                       <ChatNote c={c} number={numberOf(c)} />
@@ -91,13 +94,14 @@ export default function AdminDesk() {
             )}
           </div>
           {open ? (
-            <Chat key={open.id} c={open} number={numberOf(open)} drafting={drafts(open)} onClose={() => setOpenId(null)} />
+            <Chat key={open.id} c={open} number={numberOf(open)} drafting={drafts(open)} auto={sendsItself(open)} onClose={() => setOpenId(null)} />
           ) : (
             <p className="hidden place-items-center px-6 py-16 text-center text-ink-2 lg:grid">Pick a chat to read it and answer.</p>
           )}
         </section>
       )}
       <ClassDetails saved={facts} />
+      <CourseHelp saved={desk.data.study} autoNumbers={auto} />
       <AiSettings desk={desk.data} />
     </div>
   );
@@ -117,7 +121,7 @@ function ChatNote({ c, number }: { c: DeskChat; number?: string }) {
 
 /* ── One chat ───────────────────────────────────────────────────────────── */
 
-function Chat({ c, number, drafting, onClose }: { c: DeskChat; number?: string; drafting: boolean; onClose: () => void }) {
+function Chat({ c, number, drafting, auto, onClose }: { c: DeskChat; number?: string; drafting: boolean; auto: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const [typed, setTyped] = useState<string | null>(null); // null = show the draft as it is
   const [confirm, setConfirm] = useState(false);
@@ -141,7 +145,7 @@ function Chat({ c, number, drafting, onClose }: { c: DeskChat; number?: string; 
     onSettled: refresh,
   });
   const change = useMutation({
-    mutationFn: (what: 'mute' | 'unmute' | 'done' | 'redraft') => proxmoxApi.changeDeskChat(c.id, what),
+    mutationFn: (what: 'mute' | 'unmute' | 'done' | 'redraft' | 'handover') => proxmoxApi.changeDeskChat(c.id, what),
     onSuccess: (_r, what) => what === 'redraft' && setTyped(null),
     onSettled: refresh,
   });
@@ -194,6 +198,16 @@ function Chat({ c, number, drafting, onClose }: { c: DeskChat; number?: string; 
           send.mutate(text.trim());
         }}
       >
+        {auto && !c.muted && (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm text-ink-2">
+            <p>{c.taken_over ? 'AI only drafts here, because someone replied by hand.' : 'AI answers here by itself. It stops when you reply.'}</p>
+            {c.taken_over && (
+              <Button type="button" disabled={change.isPending} onClick={() => change.mutate('handover')}>
+                Let AI answer again
+              </Button>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap items-baseline justify-between gap-x-4">
           <label htmlFor="desk-reply" className="field-label">
             {c.draft && typed === null ? 'Drafted reply' : 'Your reply'}
@@ -277,7 +291,7 @@ function ClassDetails({ saved }: { saved: string }) {
             What the AI may tell people
           </label>
           <textarea id="desk-facts" className="field min-h-48 py-2" rows={10} maxLength={20000} placeholder={EXAMPLE} value={facts} onChange={(e) => setFacts(e.target.value)} />
-          <p className="mt-2 max-w-prose text-sm text-ink-2">Drafts use only what you write here. For anything missing, the draft says you will confirm it.</p>
+          <p className="mt-2 max-w-prose text-sm text-ink-2">About the class, drafts use only what you write here. For anything missing, the draft says you will confirm it.</p>
         </div>
         {save.isError && <Alert>{explain(save.error)}</Alert>}
         <div className="flex items-center gap-2">
@@ -295,12 +309,78 @@ function ClassDetails({ saved }: { saved: string }) {
   );
 }
 
+const STUDY_MODES = [
+  { id: 'off', label: 'Off', text: 'Course questions wait for you.' },
+  { id: 'draft', label: 'Draft an answer for me', text: 'You read it and press Send.' },
+  { id: 'auto', label: 'Answer automatically', text: 'Only on numbers that send AI replies automatically. On others, you press Send.' },
+] as const;
+
+const STUDY_EXAMPLE = `Help with: RHCSA and RHCE topics (users, permissions, LVM, SELinux, systemd, networking, Ansible)
+Teach on: RHEL 10
+For practice exam tasks: give a hint and the man page to read, not the full solution
+Don't help with: other subjects, other people's servers`;
+
+function CourseHelp({ saved, autoNumbers }: { saved: StudyHelp; autoNumbers: string[] }) {
+  const qc = useQueryClient();
+  const [mode, setMode] = useState(saved.mode);
+  const [rules, setRules] = useState(saved.rules);
+  const save = useMutation({ mutationFn: () => proxmoxApi.saveStudyHelp({ mode, rules }), onSuccess: () => qc.invalidateQueries({ queryKey: ['desk'] }) });
+  const isSaved = mode === saved.mode && rules.trim() === saved.rules;
+  return (
+    <details className={cn(panel, 'group')}>
+      {fold(`Course help for students: ${STUDY_MODES.find((m) => m.id === saved.mode)?.label.toLowerCase()}`)}
+      <form
+        className="space-y-5 border-t border-line px-4 py-4 sm:px-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <fieldset className="space-y-2">
+          <legend className="field-label">When a student asks about the course subject</legend>
+          {STUDY_MODES.map((m) => (
+            <label key={m.id} className="flex cursor-pointer items-start gap-2 text-sm">
+              <input type="radio" name="study-mode" className="mt-1" checked={mode === m.id} onChange={() => setMode(m.id)} />
+              <span>
+                <span className="block font-medium">{m.label}</span>
+                <span className="text-ink-2">{m.text}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        {mode === 'auto' && autoNumbers.length === 0 && <p className="text-sm text-warn-ink">No number sends AI replies automatically yet, so these answers will wait for you.</p>}
+        <div>
+          <label htmlFor="study-rules" className="field-label">
+            Courses and rules
+          </label>
+          <textarea id="study-rules" className="field min-h-32 py-2" rows={6} maxLength={20000} required={mode !== 'off'} placeholder={STUDY_EXAMPLE} value={rules} onChange={(e) => setRules(e.target.value)} />
+          <p className="mt-2 max-w-prose text-sm text-ink-2">
+            Only people whose WhatsApp number is saved under Students get course help. These answers come from the AI’s own knowledge, so they can be wrong. To stop it for one student, press “Stop drafting here” in their chat.
+          </p>
+        </div>
+        {save.isError && <Alert>{explain(save.error)}</Alert>}
+        <div className="flex items-center gap-2">
+          <Button type="submit" variant="primary" disabled={save.isPending}>
+            {save.isPending && <Loader2 className="animate-spin" />} Save course help
+          </Button>
+          {save.isSuccess && isSaved && (
+            <p role="status" className="text-sm text-ok">
+              Saved
+            </p>
+          )}
+        </div>
+      </form>
+    </details>
+  );
+}
+
 function AiSettings({ desk }: { desk: DeskState }) {
+  const [opened, setOpened] = useState(!desk.aiReady); // the form asks the provider for its models, so not before it is looked at
   const [id, setId] = useState(desk.provider);
   const p = desk.providers.find((x) => x.id === id) ?? desk.providers[0];
   const active = desk.providers.find((x) => x.id === desk.provider);
   return (
-    <details className={cn(panel, 'group')} open={!desk.aiReady || undefined}>
+    <details className={cn(panel, 'group')} open={!desk.aiReady || undefined} onToggle={(e) => e.currentTarget.open && setOpened(true)}>
       {fold(desk.aiReady && active ? `AI: ${active.label}, ${active.model}` : 'AI provider')}
       <div className="space-y-5 border-t border-line px-4 py-4 sm:px-5">
         <div>
@@ -316,21 +396,40 @@ function AiSettings({ desk }: { desk: DeskState }) {
             ))}
           </select>
         </div>
-        <ProviderForm key={p.id} p={p} inUse={desk.aiReady && p.id === desk.provider} />
+        {opened && <ProviderForm key={p.id} p={p} types={desk.questionTypes} inUse={desk.aiReady && p.id === desk.provider} />}
       </div>
     </details>
   );
 }
 
-function ProviderForm({ p, inUse }: { p: AiProvider; inUse: boolean }) {
+/** A menu once the provider's models are known, a text field until then. `none` names the empty choice. */
+function ModelField({ id, value, models, none, onChange }: { id: string; value: string; models?: string[]; none?: string; onChange: (v: string) => void }) {
+  if (!models?.length) return <input id={id} className="field data" required={!none} placeholder={none} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} />;
+  return (
+    <select id={id} className="field data" required={!none} value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{none ?? 'Pick a model'}</option>
+      {value && !models.includes(value) && <option value={value}>{value} (not offered)</option>}
+      {models.map((m) => (
+        <option key={m}>{m}</option>
+      ))}
+    </select>
+  );
+}
+
+function ProviderForm({ p, types, inUse }: { p: AiProvider; types: DeskState['questionTypes']; inUse: boolean }) {
+  const fieldId = useId();
   const qc = useQueryClient();
   const own = p.id === 'custom';
+  const claude = p.id === 'anthropic';
   const [url, setUrl] = useState(p.url);
   const [key, setKey] = useState('');
   const [model, setModel] = useState(p.model);
+  const [byType, setByType] = useState(p.models);
   const [confirm, setConfirm] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: ['desk'] });
-  const input = { provider: p.id, url: url.trim(), key: key.trim(), model: model.trim() };
+  // As the server stores it, so an unchanged address is recognised. Anthropic's own is stored as none.
+  const address = url.trim().replace(/\/+$/, '');
+  const input = { provider: p.id, url: claude && /^https:\/\/api\.anthropic\.com(\/v1)?$/.test(address) ? '' : address, key: key.trim(), model: model.trim(), models: byType };
   const models = useMutation({ mutationFn: () => proxmoxApi.aiModels(input) });
   const save = useMutation({
     mutationFn: () => proxmoxApi.saveAi(input),
@@ -345,61 +444,86 @@ function ProviderForm({ p, inUse }: { p: AiProvider; inUse: boolean }) {
       setUrl('');
       setKey('');
       setModel(p.id === 'anthropic' ? 'claude-opus-5-6' : '');
+      setByType({});
       models.reset();
       save.reset();
       return refresh();
     },
   });
   const problem = save.error ?? models.error ?? forget.error;
-  const canAsk = own ? input.url !== '' : p.keySaved || input.key !== '';
-  const goesTo = own ? 'the server at this address' : p.label.replace(/ \(.*/, '');
+  const canAsk = own ? input.url !== '' : (p.keySaved && input.url === p.url) || input.key !== '';
+  // Load the list as soon as the address and key allow it, once for each pair.
+  const loadedFor = useRef('');
+  const load = () => {
+    const now = `${input.url} ${input.key}`;
+    if (!canAsk || loadedFor.current === now) return;
+    loadedFor.current = now;
+    models.mutate();
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for what is already saved
+  useEffect(() => { if (p.keySaved || p.url) load(); }, []);
+  const goesTo = own || input.url ? 'the server at this address' : p.label.replace(/ \(.*/, '');
 
   return (
     <form
       className="space-y-5"
       onSubmit={(e) => {
         e.preventDefault();
-        models.reset();
         save.mutate();
       }}
     >
-      {own && (
+      {(own || claude) && (
         <div>
           <label htmlFor="ai-url" className="field-label">
-            Address
+            {own ? 'Address' : 'API address (optional)'}
           </label>
-          <input id="ai-url" className="field data max-w-xl" type="url" required placeholder="http://192.168.1.50:11434/v1" value={url} onChange={(e) => setUrl(e.target.value)} />
-          <p className="mt-2 max-w-prose text-sm text-ink-2">Any service with an OpenAI-compatible API, such as Ollama, LM Studio, vLLM or Groq. The address often ends in /v1.</p>
+          <input id="ai-url" className="field data max-w-xl" type="url" required={own} placeholder={own ? 'http://192.168.1.50:11434/v1' : 'https://api.anthropic.com'} value={url} onChange={(e) => setUrl(e.target.value)} onBlur={load} />
+          <p className="mt-2 max-w-prose text-sm text-ink-2">
+            {own
+              ? 'Any service with an OpenAI-compatible API, such as Ollama, LM Studio, vLLM or Groq. The address often ends in /v1.'
+              : 'Leave empty to use Anthropic directly. Set it only for a proxy or gateway that offers the Claude API. A new address needs its key entered again.'}
+          </p>
         </div>
       )}
       <div>
         <label htmlFor="ai-key" className="field-label">
           API key{own && ' (if it needs one)'}
         </label>
-        <input id="ai-key" type="password" autoComplete="off" className="field data max-w-xl" placeholder={p.keySaved ? 'Leave empty to keep the saved key' : undefined} value={key} onChange={(e) => setKey(e.target.value)} />
+        <input id="ai-key" type="password" autoComplete="off" className="field data max-w-xl" placeholder={p.keySaved && (own || input.url === p.url) ? 'Leave empty to keep the saved key' : undefined} value={key} onChange={(e) => setKey(e.target.value)} onBlur={load} />
       </div>
       <div>
         <label htmlFor="ai-model" className="field-label">
           Default model
         </label>
         <div className="flex max-w-xl flex-wrap gap-2">
-          <input id="ai-model" className="field data min-w-48 flex-1" list="ai-models" required autoComplete="off" spellCheck={false} value={model} onChange={(e) => setModel(e.target.value)} />
-          <datalist id="ai-models">
-            {models.data?.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
+          <div className="min-w-48 flex-1">
+            <ModelField id="ai-model" value={model} models={models.data} onChange={setModel} />
+          </div>
           <Button type="button" disabled={!canAsk || models.isPending} onClick={() => models.mutate()}>
-            {models.isPending ? <Loader2 className="animate-spin" /> : <RotateCw aria-hidden />} Load models
+            {models.isPending ? <Loader2 className="animate-spin" /> : <RotateCw aria-hidden />} {models.data ? 'Reload' : 'Load models'}
           </Button>
         </div>
         <p role="status" className="mt-2 max-w-prose text-sm text-ink-2">
-          {models.data ? `${plural(models.data.length, 'model')} found. Clear the field to see them all, or type part of a name.` : 'Load the models this key can use, then pick one that writes text.'}
+          {models.isPending ? 'Loading models…' : models.data ? `${plural(models.data.length, 'model')} available. Pick one that writes text.` : `The list loads once the ${own ? 'address' : 'key'} is entered.`}
         </p>
       </div>
+      <fieldset className="max-w-xl">
+        <legend className="field-label">Models by question type</legend>
+        <p className="mb-3 text-sm text-ink-2">Optional. For example, a small model for fees and a stronger one for complaints. To tell the types apart, the default model gets one extra short request for each draft.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {types.map((k) => (
+            <div key={k.id} className="min-w-0">
+              <label htmlFor={fieldId + k.id} className="mb-1 block text-sm">
+                {k.label}
+              </label>
+              <ModelField id={fieldId + k.id} value={byType[k.id] ?? ''} models={models.data} none="Default model" onChange={(v) => setByType({ ...byType, [k.id]: v })} />
+            </div>
+          ))}
+        </div>
+      </fieldset>
       <p className="max-w-prose text-sm text-ink-2">
         The conversation and your class details are sent to {goesTo}
-        {p.id === 'anthropic' && ', and Claude Opus 5.6 needs them kept there for 30 days'}. Phone numbers and WhatsApp names aren’t added. {own ? 'Up to 200 drafts a day.' : 'Each draft is billed to this key’s account, up to 200 a day.'}
+        {claude && !input.url && ', and Claude Opus 5.6 needs them kept there for 30 days'}. Phone numbers and WhatsApp names aren’t added. {own ? 'Up to 200 drafts a day.' : 'Each draft is billed to this key’s account, up to 200 a day.'}
       </p>
       {problem && <Alert>{explain(problem)}</Alert>}
       <div className="flex flex-wrap items-center gap-2">

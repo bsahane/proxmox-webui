@@ -2,12 +2,12 @@ import { Router, type Response } from 'express';
 import { requireAdmin, wrap } from '../middleware/admin.js';
 import { audit } from '../services/audit.js';
 import {
-  NUMBER_ID_RE, NUMBER_NAME_RE, createNumber, gateway, gatewayUrl, getNumber, listNumbers, numberQr, removeNumber, startNumber,
+  NUMBER_ID_RE, NUMBER_NAME_RE, createNumber, gateway, cleanUrl, gatewayUrl, getNumber, listNumbers, numberQr, removeNumber, startNumber,
 } from '../services/openwa.js';
 import {
   MAX_FACTS, chatMessages, clearChat, deskError, deskNumbers, isChatChange, listChats, reply as sendDeskReply, updateChat,
 } from '../services/desk.js';
-import { PROVIDERS, activeAi, isProvider, listModels, savedAi, type AiTarget, type ProviderId } from '../services/ai.js';
+import { PROVIDERS, QUESTION_TYPES, activeAi, isProvider, listModels, savedAi, type AiTarget, type ModelByType, type ProviderId, type QuestionType } from '../services/ai.js';
 import { deletePost, inAudience, listPosts, openPost, postBody, readAudience, readPost, savePost, visiblePosts, type Reader } from '../services/posts.js';
 import { asAdmin, authCookie, verifyTicketIdentity } from '../services/proxmox.js';
 import { saveSettings, settings } from '../services/settings.js';
@@ -84,7 +84,7 @@ adminMessagingRouter.put('/contacts/:userid', wrap(async (req, res) => {
 
 const useOf = (id: string) => {
   const u = settings().waNumbers[id];
-  return { on: !u?.off, desk: Boolean(u?.deskSince), ai: Boolean(u?.ai) };
+  return { on: !u?.off, desk: Boolean(u?.deskSince), ai: Boolean(u?.ai), auto: Boolean(u?.autoSince) };
 };
 
 /** Gateway and linked numbers. A gateway that is down is a state to show, not a failed request. */
@@ -144,17 +144,19 @@ adminMessagingRouter.post('/whatsapp/numbers/:number/start', wrap(async (req, re
   res.json(await startNumber(req.params.number));
 }));
 
-/** What this app does with a number: { on, desk, ai }, each optional. The WhatsApp link itself stays as it is. */
+/** What this app does with a number: { on, desk, ai, auto }, each optional. The WhatsApp link itself stays as it is. */
 adminMessagingRouter.patch('/whatsapp/numbers/:number', wrap(async (req, res) => {
   const given = Object.entries(req.body ?? {});
-  if (!given.length || given.some(([k, v]) => !['on', 'desk', 'ai'].includes(k) || typeof v !== 'boolean')) return reply(res, 400, 'Unknown change.');
+  if (!given.length || given.some(([k, v]) => !['on', 'desk', 'ai', 'auto'].includes(k) || typeof v !== 'boolean')) return reply(res, 400, 'Unknown change.');
   const n = await getNumber(req.params.number);
   const before = useOf(n.id);
   const now = { ...before, ...(Object.fromEntries(given) as Partial<typeof before>) };
   if (now.desk && !before.desk && req.body.ai === undefined) now.ai = true;
+  // Switching off anything it depends on also ends automatic sending; it must be chosen again.
+  now.auto = now.auto && now.on && now.desk && now.ai;
   // Switched on again = starts from now: what came in while it was off is never read.
   const kept = before.on && before.desk ? settings().waNumbers[n.id].deskSince : Date.now();
-  await saveSettings({ waNumbers: { ...settings().waNumbers, [n.id]: { off: !now.on, deskSince: now.desk ? kept : 0, ai: now.ai } } });
+  await saveSettings({ waNumbers: { ...settings().waNumbers, [n.id]: { off: !now.on, deskSince: now.desk ? kept : 0, ai: now.ai, autoSince: !now.auto ? 0 : before.auto ? settings().waNumbers[n.id].autoSince : Date.now() } } });
   await audit(res.locals.admin, 'whatsapp.number.use', n.name, now);
   res.status(204).end();
 }));
@@ -218,12 +220,13 @@ adminMessagingRouter.post('/whatsapp/messages/:id/retry', wrap(async (req, res) 
 /* ── Enquiry desk ── */
 
 adminMessagingRouter.get('/desk', wrap(async (_req, res) => {
-  const { deskFacts, aiProvider, ai } = settings();
+  const { deskFacts, study, aiProvider, ai } = settings();
   const providers = (Object.keys(PROVIDERS) as ProviderId[]).map((id) => {
     const { model, url } = savedAi(id);
-    return { id, label: PROVIDERS[id].label, model, url: id === 'custom' ? url : '', keySaved: Boolean(ai[id]?.keyEnc) };
+    return { id, label: PROVIDERS[id].label, model, url: PROVIDERS[id].url ? '' : url, keySaved: Boolean(ai[id]?.keyEnc), models: ai[id]?.models ?? {} };
   });
-  res.json({ on: deskNumbers().length > 0, facts: deskFacts, aiReady: activeAi() !== null, provider: aiProvider, providers, error: deskError(), chats: await listChats() });
+  const questionTypes = Object.entries(QUESTION_TYPES).map(([id, { label }]) => ({ id, label }));
+  res.json({ study, questionTypes, on: deskNumbers().length > 0, facts: deskFacts, aiReady: activeAi() !== null, provider: aiProvider, providers, error: deskError(), chats: await listChats() });
 }));
 
 adminMessagingRouter.put('/desk', wrap(async (req, res) => {
@@ -235,16 +238,29 @@ adminMessagingRouter.put('/desk', wrap(async (req, res) => {
   res.status(204).end();
 }));
 
+/** Whether the AI may answer students' questions about the course subject, and within which rules. */
+adminMessagingRouter.put('/desk/study', wrap(async (req, res) => {
+  const { mode, rules } = req.body ?? {};
+  if (!['off', 'draft', 'auto'].includes(mode) || typeof rules !== 'string') return reply(res, 400, 'Pick how course questions are answered.');
+  if (rules.length > MAX_FACTS) return reply(res, 400, `Keep the rules under ${MAX_FACTS.toLocaleString('en')} characters.`);
+  if (mode !== 'off' && !rules.trim()) return reply(res, 400, 'Write which courses the AI may help with.');
+  await saveSettings({ study: { mode, rules: rules.trim() } });
+  await audit(res.locals.admin, 'desk.study', null, { mode });
+  res.status(204).end();
+}));
+
 /** The provider as typed, filled in from what is saved. A saved key only ever goes to the address it was saved for. */
-function aiTarget(body: any): AiTarget | string {
+export function aiTarget(body: any): AiTarget | string {
   if (!isProvider(body?.provider)) return 'Pick an AI provider.';
   const saved = savedAi(body.provider);
-  const url = body.provider === 'custom' ? gatewayUrl(body.url) : saved.url;
-  if (url === null) return 'Enter the address like http://192.168.1.50:11434/v1.';
+  const own = body.provider === 'custom';
+  const typedUrl = PROVIDERS[body.provider as ProviderId].url || (!own && !String(body.url ?? '').trim()) ? '' : cleanUrl(body.url);
+  if (typedUrl === null) return `Enter the address like ${own ? 'http://192.168.1.50:11434/v1' : 'https://api.anthropic.com'}.`;
+  const url = PROVIDERS[body.provider as ProviderId].url || (/^https:\/\/api\.anthropic\.com(\/v1)?$/.test(typedUrl) && !own ? '' : typedUrl);
   const typed = typeof body.key === 'string' ? body.key.trim() : '';
   if (typed && !/^[\x21-\x7e]{1,512}$/.test(typed)) return 'That doesn’t look like an API key.';
   const key = typed || (url === saved.url ? saved.key : '');
-  if (!key && body.provider !== 'custom') return 'Enter the API key.';
+  if (!key && !own) return saved.key ? 'Enter the API key for this address. The saved one is only used with the address it was saved for.' : 'Enter the API key.';
   return { provider: body.provider, url, key, model: typeof body.model === 'string' ? body.model.trim() : '' };
 }
 
@@ -260,9 +276,15 @@ adminMessagingRouter.put('/desk/ai', wrap(async (req, res) => {
   if (typeof t === 'string') return reply(res, 400, t);
   if (!t.model || t.model.length > 200) return reply(res, 400, 'Pick a model.');
   const models = await listModels(t);
+  const byType: ModelByType = {};
+  for (const k of Object.keys(QUESTION_TYPES) as QuestionType[]) {
+    const m = String(req.body?.models?.[k] ?? '').trim();
+    if (m && !models.includes(m)) return reply(res, 400, `This account can’t use a model called “${m.slice(0, 200)}”. Pick another one for “${QUESTION_TYPES[k].label}”.`);
+    if (m) byType[k] = m;
+  }
   if (!models.includes(t.model)) return reply(res, 400, `This account can’t use a model called “${t.model}”. Load the models and pick one.`);
-  await saveSettings({ aiProvider: t.provider, ai: { ...settings().ai, [t.provider]: { keyEnc: t.key ? encryptSecret(t.key) : '', model: t.model, url: t.provider === 'custom' ? t.url : '' } } });
-  await audit(res.locals.admin, 'desk.ai', PROVIDERS[t.provider].label, { model: t.model });
+  await saveSettings({ aiProvider: t.provider, ai: { ...settings().ai, [t.provider]: { keyEnc: t.key ? encryptSecret(t.key) : '', model: t.model, url: PROVIDERS[t.provider].url ? '' : t.url, models: byType } } });
+  await audit(res.locals.admin, 'desk.ai', PROVIDERS[t.provider].label, { model: t.model, ...byType, ...(PROVIDERS[t.provider].url || !t.url ? {} : { address: t.url }) });
   res.status(204).end();
 }));
 
@@ -283,7 +305,7 @@ adminMessagingRouter.get('/desk/chats/:id', wrap(async (req, res) => {
   res.json(id === null ? [] : await chatMessages(id));
 }));
 
-/** The only way the desk sends anything: an admin pressed Send. */
+/** An admin pressed Send. */
 adminMessagingRouter.post('/desk/chats/:id/reply', wrap(async (req, res) => {
   const id = rowId(req.params.id);
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
@@ -300,6 +322,7 @@ adminMessagingRouter.patch('/desk/chats/:id', wrap(async (req, res) => {
   const change = req.body?.change;
   if (!isChatChange(change)) return reply(res, 400, 'Unknown change.');
   if (id === null || !(await updateChat(id, change))) return reply(res, 404, CHAT_GONE);
+  if (change === 'handover') await audit(res.locals.admin, 'desk.handover', null, { chatId: id });
   res.status(204).end();
 }));
 
