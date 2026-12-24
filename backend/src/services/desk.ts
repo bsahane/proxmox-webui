@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { audit } from './audit.js';
-import { activeAi, askAi, explainAi } from './ai.js';
+import { activeAi, askAi, explainAi, modelFor } from './ai.js';
 import { contactPhone, gateway, listMessages, sendText, type SendResult, type WaRow } from './openwa.js';
 import { settings } from './settings.js';
 
@@ -222,9 +222,10 @@ export function transcript(messages: { from_me: boolean; body: string }[], isStu
   return `${isStudent ? 'This person is a current student.' : 'This person isn’t in the student list.'}\nConversation, oldest first:\n${JSON.stringify(lines, null, 1)}\n\nDraft the next reply from the class.`;
 }
 
-async function askForDraft(facts: string, conversation: string, byItself: boolean): Promise<DraftReply> {
-  const target = activeAi();
+async function askForDraft(facts: string, conversation: string, byItself: boolean, isStudent: boolean): Promise<DraftReply> {
+  let target = activeAi();
   if (!target) throw new Error('no AI provider');
+  target = { ...target, model: await modelFor(target, settings().ai[target.provider]?.models ?? {}, conversation, isStudent) };
   try {
     const draft = await askAi(target, Draft, `${INSTRUCTIONS}\n\n${byItself ? BY_ITSELF : BY_HAND}\n\n<facts>\n${facts}\n</facts>`, conversation);
     if (!draft.reply.trim()) throw new Error('empty draft');
@@ -302,7 +303,7 @@ export async function draftWaiting(ask: typeof askForDraft = askForDraft, send: 
       error = 'Today’s limit for AI drafts is used up. Write this reply yourself.';
     } else {
       try {
-        draft = await ask(deskFacts, transcript((await chatMessages(c.id)).slice(-30), Boolean(c.userid)), autoSince(c.session_id) !== Infinity);
+        draft = await ask(deskFacts, transcript((await chatMessages(c.id)).slice(-30), Boolean(c.userid)), autoSince(c.session_id) !== Infinity, Boolean(c.userid));
       } catch (e) {
         error = (e as Error).message;
         logger.warn(`Desk draft: ${error}`);

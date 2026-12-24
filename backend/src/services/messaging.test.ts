@@ -9,7 +9,9 @@ import { z } from 'zod/v4';
 import { closePool, initDatabase, query } from '../database/index.js';
 import { gatewayUrl, sendOutcome, timedOut, type SendResult } from './openwa.js';
 import { chatMessages, clearChat, draftWaiting, listChats, readRow, reply, storeMessage, takeDraft, unsupported, updateChat, type DraftReply } from './desk.js';
-import { askAi, explainAi, listModels, type AiTarget } from './ai.js';
+import { askAi, explainAi, listModels, modelFor, type AiTarget } from './ai.js';
+import { aiTarget } from '../routes/messaging.js';
+import { encryptSecret } from '../utils/crypto.js';
 import { loadSettings, saveSettings, settings, type NumberUse } from './settings.js';
 import { deletePost, excerpt, forgetInPosts, openPost, readPost, savePost, visiblePosts, type PostInput } from './posts.js';
 import { broadcastMessages, createBroadcast, getContact, normalizePhone, pausedNumbers, personalise, retryBroadcast, saveContacts, saveOwnContact, sendNext, unpause } from './whatsapp.js';
@@ -376,5 +378,67 @@ test('auto-send answers only new, covered questions, and stops when a person ste
   } finally {
     await saveSettings(before);
     await query(`DELETE FROM desk_chats WHERE session_id = $1`, [S]);
+  }
+});
+
+test('Claude at another address: used for every call, redirects refused, and a saved key stays with its address', async () => {
+  const seen: string[] = [];
+  let away = false;
+  const server = createServer(async (q, r) => {
+    for await (const _ of q);
+    seen.push(`${q.method} ${q.url}`);
+    const send = (code: number, o: object) => void r.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(o));
+    if (away) return void r.writeHead(302, { location: '/elsewhere' }).end();
+    if (q.url!.startsWith('/claude/v1/models?')) return send(200, { data: [{ id: 'my-claude', type: 'model' }], has_more: false });
+    if (q.url!.startsWith('/claude/v1/messages')) return send(200, { id: 'm', type: 'message', role: 'assistant', model: 'my-claude', content: [{ type: 'text', text: '{"reply":"Hi"}' }], stop_reason: 'end_turn', usage: {} });
+    send(404, { type: 'error', error: { type: 'not_found_error', message: 'no' } });
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/claude`;
+  const t: AiTarget = { provider: 'anthropic', url: `${url}/v1`, key: 'k', model: 'my-claude' };
+  const before = settings().ai;
+  try {
+    assert.deepEqual(await listModels(t), ['my-claude']);
+    assert.deepEqual(await askAi(t, z.object({ reply: z.string() }), 'S', 'P'), { reply: 'Hi' });
+    away = true;
+    await assert.rejects(listModels(t), /Can’t reach 127/);
+    assert.ok(!seen.some((s) => s.includes('elsewhere')));
+
+    await saveSettings({ ai: { ...before, anthropic: { keyEnc: encryptSecret('saved-key'), model: 'm', url: '' } } });
+    const target = (typed: object) => aiTarget({ provider: 'anthropic', ...typed });
+    assert.deepEqual(target({ url: '' }), { provider: 'anthropic', url: '', key: 'saved-key', model: '' });
+    assert.equal((target({ url: 'https://api.anthropic.com/' }) as AiTarget).url, '');
+    assert.match(target({ url }) as string, /only used with the address/);
+    assert.equal((target({ url, key: 'new' }) as AiTarget).key, 'new');
+    assert.equal((target({ url: 'https://gw.example/api/', key: 'new' }) as AiTarget).url, 'https://gw.example/api');
+    assert.match(target({ url: 'nonsense', key: 'new' }) as string, /Enter the address/);
+  } finally {
+    await saveSettings({ ai: before });
+    await new Promise((done) => server.close(done));
+  }
+});
+
+test('each question type gets its own model, and sorting happens only when it can matter', async () => {
+  let answer = '{"kind":"fees"}';
+  let calls = 0;
+  const server = createServer(async (q, r) => {
+    for await (const _ of q);
+    calls++;
+    r.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: answer } }] }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const t: AiTarget = { provider: 'custom', url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key: '', model: 'main' };
+  try {
+    assert.equal(await modelFor(t, {}, 'Fees?', true), 'main');
+    assert.equal(await modelFor(t, { fees: 'main' }, 'Fees?', false), 'main');
+    assert.equal(await modelFor(t, { student: 's', fees: 'small' }, 'Fees?', true), 's');
+    assert.equal(calls, 0);
+    assert.equal(await modelFor(t, { fees: 'small' }, 'Fees?', false), 'small');
+    answer = '{"kind":"course"}';
+    assert.equal(await modelFor(t, { fees: 'small' }, 'Which course?', false), 'main');
+    answer = 'no idea';
+    assert.equal(await modelFor(t, { fees: 'small' }, 'Hm', false), 'main');
+  } finally {
+    await new Promise((done) => server.close(done));
   }
 });

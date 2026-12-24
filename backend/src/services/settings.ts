@@ -1,7 +1,7 @@
 import { query } from '../database/index.js';
 import { config } from '../config/index.js';
 import { encryptSecret } from '../utils/crypto.js';
-import type { ProviderId } from './ai.js';
+import type { ModelByType, ProviderId } from './ai.js';
 
 export interface AutoscaleSettings {
   enabled: boolean;
@@ -83,7 +83,7 @@ export interface Settings {
   waNumbers: Record<string, NumberUse>; // by OpenWA session id
   deskFacts: string; // what the AI may tell people about the classes
   aiProvider: ProviderId; // the one in use
-  ai: Partial<Record<ProviderId, { keyEnc: string; model: string; url: string }>>; // keyEnc: encryptSecret()
+  ai: Partial<Record<ProviderId, { keyEnc: string; model: string; url: string; models?: ModelByType }>>; // keyEnc: encryptSecret()
 }
 
 // Env values are only the starting point; once an admin saves, the database row wins.

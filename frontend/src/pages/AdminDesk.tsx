@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Check, ChevronRight, Loader2, RotateCw, Send, Trash2 } from 'lucide-react';
@@ -309,11 +309,12 @@ function ClassDetails({ saved }: { saved: string }) {
 }
 
 function AiSettings({ desk }: { desk: DeskState }) {
+  const [opened, setOpened] = useState(!desk.aiReady); // the form asks the provider for its models, so not before it is looked at
   const [id, setId] = useState(desk.provider);
   const p = desk.providers.find((x) => x.id === id) ?? desk.providers[0];
   const active = desk.providers.find((x) => x.id === desk.provider);
   return (
-    <details className={cn(panel, 'group')} open={!desk.aiReady || undefined}>
+    <details className={cn(panel, 'group')} open={!desk.aiReady || undefined} onToggle={(e) => e.currentTarget.open && setOpened(true)}>
       {fold(desk.aiReady && active ? `AI: ${active.label}, ${active.model}` : 'AI provider')}
       <div className="space-y-5 border-t border-line px-4 py-4 sm:px-5">
         <div>
@@ -329,21 +330,40 @@ function AiSettings({ desk }: { desk: DeskState }) {
             ))}
           </select>
         </div>
-        <ProviderForm key={p.id} p={p} inUse={desk.aiReady && p.id === desk.provider} />
+        {opened && <ProviderForm key={p.id} p={p} types={desk.questionTypes} inUse={desk.aiReady && p.id === desk.provider} />}
       </div>
     </details>
   );
 }
 
-function ProviderForm({ p, inUse }: { p: AiProvider; inUse: boolean }) {
+/** A menu once the provider's models are known, a text field until then. `none` names the empty choice. */
+function ModelField({ id, value, models, none, onChange }: { id: string; value: string; models?: string[]; none?: string; onChange: (v: string) => void }) {
+  if (!models?.length) return <input id={id} className="field data" required={!none} placeholder={none} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} />;
+  return (
+    <select id={id} className="field data" required={!none} value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{none ?? 'Pick a model'}</option>
+      {value && !models.includes(value) && <option value={value}>{value} (not offered)</option>}
+      {models.map((m) => (
+        <option key={m}>{m}</option>
+      ))}
+    </select>
+  );
+}
+
+function ProviderForm({ p, types, inUse }: { p: AiProvider; types: DeskState['questionTypes']; inUse: boolean }) {
+  const fieldId = useId();
   const qc = useQueryClient();
   const own = p.id === 'custom';
+  const claude = p.id === 'anthropic';
   const [url, setUrl] = useState(p.url);
   const [key, setKey] = useState('');
   const [model, setModel] = useState(p.model);
+  const [byType, setByType] = useState(p.models);
   const [confirm, setConfirm] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: ['desk'] });
-  const input = { provider: p.id, url: url.trim(), key: key.trim(), model: model.trim() };
+  // As the server stores it, so an unchanged address is recognised. Anthropic's own is stored as none.
+  const address = url.trim().replace(/\/+$/, '');
+  const input = { provider: p.id, url: claude && /^https:\/\/api\.anthropic\.com(\/v1)?$/.test(address) ? '' : address, key: key.trim(), model: model.trim(), models: byType };
   const models = useMutation({ mutationFn: () => proxmoxApi.aiModels(input) });
   const save = useMutation({
     mutationFn: () => proxmoxApi.saveAi(input),
@@ -358,61 +378,86 @@ function ProviderForm({ p, inUse }: { p: AiProvider; inUse: boolean }) {
       setUrl('');
       setKey('');
       setModel(p.id === 'anthropic' ? 'claude-opus-5-6' : '');
+      setByType({});
       models.reset();
       save.reset();
       return refresh();
     },
   });
   const problem = save.error ?? models.error ?? forget.error;
-  const canAsk = own ? input.url !== '' : p.keySaved || input.key !== '';
-  const goesTo = own ? 'the server at this address' : p.label.replace(/ \(.*/, '');
+  const canAsk = own ? input.url !== '' : (p.keySaved && input.url === p.url) || input.key !== '';
+  // Load the list as soon as the address and key allow it, once for each pair.
+  const loadedFor = useRef('');
+  const load = () => {
+    const now = `${input.url} ${input.key}`;
+    if (!canAsk || loadedFor.current === now) return;
+    loadedFor.current = now;
+    models.mutate();
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for what is already saved
+  useEffect(() => { if (p.keySaved || p.url) load(); }, []);
+  const goesTo = own || input.url ? 'the server at this address' : p.label.replace(/ \(.*/, '');
 
   return (
     <form
       className="space-y-5"
       onSubmit={(e) => {
         e.preventDefault();
-        models.reset();
         save.mutate();
       }}
     >
-      {own && (
+      {(own || claude) && (
         <div>
           <label htmlFor="ai-url" className="field-label">
-            Address
+            {own ? 'Address' : 'API address (optional)'}
           </label>
-          <input id="ai-url" className="field data max-w-xl" type="url" required placeholder="http://192.168.1.50:11434/v1" value={url} onChange={(e) => setUrl(e.target.value)} />
-          <p className="mt-2 max-w-prose text-sm text-ink-2">Any service with an OpenAI-compatible API, such as Ollama, LM Studio, vLLM or Groq. The address often ends in /v1.</p>
+          <input id="ai-url" className="field data max-w-xl" type="url" required={own} placeholder={own ? 'http://192.168.1.50:11434/v1' : 'https://api.anthropic.com'} value={url} onChange={(e) => setUrl(e.target.value)} onBlur={load} />
+          <p className="mt-2 max-w-prose text-sm text-ink-2">
+            {own
+              ? 'Any service with an OpenAI-compatible API, such as Ollama, LM Studio, vLLM or Groq. The address often ends in /v1.'
+              : 'Leave empty to use Anthropic directly. Set it only for a proxy or gateway that offers the Claude API. A new address needs its key entered again.'}
+          </p>
         </div>
       )}
       <div>
         <label htmlFor="ai-key" className="field-label">
           API key{own && ' (if it needs one)'}
         </label>
-        <input id="ai-key" type="password" autoComplete="off" className="field data max-w-xl" placeholder={p.keySaved ? 'Leave empty to keep the saved key' : undefined} value={key} onChange={(e) => setKey(e.target.value)} />
+        <input id="ai-key" type="password" autoComplete="off" className="field data max-w-xl" placeholder={p.keySaved && (own || input.url === p.url) ? 'Leave empty to keep the saved key' : undefined} value={key} onChange={(e) => setKey(e.target.value)} onBlur={load} />
       </div>
       <div>
         <label htmlFor="ai-model" className="field-label">
           Default model
         </label>
         <div className="flex max-w-xl flex-wrap gap-2">
-          <input id="ai-model" className="field data min-w-48 flex-1" list="ai-models" required autoComplete="off" spellCheck={false} value={model} onChange={(e) => setModel(e.target.value)} />
-          <datalist id="ai-models">
-            {models.data?.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
+          <div className="min-w-48 flex-1">
+            <ModelField id="ai-model" value={model} models={models.data} onChange={setModel} />
+          </div>
           <Button type="button" disabled={!canAsk || models.isPending} onClick={() => models.mutate()}>
-            {models.isPending ? <Loader2 className="animate-spin" /> : <RotateCw aria-hidden />} Load models
+            {models.isPending ? <Loader2 className="animate-spin" /> : <RotateCw aria-hidden />} {models.data ? 'Reload' : 'Load models'}
           </Button>
         </div>
         <p role="status" className="mt-2 max-w-prose text-sm text-ink-2">
-          {models.data ? `${plural(models.data.length, 'model')} found. Clear the field to see them all, or type part of a name.` : 'Load the models this key can use, then pick one that writes text.'}
+          {models.isPending ? 'Loading models…' : models.data ? `${plural(models.data.length, 'model')} available. Pick one that writes text.` : `The list loads once the ${own ? 'address' : 'key'} is entered.`}
         </p>
       </div>
+      <fieldset className="max-w-xl">
+        <legend className="field-label">Models by question type</legend>
+        <p className="mb-3 text-sm text-ink-2">Optional. For example, a small model for fees and a stronger one for complaints. To tell the types apart, the default model gets one extra short request for each draft.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {types.map((k) => (
+            <div key={k.id} className="min-w-0">
+              <label htmlFor={fieldId + k.id} className="mb-1 block text-sm">
+                {k.label}
+              </label>
+              <ModelField id={fieldId + k.id} value={byType[k.id] ?? ''} models={models.data} none="Default model" onChange={(v) => setByType({ ...byType, [k.id]: v })} />
+            </div>
+          ))}
+        </div>
+      </fieldset>
       <p className="max-w-prose text-sm text-ink-2">
         The conversation and your class details are sent to {goesTo}
-        {p.id === 'anthropic' && ', and Claude Opus 5.6 needs them kept there for 30 days'}. Phone numbers and WhatsApp names aren’t added. {own ? 'Up to 200 drafts a day.' : 'Each draft is billed to this key’s account, up to 200 a day.'}
+        {claude && !input.url && ', and Claude Opus 5.6 needs them kept there for 30 days'}. Phone numbers and WhatsApp names aren’t added. {own ? 'Up to 200 drafts a day.' : 'Each draft is billed to this key’s account, up to 200 a day.'}
       </p>
       {problem && <Alert>{explain(problem)}</Alert>}
       <div className="flex flex-wrap items-center gap-2">

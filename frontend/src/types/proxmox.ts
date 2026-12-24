@@ -576,6 +576,7 @@ export interface AiProvider {
   model: string; // the default model; empty until one is saved
   url: string; // only for the self-hosted one
   keySaved: boolean;
+  models: Record<string, string>; // by question type; a missing one uses the default model
 }
 
 /** What an admin typed for a provider. An empty key means the saved one. */
@@ -584,12 +585,14 @@ export interface AiProviderInput {
   url: string;
   key: string;
   model: string;
+  models: Record<string, string>;
 }
 
 export interface DeskState {
   on: boolean; // at least one number is on the desk
   facts: string;
   aiReady: boolean;
+  questionTypes: { id: string; label: string }[];
   provider: string; // the one in use
   providers: AiProvider[];
   error: string | null;
