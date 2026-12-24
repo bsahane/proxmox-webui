@@ -1,20 +1,20 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, Coins, Copy, Flame, Loader2, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Square, Timer, Trash2, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { ConfirmDialog, StatusDot } from '@/components/machine';
+import { useWhileOpen } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
 import { formatPoints, openConsoleWindow, POINTS_PER_HOUR, usePublicSettings } from '@/lib/lab';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { Alert, Loading } from '@/pages/Admin';
-import { Modal } from '@/pages/AdminStudents';
+import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import type { Lab, LabAction } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
-const th = 'px-3 py-2.5 font-medium';
-const td = 'px-3 py-2.5 align-top';
+const th = 'px-2.5 py-2.5 font-medium';
+const td = 'px-2.5 py-2.5 align-top';
 const gib = (mib: number) => `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB`;
 
 const jobActive = (l: Lab) => l.job_status === 'queued' || l.job_status === 'running';
@@ -69,7 +69,8 @@ export default function AdminLabs() {
   });
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [cohort, setCohort] = useState('');
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('q') ?? '');
   const [idleOnly, setIdleOnly] = useState(false);
   const idle = useQuery({ queryKey: ['labs-idle', IDLE_DAYS], queryFn: () => proxmoxApi.idleLabs(IDLE_DAYS), enabled: idleOnly, staleTime: 60_000 });
   const idleById = new Map((idle.data ?? []).map((l) => [l.id, l.last_started]));
@@ -85,7 +86,7 @@ export default function AdminLabs() {
     return () => window.removeEventListener('keydown', onKey);
   }, [selected.size]);
 
-  if (labs.isError)
+  if (labs.isLoadingError)
     return (
       <div className="mt-6">
         <Alert>{explain(labs.error)}</Alert>
@@ -144,7 +145,7 @@ export default function AdminLabs() {
             </select>
           </label>
         )}
-        {labs.data.length > 4 && (
+        {(labs.data.length > 4 || search) && (
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
             <input
@@ -293,8 +294,8 @@ export default function AdminLabs() {
                           : `used ${formatPoints(l.used_points ?? 0)} pts`}
                       </span>
                     </td>
-                    <td className={cn(td, 'data whitespace-nowrap text-ink-2')}>{l.autostop_at ? clock(l.autostop_at) : '—'}</td>
-                    <td className={cn(td, 'data whitespace-nowrap', l.ends_at && Date.parse(l.ends_at) <= Date.now() ? 'text-danger' : 'text-ink-2')}>
+                    <td className={cn(td, 'whitespace-nowrap text-ink-2')}>{l.autostop_at ? clock(l.autostop_at) : '—'}</td>
+                    <td className={cn(td, 'whitespace-nowrap', l.ends_at && Date.parse(l.ends_at) <= Date.now() ? 'text-danger' : 'text-ink-2')}>
                       {l.ends_at ? (
                         <>
                           {shortDate(l.ends_at)}
@@ -331,6 +332,7 @@ function BulkBar({ ids, only, onDone }: { ids: number[]; only?: Lab; onDone: () 
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [confirm, setConfirm] = useState<Confirmable | null>(null);
+  const asked = useWhileOpen(confirm !== null, confirm);
   const [note, setNote] = useState<string | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
   const [minutes, setMinutes] = useState(210);
@@ -780,16 +782,16 @@ function BulkBar({ ids, only, onDone }: { ids: number[]; only?: Lab; onDone: () 
         </span>
       )}
       {run.isError && !stopOpen && !endOpen && !ptsOpen && <span className="w-full text-sm text-danger">{explain(run.error)}</span>}
-      {confirm && (
+      {asked && (
         <ConfirmDialog
           tone="day"
-          open
+          open={confirm !== null}
           onOpenChange={(o) => !o && setConfirm(null)}
-          title={dialogs[confirm].title}
-          body={dialogs[confirm].body}
-          confirmLabel={dialogs[confirm].label}
-          holdToConfirm={confirm === 'destroy' || confirm === 'rebuild'}
-          onConfirm={() => act(confirm)}
+          title={dialogs[asked].title}
+          body={dialogs[asked].body}
+          confirmLabel={dialogs[asked].label}
+          holdToConfirm={asked === 'destroy' || asked === 'rebuild'}
+          onConfirm={() => act(asked)}
         />
       )}
     </div>

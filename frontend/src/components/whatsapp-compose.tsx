@@ -6,8 +6,7 @@ import { AudiencePicker } from '@/components/audience';
 import { Button } from '@/components/ui/button';
 import { inAudience, isActive, plural, useWhatsApp } from '@/lib/updates';
 import { pushToast } from '@/lib/ui-store';
-import { Alert, Loading } from '@/pages/Admin';
-import { Modal } from '@/pages/AdminStudents';
+import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { Audience } from '@/types/proxmox';
 

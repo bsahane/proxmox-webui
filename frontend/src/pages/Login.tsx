@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Eye, EyeOff, Loader2 } from 'lucide-react';
@@ -7,9 +7,12 @@ import { ThemeMenu } from '@/components/theme-menu';
 import { useAuthStore } from '@/stores/auth-store';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Button } from '@/components/ui/button';
+import { Loading } from '@/components/ui/feedback';
 import { APP_NAME, cn } from '@/lib/utils';
 import { usePublicSettings } from '@/lib/lab';
-import { HostForm } from '@/pages/Admin';
+
+// Only a brand-new server shows this, so it stays with the admin code.
+const HostForm = lazy(() => import('@/pages/Admin').then((m) => ({ default: m.HostForm })));
 
 const REMEMBER_KEY = 'remembered_username';
 
@@ -259,7 +262,9 @@ function FirstRun({ onDone }: { onDone: () => void }) {
           </p>
         </div>
         <div className="rounded-lg border border-line bg-surface p-6 shadow-panel">
-          <HostForm submitLabel="Connect" onDone={onDone} />
+          <Suspense fallback={<Loading>Loading…</Loading>}>
+            <HostForm submitLabel="Connect" onDone={onDone} />
+          </Suspense>
         </div>
         <p className="mt-6 text-center text-sm text-ink-2">You can change this later on the Admin page.</p>
       </div>

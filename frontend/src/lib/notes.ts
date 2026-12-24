@@ -17,6 +17,17 @@ export function useNotes(): CourseNote[] {
   return notes.data ?? [];
 }
 
+/** One document's text. updated_at is in the key, so an edited document replaces the cached text on the next poll. */
+export function useNoteBody(note: CourseNote | undefined) {
+  const username = useAuthStore((s) => s.username);
+  return useQuery({
+    queryKey: ['note-body', username, note?.id, note?.updated_at],
+    queryFn: () => proxmoxApi.noteBody(note!.id),
+    enabled: Boolean(note),
+    staleTime: Infinity,
+  });
+}
+
 export const notesForPool = (notes: CourseNote[], pool: string | undefined) => (pool ? notes.filter((n) => n.pools.includes(pool)) : []);
 
 const MAX_BYTES = 512 * 1024; // same limit as the backend

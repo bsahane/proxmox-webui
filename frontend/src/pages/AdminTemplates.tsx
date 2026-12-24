@@ -6,8 +6,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { pushToast } from '@/lib/ui-store';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { Alert, Loading } from '@/pages/Admin';
-import { Modal } from '@/pages/AdminStudents';
+import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import type { Blueprint, BlueprintMachine, TemplateInfo } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';

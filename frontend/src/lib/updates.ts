@@ -13,7 +13,7 @@ export function useUpdates() {
 
 export const formatDay = (iso: string) => new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
 export const inAudience = (a: Audience, s: Student) => a.everyone || a.cohorts.includes(s.cohort) || a.userids.includes(s.userid);
 

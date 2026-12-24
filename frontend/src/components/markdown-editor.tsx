@@ -4,7 +4,7 @@ import { MarkdownBody } from '@/components/notes';
 import { readMarkdownFile } from '@/lib/notes';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { Alert } from '@/pages/Admin';
+import { Alert } from '@/components/ui/feedback';
 
 export function UploadButton({ label, variant, onFile }: { label: string; variant?: 'primary'; onFile: (f: File) => void }) {
   return (

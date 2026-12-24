@@ -152,8 +152,9 @@ Cold tungsten-tinted obsidian neutrals paired with T-800 optical crimson actions
 
 ## Layout
 
-- **Lab & Masthead Container:** `max-w-6xl` (`72rem`) centered with `16px` mobile / `24px` desktop horizontal padding (`px-4 sm:px-6`).
-- **Admin Workspace:** `max-w-5xl` (`64rem`) with a sticky night masthead (`48px` / `h-12`), horizontal scrollable section tab bar, and `24px` (`space-y-6`) vertical rhythm between panels.
+- **App container:** Masthead, Lab, Updates and Admin share `max-w-7xl` (`80rem`), centered with `16px` mobile / `24px` desktop padding (`px-4 sm:px-6`).
+- **Lab page:** machines first, in one panel per lab (course name, network, papers and that lab's own Start all / Shut down all), beside a `20rem` sticky column for the exam, points, auto-stop and updates. Under `lg` that column drops below the machines, unless something in it can't wait (points nearly gone, auto-stop within 15 minutes, an exam running).
+- **Admin workspace:** an `11.5rem` sticky sidebar grouped by task (Class, Build, Messages, System) under the night masthead (`48px` / `h-12`); below `lg` it becomes one full-width menu button. The page's `h1` is the section name. `24px` (`space-y-6`) between panels. Pages and quick jump read the same list, `frontend/src/lib/admin-nav.ts`.
 - **Exam Setup:** Focused `max-w-2xl` briefing column inside `.night` chrome; **Exam Running & Console:** Full dynamic viewport (`h-dvh flex-col`) dedicating maximum pixels to the black VM viewport (`flex-1 bg-black`).
 
 ## Elevation & Depth
@@ -172,12 +173,15 @@ Panels sit on tonal layering plus restrained structural shadows (`--shadow-panel
 
 - **Buttons (`Button`):** Six variants (`primary`, `secondary`, `ghost`, `danger`, `night`, `night-ghost`, `night-active`) and four heights (`sm` `32px`, `md` `36px`, `lg` `44px`, `icon` `32×32px`), expanding to `40px` minimum touch targets on coarse pointers in the Console toolbar and providing subtle `0.98` tactile press feedback when `prefers-reduced-motion` is `no-preference`.
 - **Form Fields (`.field`) & 6-Slot Single-Input OTP:** `1px` `--field-line` border on `--surface`, transitioning in `150ms` to `--accent` border with a `3px` `--accent-soft` focus ring. Password fields include an inline visibility toggle, and two-factor codes use a single `autocomplete="one-time-code"` input overlaid on six machined visual digit slots.
-- **Sliding Tab Rails (`.tab-rail`) & Segmented Controls (`SegmentedControl`):** Navigation bars (Masthead, Admin tabs, Exam machine tabs) glide their active underline via CSS Anchor Positioning (`anchor-name` / `position-anchor` with static fallback) and fade overflowing horizontal scroll edges via scroll-driven masks (`.scroll-fade-x`). Mutually exclusive option sets use `SegmentedControl` with a smooth sliding selection pill.
+- **Sliding Tab Rails (`.tab-rail`) & Segmented Controls (`SegmentedControl`):** Navigation bars (Masthead, Exam machine tabs) glide their active underline via CSS Anchor Positioning (`anchor-name` / `position-anchor` with static fallback) and fade overflowing horizontal scroll edges via scroll-driven masks (`.scroll-fade-x`). Mutually exclusive option sets use `SegmentedControl` with a smooth sliding selection pill.
 - **Rolling Tabular Telemetry (`RollingDigits`):** Monospace counters (live student points, Auto-stop stepper duration, and Exam countdown clock) animate only the character columns that change (`160ms` vertical slot roll) while preserving atomic screen-reader announcements and `tabular-nums` alignment.
+- **Level bars (`Meter`):** `6px` tracks for memory, CPU, points and progress, always beside the number they draw. Neutral (`ink-2`) by default, `warn` above 85% and `danger` above 95% (`loadTone`). Never the accent: that colour means "act here" or "selected".
+- **Task tracker:** in a running exam, each numbered heading of the question paper gets **Done** and **Review** toggles, and a strip of numbered chips above the paper shows progress and jumps to a task. State is an icon as well as a colour. The marks are the student's own, never called a grade.
+- **Feedback (`components/ui/feedback.tsx`):** `Loading`, `Alert`, `Section` and `Modal`. When a refresh fails but data is already on screen, keep the data and say how old it is; only a failed first load replaces the page.
 - **Filter Chips:** Use `rounded-control` so SkyNet renders crisp tactical tags while Aesthetic renders pills; active state combines `border-accent` and `bg-accent-soft`.
 - **CopyBadge (`CopyBadge`) & Non-Blocking Toasts (`ToastViewport`):** Monospace one-click IP/CIDR pill in Lab rows, Exam Mode machine toolbars, and Console headers with LAN-HTTP clipboard fallback, animated `Check` confirmation, and non-blocking bottom-right toast + ARIA live-region announcement.
 - **Destructive Confirmations (`ConfirmDialog` & `HoldToConfirmButton`):** Pairing a leading `AlertTriangle` badge, plain-language explanation of what data will be lost, and either a `danger` button or a `900ms` press-and-hold (`HoldToConfirmButton`, operable by pointer or keyboard `Space`/`Enter`) for irreversible operations (`Rebuild` from snapshot, `Delete` labs).
-- **Quick Actions Command Palette (`CommandPalette`):** `⌘K` / `Ctrl+K` modal palette for jumping between machines, switching active Exam Mode consoles (`Alt+1–9`), opening VM consoles, copying machine IPs, navigating Admin sections, and switching themes.
+- **Quick Actions Command Palette (`CommandPalette`):** `⌘K` / `Ctrl+K` modal palette for jumping between machines, switching active Exam Mode consoles (`Alt+1–9`), opening VM consoles, copying machine IPs, navigating Admin sections, and switching themes. Admins can also find any student or lab by name; those appear only once something is typed. `?` lists every shortcut.
 - **Modals (`Modal`):** Radix Dialog with `--scrim` fade, `200ms` cubic-bezier rise (`scale(0.97)`), `border-line` framing, focus trap, and a dedicated top-right `Close` button; dropdown menus (`Menu.Content`) scale from `0.96` anchored to `--radix-dropdown-menu-content-transform-origin`.
 - **Brand Emblem (`BrandMark`):** Renders the Cyberdyne geometric triad & T-800 optical reticle aperture in SkyNet and the terminal prompt icon in every other theme.
 
@@ -187,7 +191,8 @@ Panels sit on tonal layering plus restrained structural shadows (`--shadow-panel
 - **Do** use semantic CSS tokens (`bg-surface`, `border-field-line`, `text-accent-ink`, `rounded-control`) for every component so every theme works without per-component overrides.
 - **Do** pair every status colour with a word or icon (`Running`, `Waking…`, `Failed`, `AlertTriangle`) so status is never conveyed by colour alone.
 - **Do** route every destructive action (`Power off`, `Reset`, `Rebuild`, `Shut down all`, `Delete`) through `ConfirmDialog` stating plainly what will be lost.
-- **Do** apply `.data` (`Red Hat Mono` + `tabular-nums`) to every IP, VMID, countdown, byte counter, and point balance.
+- **Do** apply `.data` (`Red Hat Mono` + `tabular-nums`) to every IP, VMID, countdown, byte counter, and point balance. Durations and dates inside a sentence stay in the text face.
+- **Do** offer actions on many machines only for labs. An admin's list also holds the server's other guests.
 - **Do** keep transitions between `150ms` and `250ms` on state changes only, honoring `prefers-reduced-motion: reduce`.
 
 ### Don't:

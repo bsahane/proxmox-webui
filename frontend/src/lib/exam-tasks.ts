@@ -1,0 +1,34 @@
+export interface ExamTask {
+  /** 1-based line of the heading in the paper; how the rendered document finds its task. */
+  line: number;
+  title: string;
+}
+
+// "1. Configure the network", "7) …", "Task 3: …", "Question 4", "Q5 …" (not "2 hours of practice")
+const NUMBERED = /^(?:(?:task|question|q)\s*#?\d{1,3}\b|\d{1,3}\s*[.):])/i;
+
+/**
+ * The tasks in a Markdown question paper: its numbered headings, or, when it has none, the headings at whichever
+ * level below the title is used most. A paper without headings has no tasks, and nothing is tracked.
+ */
+export function parseTasks(markdown: string): ExamTask[] {
+  const heads: (ExamTask & { level: number })[] = [];
+  let fence = '';
+  markdown.split(/\r?\n/).forEach((raw, i) => {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+    if (mark) {
+      if (!fence) fence = mark;
+      else if (mark[0] === fence[0] && mark.length >= fence.length) fence = '';
+      return;
+    }
+    const h = fence ? null : /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(raw);
+    if (h) heads.push({ line: i + 1, level: h[1].length, title: h[2].replace(/[*_`]/g, '') });
+  });
+
+  let tasks = heads.filter((h) => NUMBERED.test(h.title));
+  if (tasks.length < 2) {
+    const at = (level: number) => heads.filter((h) => h.level === level);
+    tasks = [2, 3, 4].map(at).reduce((best, x) => (x.length > best.length ? x : best), []);
+  }
+  return tasks.length < 2 ? [] : tasks.map(({ line, title }) => ({ line, title }));
+}

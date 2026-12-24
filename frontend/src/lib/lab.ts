@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
-import type { Machine, PowerAction, Schedules, StudentPointsSummary } from '@/types/proxmox';
+import type { MeterTone } from '@/components/ui/meter';
+import type { Machine, PowerAction, Schedules, StudentFleetResponse, StudentPointsSummary } from '@/types/proxmox';
 
 export type LabAction = PowerAction | 'rebuild';
 
@@ -101,6 +102,7 @@ function cachedSchedules(qc: QueryClient): Schedules | undefined {
 export function useMachineAction(m: Machine) {
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
+  const isStudent = useIsAdmin().data === false;
 
   const mutation = useMutation({
     mutationFn: async (action: LabAction) => {
@@ -110,7 +112,9 @@ export function useMachineAction(m: Machine) {
 
       // Auto-stop is best effort: never fail the power action because the scheduler is down.
       const sched = cachedSchedules(qc);
-      if (sched?.enabled) {
+      // An admin also sees the server's other guests, some in pools of their own; a lab timer must never shut one down.
+      const inLab = isStudent || qc.getQueryData<StudentFleetResponse>(['machines'])?.labs.some((l) => l.pool === m.pool);
+      if (sched?.enabled && (inLab || action !== 'start')) {
         try {
           if (action === 'start') {
             const deadline = labDeadline(sched);
@@ -139,6 +143,36 @@ export function useMachineAction(m: Machine) {
     error,
     clearError: () => setError(null),
   };
+}
+
+export const isUp = (m: Machine) => m.status === 'running' || m.status === 'paused';
+
+/** Start or shut down a whole lab, keeping auto-stop in step. */
+export function useBulkPower(machines: Machine[]) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (action: 'start' | 'shutdown') => {
+      const targets = machines.filter((m) => (action === 'start' ? m.status === 'stopped' : isUp(m)));
+      const sched = await proxmoxApi.schedules(machines.map((m) => m.vmid)).catch(() => null);
+      const deadline = labDeadline(sched ?? undefined);
+      const mins = deadline
+        ? Math.max(15, Math.round((deadline.getTime() - Date.now()) / 60_000))
+        : DEFAULT_AUTOSTOP_MIN;
+      const results = await Promise.allSettled(
+        targets.map(async (m) => {
+          await proxmoxApi.power(m, action);
+          if (!sched?.enabled) return;
+          await (action === 'start' ? proxmoxApi.setAutoStop(m, mins) : proxmoxApi.cancelAutoStop(m)).catch(() => {});
+        }),
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      if (failed) throw new Error(`${failed} of ${targets.length} machines didn’t respond. Check them in the list.`);
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['machines'] });
+      qc.invalidateQueries({ queryKey: ['schedules'] });
+    },
+  });
 }
 
 /** Current time, re-rendering every `ms`. */
@@ -216,3 +250,6 @@ export function openConsoleWindow(m: Pick<Machine, 'node' | 'type' | 'vmid' | 'n
     'width=1280,height=860,resizable=yes',
   );
 }
+
+/** How full a server or machine is: worth a look above 85%, a problem above 95%. */
+export const loadTone = (used: number): MeterTone => (used > 0.95 ? 'danger' : used > 0.85 ? 'warn' : 'calm');

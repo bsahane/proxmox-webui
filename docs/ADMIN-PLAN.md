@@ -394,6 +394,14 @@ Each phase ships on its own and leaves the app working.
 - **Pluggable power drivers and hysteresis autoscaler (`services/powerDrivers.ts`, `services/autoscaler.ts`).** Supports Wake-on-LAN (102-byte UDP magic packet), DMTF Redfish BMC HTTPS, IPMI v2.0 LANPlus (`ipmitool`), and HTTP Webhooks. Scale-up un-drains draining nodes first or wakes the next standby node when labs enter `waiting_for_node` or fleet RAM crosses `scaleUpRamPct` (default 75%), failing over after `bootTimeoutSeconds`. Scale-down cordons and powers off non-primary workers via `POST /nodes/:node/status` (`command=shutdown`) only when remaining nodes stay below `scaleDownRamPct` (default 50%), cooldowns (`idleShutdownMinutes`, `minUptimeMinutes`) have elapsed, and 0 running VMs (including non-Exam-Lab guests) or Proxmox tasks exist on the host.
 - Verified: backend & frontend typechecks, production builds, and 40 unit tests across 8 test suites.
 
+### Phase 7: interface rework and exam history (built 2026-12-24)
+- **Admin navigation.** The tab row became a grouped sidebar (a menu on small screens), with counts for jobs and enquiries waiting on an admin. Overview opens with "Needs attention": failed or ended labs, failed or paused jobs, students nearly out of points, enquiries, setup gaps.
+- **Exams (`exam_attempts`, `services/exams.ts`).** `GET/POST /api/labs/exams` and `PATCH /api/labs/exams/:id` cover the caller's own attempts; `GET /api/admin/exams` feeds **Admin → Exams** and the Overview. The countdown still runs in the browser and never stops or locks a machine. If the server can't be reached, the exam runs anyway and says it wasn't saved. Deleting a student deletes their attempts.
+- **Task tracker.** `lib/exam-tasks.ts` finds the tasks in a question paper from its numbered headings, or from its most used heading level. Fewer than two means no tracker.
+- **Bulk actions reach labs only.** On the Lab page an admin sees every guest on the servers. Start all, Shut down all and Auto-stop used to act on all of them; they now act on one lab at a time, exam setup never offers guests outside a lab, and starting such a guest no longer sets an auto-stop timer.
+- **Loading.** Admin, Exam, Console and Updates load on first use, so students don't download the admin area.
+- Verified against a mock Proxmox only: types, lint, unit tests, production build, and browser walks in all four themes from 360 px to 1440 px. Not yet run against the real server.
+
 ### Later (not in this plan)
 - Graded exams via `qemu-guest-agent` exec; server-side exam sessions with power lock (README roadmap 4 and 5).
 - An instructor tier narrower than full admin (ACL on one cohort's pools only).

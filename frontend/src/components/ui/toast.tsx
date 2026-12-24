@@ -1,13 +1,20 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { dismissToast, useToastAnnouncement, useToasts, type ToastItem } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
 
 function ToastCard({ item }: { item: ToastItem }) {
+  const [leaving, setLeaving] = useState(false);
   useEffect(() => {
-    const timer = window.setTimeout(() => dismissToast(item.id), item.durationMs);
+    const timer = window.setTimeout(() => setLeaving(true), item.durationMs);
     return () => window.clearTimeout(timer);
-  }, [item.id, item.durationMs]);
+  }, [item.durationMs]);
+  // A timer, not animationend: a covered window pauses animations, and the toast must still go.
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = window.setTimeout(() => dismissToast(item.id), 150); // toast-out in index.css
+    return () => window.clearTimeout(timer);
+  }, [leaving, item.id]);
 
   const Icon =
     item.tone === 'ok'
@@ -29,6 +36,7 @@ function ToastCard({ item }: { item: ToastItem }) {
 
   return (
     <div
+      data-state={leaving ? 'closed' : 'open'}
       className={cn(
         'night pointer-events-auto flex max-w-sm items-start gap-2.5 rounded-md border bg-night-2 px-3.5 py-2.5 text-sm text-night-ink shadow-pop animate-toast-in',
         item.tone === 'danger' ? 'border-night-danger/50' : 'border-night-line',
@@ -41,7 +49,7 @@ function ToastCard({ item }: { item: ToastItem }) {
       </div>
       <button
         type="button"
-        onClick={() => dismissToast(item.id)}
+        onClick={() => setLeaving(true)}
         aria-label="Dismiss notification"
         className="-mr-1 -mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-control text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink"
       >

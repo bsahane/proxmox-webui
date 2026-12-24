@@ -1,12 +1,13 @@
-import { Suspense, lazy, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { Suspense, lazy, useCallback, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { BookOpen, FileQuestion, Loader2, X } from 'lucide-react';
+import { BookOpen, Check, FileQuestion, Flag, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { NOTE_KIND } from '@/lib/notes';
+import { TaskSlot, countMarks, markTask, type ExamSession, type Mark } from '@/lib/exam';
+import type { ExamTask } from '@/lib/exam-tasks';
+import { NOTE_KIND, useNoteBody } from '@/lib/notes';
+import { useWhileOpen } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
-import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { useAuthStore } from '@/stores/auth-store';
+import { explain } from '@/services/proxmox-api';
 import type { CourseNote, NoteKind } from '@/types/proxmox';
 
 export const MarkdownBody = lazy(() => import('@/components/markdown'));
@@ -19,6 +20,7 @@ export function NoteIcon({ kind, className }: { kind: NoteKind; className?: stri
 /** A lab's documents, listed beside the course they belong to; opens the reader. */
 export function NoteLinks({ notes, className }: { notes: CourseNote[]; className?: string }) {
   const [openId, setOpenId] = useState<number | null>(null);
+  const shownId = useWhileOpen(openId !== null, openId);
   if (!notes.length) return null;
   return (
     <>
@@ -38,10 +40,10 @@ export function NoteLinks({ notes, className }: { notes: CourseNote[]; className
           <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
           <Dialog.Content
             aria-describedby={undefined}
-            className="fixed inset-y-0 right-0 z-50 w-[min(46rem,100vw)] border-l border-line bg-surface text-ink shadow-pop animate-fade focus:outline-none"
+            className="fixed inset-y-0 right-0 z-50 w-[min(46rem,100vw)] border-l border-line bg-surface text-ink shadow-pop animate-slide-in focus:outline-none"
           >
             <Dialog.Title className="sr-only">Notes and question papers</Dialog.Title>
-            {openId !== null && <NotesPanel notes={notes} initialId={openId} onClose={() => setOpenId(null)} />}
+            {shownId !== null && <NotesPanel notes={notes} initialId={shownId} onClose={() => setOpenId(null)} />}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
@@ -49,29 +51,40 @@ export function NoteLinks({ notes, className }: { notes: CourseNote[]; className
   );
 }
 
+/** The exam's question paper, with the marks the student has put on its tasks. */
+export interface Tracker {
+  noteId: number;
+  tasks: ExamTask[];
+  marks: ExamSession['marks'];
+}
+
 /** Reader: pick a document, scroll it. Fills its container, so the host decides whether it's docked, a sheet or full screen. */
 export function NotesPanel({
   notes,
   initialId,
   tone = 'day',
+  tracker,
   onClose,
 }: {
   notes: CourseNote[];
   initialId?: number;
   tone?: 'day' | 'night';
+  tracker?: Tracker;
   onClose: () => void;
 }) {
   const night = tone === 'night';
   const [picked, setPicked] = useState(initialId);
   const note = notes.find((n) => n.id === picked) ?? notes[0];
-  const username = useAuthStore((s) => s.username);
-  const body = useQuery({
-    // updated_at in the key: an edited document replaces the cached text on the next poll.
-    queryKey: ['note-body', username, note?.id, note?.updated_at],
-    queryFn: () => proxmoxApi.noteBody(note!.id),
-    enabled: Boolean(note),
-    staleTime: Infinity,
-  });
+  const body = useNoteBody(note);
+  const scroller = useRef<HTMLDivElement>(null);
+  const tracked = tracker && tracker.tasks.length > 0 && tracker.noteId === note?.id ? tracker : null;
+  const slot = useCallback(
+    (line: number) => {
+      const i = tracked ? tracked.tasks.findIndex((t) => t.line === line) : -1;
+      return i < 0 ? null : <TaskMarks index={i} title={tracked!.tasks[i].title} mark={tracked!.marks?.[i] ?? null} />;
+    },
+    [tracked],
+  );
   if (!note) return null;
   const dim = night ? 'text-night-ink-2' : 'text-ink-2';
   const loading = (
@@ -109,11 +122,19 @@ export function NotesPanel({
           <X />
         </Button>
       </div>
+      {tracked && (
+        <TaskStrip
+          tracker={tracked}
+          onGo={(line) => scroller.current?.querySelector(`[data-line="${line}"]`)?.scrollIntoView({ block: 'start', behavior: 'instant' })}
+        />
+      )}
       {/* Keyed by document: switching starts at the top. Focusable so the keyboard can scroll it. */}
-      <div key={note.id} tabIndex={0} role="region" aria-label={note.title} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-10 pt-4 focus-visible:-outline-offset-2 sm:px-5">
+      <div key={note.id} ref={scroller} tabIndex={0} role="region" aria-label={note.title} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-10 pt-4 focus-visible:-outline-offset-2 sm:px-5">
         {body.data !== undefined ? (
           <Suspense fallback={loading}>
-            <MarkdownBody text={body.data} />
+            <TaskSlot.Provider value={tracked ? slot : null}>
+              <MarkdownBody text={body.data} />
+            </TaskSlot.Provider>
           </Suspense>
         ) : body.isError ? (
           <div role="alert" className="space-y-3 text-sm">
@@ -130,8 +151,79 @@ export function NotesPanel({
   );
 }
 
+/** Every task as a numbered chip: progress at a glance, and a way to jump to one. */
+function TaskStrip({ tracker, onGo }: { tracker: Tracker; onGo: (line: number) => void }) {
+  const { tasks, marks } = tracker;
+  const { done, review } = countMarks(marks, tasks.length);
+  return (
+    <div className="shrink-0 border-b border-night-line bg-night-2 px-4 py-2.5 sm:px-5">
+      <p className="text-sm text-night-ink-2" role="status">
+        <span className="font-medium text-night-ink">
+          {done} of {tasks.length} tasks done
+        </span>
+        {review > 0 && ` · ${review} to review`}
+      </p>
+      <ol className="mt-2 flex max-h-24 flex-wrap gap-1 overflow-y-auto" aria-label="Tasks">
+        {tasks.map((t, i) => {
+          const mark = marks?.[i];
+          const number = /\d{1,3}/.exec(t.title.slice(0, 14))?.[0] ?? i + 1;
+          return (
+            <li key={t.line}>
+              <button
+                type="button"
+                onClick={() => onGo(t.line)}
+                title={t.title}
+                aria-label={`Go to ${t.title}${mark === 'done' ? ', done' : mark === 'review' ? ', to review' : ''}`}
+                className={cn(
+                  'data inline-flex h-7 min-w-8 items-center justify-center gap-1 rounded-control border px-1.5 text-xs font-medium transition-colors hover:bg-night-3',
+                  mark === 'done'
+                    ? 'border-ok/50 text-ok'
+                    : mark === 'review'
+                      ? 'border-warn/60 text-warn'
+                      : 'border-night-line text-night-ink-2 hover:text-night-ink',
+                )}
+              >
+                {number}
+                {mark === 'done' && <Check className="h-3 w-3" aria-hidden />}
+                {mark === 'review' && <Flag className="h-3 w-3" aria-hidden />}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+const MARKS: { mark: Mark; label: string; Icon: typeof Check; on: string }[] = [
+  { mark: 'done', label: 'Done', Icon: Check, on: 'border-ok/50 bg-night-3 text-ok' },
+  { mark: 'review', label: 'Review', Icon: Flag, on: 'border-warn/60 bg-night-3 text-warn' },
+];
+
+function TaskMarks({ index, title, mark }: { index: number; title: string; mark: Mark | null }) {
+  return (
+    <span className="flex shrink-0 gap-1" role="group" aria-label={`Mark ${title}`}>
+      {MARKS.map(({ mark: value, label, Icon, on }) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={mark === value}
+          title={value === 'done' ? 'Mark this task done' : 'Come back to this task later'}
+          onClick={() => markTask(index, mark === value ? null : value)}
+          className={cn(
+            'inline-flex h-7 items-center gap-1 rounded-control border px-2 text-xs font-medium transition-colors [@media(pointer:coarse)]:h-9',
+            mark === value ? on : 'border-night-line text-night-ink-2 hover:bg-night-3 hover:text-night-ink',
+          )}
+        >
+          <Icon className="h-3.5 w-3.5" aria-hidden /> {label}
+        </button>
+      ))}
+    </span>
+  );
+}
+
 /** Beside the console on wide screens; over it (console stays connected underneath) on narrow ones. */
-export function DockedNotes({ notes, open, onClose }: { notes: CourseNote[]; open: boolean; onClose: () => void }) {
+export function DockedNotes({ notes, open, tracker, onClose }: { notes: CourseNote[]; open: boolean; tracker?: Tracker; onClose: () => void }) {
   if (!notes.length) return null;
   return (
     <aside
@@ -141,24 +233,31 @@ export function DockedNotes({ notes, open, onClose }: { notes: CourseNote[]; ope
       onKeyDown={(e) => e.key === 'Escape' && onClose()}
       className={cn('absolute inset-0 z-30 bg-night lg:static lg:w-[clamp(22rem,34%,36rem)] lg:shrink-0 lg:border-l lg:border-night-line', !open && 'hidden')}
     >
-      <NotesPanel notes={notes} tone="night" onClose={onClose} />
+      <NotesPanel notes={notes} initialId={tracker?.noteId} tone="night" tracker={tracker} onClose={onClose} />
     </aside>
   );
 }
 
-export function NotesToggle({ open, onToggle, className }: { open: boolean; onToggle: () => void; className?: string }) {
+/** `progress` is the tasks done so far, like "3/10". */
+export function NotesToggle({ open, progress, onToggle, className }: { open: boolean; progress?: string; onToggle: () => void; className?: string }) {
   return (
     <Button
       size="sm"
       variant={open ? 'night-active' : 'night'}
-      className={cn('shrink-0 max-sm:w-9 max-sm:px-0', className)}
+      className={cn('shrink-0', progress ? 'max-sm:px-2' : 'max-sm:w-9 max-sm:px-0', className)}
       aria-expanded={open}
       aria-controls="notes-dock"
       title={open ? 'Hide notes' : 'Show notes and question papers'}
       onClick={onToggle}
     >
       <BookOpen />
-      <span className="max-sm:sr-only">Notes</span>
+      <span className="max-sm:sr-only">{progress ? 'Paper' : 'Notes'}</span>
+      {progress && (
+        <span className="data text-night-ink-2">
+          {progress}
+          <span className="sr-only"> tasks done</span>
+        </span>
+      )}
     </Button>
   );
 }

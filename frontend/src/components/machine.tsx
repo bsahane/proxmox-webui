@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { HoldToConfirmButton } from '@/components/ui/hold-button';
-import { pushToast } from '@/lib/ui-store';
+import { pushToast, useWhileOpen } from '@/lib/ui-store';
 import { cn, copyText } from '@/lib/utils';
 import { ACTIONS, statusOf, usePublicSettings, type LabAction, type useMachineAction } from '@/lib/lab';
 import type { Machine } from '@/types/proxmox';
@@ -29,10 +29,24 @@ type Act = ReturnType<typeof useMachineAction>;
 /* ── Status ─────────────────────────────────────────────────────────────── */
 
 export function StatusDot({ className, busy }: { className: string; busy?: boolean }) {
+  // The busy pulse lands once more when a new state settles, so a machine that comes up in the background is noticed.
+  const [settled, setSettled] = useState(className);
+  const [landing, setLanding] = useState(false);
+  if (!busy && settled !== className) {
+    setSettled(className);
+    setLanding(true);
+  }
   return (
     <span aria-hidden className="relative inline-flex h-2 w-2 shrink-0">
       {busy && <span className={cn('absolute inset-0 animate-ping rounded-full opacity-60', className)} />}
-      <span className={cn('relative inline-flex h-2 w-2 rounded-full', className)} />
+      {!busy && landing && (
+        <span
+          key={className}
+          onAnimationEnd={() => setLanding(false)}
+          className={cn('absolute inset-0 animate-ping rounded-full opacity-60 [animation-iteration-count:1]', className)}
+        />
+      )}
+      <span className={cn('relative inline-flex h-2 w-2 rounded-full transition-colors', className)} />
     </span>
   );
 }
@@ -148,6 +162,7 @@ export function ConfirmDialog({
 }) {
   const night = tone === 'night';
   const fire = () => {
+    if (!open) return; // already confirmed, still animating out
     onOpenChange(false);
     onConfirm();
   };
@@ -224,7 +239,8 @@ export function MachineActions({
   const busy = act.pending !== null;
 
   const ask = (a: LabAction) => (CONFIRM[a] ? setConfirming(a) : act.run(a));
-  const conf = confirming ? CONFIRM[confirming]!(m) : null;
+  const asked = useWhileOpen(confirming !== null, confirming);
+  const conf = asked ? CONFIRM[asked]!(m) : null;
 
   const item = cn(
     'flex cursor-default select-none items-center gap-2.5 rounded px-2.5 py-2 text-sm outline-none',
@@ -281,16 +297,16 @@ export function MachineActions({
         </Menu.Portal>
       </Menu.Root>
 
-      {conf && confirming && (
+      {conf && asked && (
         <ConfirmDialog
           tone={tone}
-          open
+          open={confirming !== null}
           onOpenChange={(o) => !o && setConfirming(null)}
           title={conf.title}
           body={conf.body}
-          confirmLabel={ACTIONS[confirming].label}
-          holdToConfirm={confirming === 'rebuild'}
-          onConfirm={() => act.run(confirming)}
+          confirmLabel={ACTIONS[asked].label}
+          holdToConfirm={asked === 'rebuild'}
+          onConfirm={() => act.run(asked)}
         />
       )}
     </div>
@@ -304,7 +320,7 @@ export function ActionError({ act, tone = 'day' }: { act: Act; tone?: Tone }) {
     <div
       role="alert"
       className={cn(
-        'flex items-start gap-2 rounded-md border px-3 py-2 text-sm',
+        'flex animate-fade items-start gap-2 rounded-md border px-3 py-2 text-sm',
         tone === 'night'
           ? 'border-night-danger/40 bg-night-danger-soft text-night-danger-ink'
           : 'border-danger/30 bg-danger-soft text-danger',

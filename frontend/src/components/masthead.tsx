@@ -4,6 +4,7 @@ import { Bell, Coins, LogOut, PauseCircle, Search } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth-store';
 import { APP_NAME, cn } from '@/lib/utils';
 import { useUpdates } from '@/lib/updates';
+import { hm, useExamSession } from '@/lib/exam';
 import { computeLivePoints, formatDuration, formatPoints, useIsAdmin, useMyFleet, useNow } from '@/lib/lab';
 import { BrandMark } from '@/components/brand-mark';
 import { ThemeMenu } from '@/components/theme-menu';
@@ -14,6 +15,7 @@ export function Masthead({ children }: { children?: ReactNode }) {
   const navigate = useNavigate();
   const { username, logout } = useAuthStore();
   const admin = useIsAdmin();
+  const exam = useExamSession(); // on a phone its clock takes the word's place
 
   const tab = ({ isActive }: { isActive: boolean }) =>
     cn(
@@ -23,7 +25,7 @@ export function Masthead({ children }: { children?: ReactNode }) {
 
   return (
     <header className="night sticky top-0 z-40 bg-night text-night-ink">
-      <div className="mx-auto flex h-12 max-w-6xl items-center gap-1.5 px-3 sm:gap-2 sm:px-6">
+      <div className="mx-auto flex h-12 max-w-7xl items-center gap-1.5 px-3 sm:gap-2 sm:px-6">
         <span className="mr-1 flex shrink-0 items-center gap-2 whitespace-nowrap font-display font-extrabold tracking-tight sm:mr-3">
           <BrandMark />
           <span className="hidden sm:inline">{APP_NAME}</span>
@@ -36,7 +38,10 @@ export function Masthead({ children }: { children?: ReactNode }) {
             Lab
           </NavLink>
           <NavLink to="/exam" className={tab}>
-            Exam<span className="hidden sm:inline">&nbsp;mode</span>
+            <span className={cn(exam && 'max-[440px]:sr-only')}>
+              Exam<span className="hidden lg:inline">&nbsp;mode</span>
+            </span>
+            <ExamClock />
           </NavLink>
           {admin.data && (
             <NavLink to="/admin" className={tab}>
@@ -59,13 +64,13 @@ export function Masthead({ children }: { children?: ReactNode }) {
             )}
           >
             <Search className="h-3.5 w-3.5 shrink-0" aria-hidden />
-            <span className="hidden lg:inline">Quick jump</span>
+            <span className="hidden xl:inline">Quick jump</span>
             <span className="kbd hidden md:inline-flex" aria-hidden>
               ⌘K
             </span>
           </button>
           <ThemeMenu />
-          <span className="data hidden whitespace-nowrap text-xs text-night-ink-2 md:inline">{username}</span>
+          <span className="data hidden whitespace-nowrap text-xs text-night-ink-2 xl:inline">{username}</span>
           <button
             type="button"
             onClick={() => {
@@ -77,11 +82,31 @@ export function Masthead({ children }: { children?: ReactNode }) {
             className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control px-2 text-sm text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink sm:px-2.5"
           >
             <LogOut className="h-4 w-4" aria-hidden />
-            <span className="hidden sm:inline">Sign out</span>
+            <span className="hidden md:inline">Sign out</span>
           </button>
         </div>
       </div>
     </header>
+  );
+}
+
+/** A running exam stays visible from every other page. */
+function ExamClock() {
+  const exam = useExamSession();
+  const now = useNow(exam ? 5000 : 60_000);
+  if (!exam) return null;
+  const minutes = Math.ceil((exam.endsAt - now) / 60_000);
+  return (
+    <span className={cn('text-xs min-[441px]:ml-1.5', minutes <= 5 ? 'text-night-danger-ink' : minutes <= 30 ? 'text-warn' : 'text-night-ink')}>
+      {minutes <= 0 ? (
+        'time’s up'
+      ) : (
+        <>
+          <span className="data">{hm(minutes)}</span>
+          <span className="max-lg:sr-only"> left</span>
+        </>
+      )}
+    </span>
   );
 }
 

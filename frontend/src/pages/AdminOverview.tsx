@@ -1,67 +1,196 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Loader2, RefreshCw, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
-import { formatBytes } from '@/lib/lab';
+import { Meter } from '@/components/ui/meter';
+import { formatBytes, loadTone } from '@/lib/lab';
+import { plural } from '@/lib/updates';
+import { LiveExams } from '@/pages/AdminExams';
 import { cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { Alert, Loading, Section } from '@/pages/Admin';
+import { Alert, Loading, Section } from '@/components/ui/feedback';
 import type { NodeInfo, ReadinessCheck, TemplateInfo } from '@/types/proxmox';
 
 export default function AdminOverview() {
   const q = useQuery({ queryKey: ['readiness'], queryFn: () => proxmoxApi.readiness() });
+  const todo = q.data?.checks.filter((c) => c.status !== 'ok') ?? [];
 
-  if (q.isError)
-    return (
-      <div className="mt-6">
-        <Alert>{explain(q.error)}</Alert>
-      </div>
-    );
-  if (!q.data) return <Loading>Checking Proxmox…</Loading>;
-
-  const { checks, templates, nodes } = q.data;
-  const todo = checks.filter((c) => c.status !== 'ok').length;
-
+  // Setup comes from Proxmox and can be slow or down; what needs attention doesn't wait for it.
   return (
     <div className="mt-6 space-y-6">
-      <Section
-        title="Setup checklist"
-        current={todo ? `${todo} to do` : 'All set'}
-        help="What Proxmox needs before labs can be created for students. Checked live against Proxmox each time you open this page."
-      >
-        <ul className="divide-y divide-line">
-          {checks.map((c) => (
-            <CheckRow key={c.id} c={c} />
-          ))}
-        </ul>
-        <Button variant="ghost" size="sm" className="mt-3" onClick={() => q.refetch()} disabled={q.isFetching}>
-          <RefreshCw className={cn(q.isFetching && 'animate-spin')} aria-hidden />
-          Check again
-        </Button>
-      </Section>
+      <Attention setup={todo} nodes={q.data?.nodes ?? []} />
+      <LiveExams />
+      {q.isLoadingError ? (
+        <Alert>{explain(q.error)}</Alert>
+      ) : !q.data ? (
+        <Loading>Checking Proxmox…</Loading>
+      ) : (
+        <>
+          <Section
+            title="Nodes"
+            current={
+              <Link to="/admin/nodes" className="text-accent-ink underline underline-offset-2">
+                {q.data.nodes.filter((n) => n.status === 'online').length} of {q.data.nodes.length} online · Manage nodes
+              </Link>
+            }
+            help="Memory across online Proxmox servers determines how many labs can run simultaneously. Extra nodes can wake and power off automatically."
+          >
+            <NodesTable nodes={q.data.nodes} />
+          </Section>
 
-      <Section
-        title="Nodes"
-        current={
-          <Link to="/admin/nodes" className="text-accent-ink underline underline-offset-2">
-            {nodes.filter((n) => n.status === 'online').length} of {nodes.length} online · Manage nodes
-          </Link>
-        }
-        help="Memory across online Proxmox servers determines how many labs can run simultaneously. Extra nodes can wake and power off automatically."
-      >
-        <NodesTable nodes={nodes} />
-      </Section>
+          <Fold
+            id="setup"
+            title="Setup checklist"
+            current={todo.length ? `${todo.length} to do` : 'All set'}
+            startOpen={todo.length > 0}
+            help="What Proxmox needs before labs can be created for students. Checked live against Proxmox each time you open this page."
+          >
+            <ul className="divide-y divide-line">
+              {q.data.checks.map((c) => (
+                <CheckRow key={c.id} c={c} />
+              ))}
+            </ul>
+            <Button variant="ghost" size="sm" className="mt-3" onClick={() => q.refetch()} disabled={q.isFetching}>
+              <RefreshCw className={cn(q.isFetching && 'animate-spin')} aria-hidden />
+              Check again
+            </Button>
+          </Fold>
 
-      <Section
-        title="Templates"
-        current={`${templates.length} found`}
-        help="Lab machines are cloned from these. Linked clones take seconds and almost no disk; the guest agent lets the app check machines later without a network path."
-      >
-        {templates.length ? <TemplatesTable templates={templates} /> : <p className="text-sm text-ink-2">No templates yet.</p>}
-      </Section>
+          <Fold
+            id="templates"
+            title="Templates"
+            current={`${q.data.templates.length} found`}
+            startOpen={false}
+            help="Lab machines are cloned from these. Linked clones take seconds and almost no disk; the guest agent lets the app check machines later without a network path."
+          >
+            {q.data.templates.length ? <TemplatesTable templates={q.data.templates} /> : <p className="text-sm text-ink-2">No templates yet.</p>}
+          </Fold>
+        </>
+      )}
     </div>
+  );
+}
+
+/** Reference material: there when wanted, one line when not. */
+function Fold({ id, title, current, help, startOpen, children }: { id: string; title: string; current: string; help: string; startOpen: boolean; children: ReactNode }) {
+  return (
+    <details id={id} open={startOpen} className="group scroll-mt-16 rounded-lg border border-line bg-surface shadow-panel">
+      <summary className="flex cursor-pointer list-none items-center gap-3 rounded-lg px-4 py-4 sm:px-6 [&::-webkit-details-marker]:hidden">
+        <h2 className="flex-1 font-semibold">{title}</h2>
+        <span className="text-sm text-ink-2">{current}</span>
+        <ChevronDown className="h-4 w-4 text-ink-2 transition-transform group-open:rotate-180" aria-hidden />
+      </summary>
+      <div className="px-4 pb-4 sm:px-6 sm:pb-6">
+        <p className="mb-5 max-w-prose text-sm text-ink-2">{help}</p>
+        {children}
+      </div>
+    </details>
+  );
+}
+
+interface Todo {
+  key: string;
+  bad?: boolean; // something is broken, not just waiting
+  text: string;
+  detail?: string;
+  to: string;
+  action: string;
+}
+
+const DAY = 86_400_000;
+const names = (list: string[]) => (list.length > 3 ? `${list.slice(0, 3).join(', ')} and ${list.length - 3} more` : list.join(', '));
+
+/** Everything across the app that waits for the instructor, worst first. */
+function Attention({ setup, nodes }: { setup: ReadinessCheck[]; nodes: NodeInfo[] }) {
+  const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => proxmoxApi.jobs(), refetchInterval: 15_000 });
+  const labs = useQuery({ queryKey: ['labs'], queryFn: () => proxmoxApi.labs(), refetchInterval: 15_000 });
+  const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students() });
+  const desk = useQuery({ queryKey: ['desk'], queryFn: () => proxmoxApi.desk(), refetchInterval: 30_000 });
+
+  const all = [jobs, labs, students, desk];
+  const failed = all.some((x) => x.isLoadingError);
+  const now = Date.now();
+  const todo: Todo[] = [];
+  const add = (t: Todo | false | undefined) => t && todo.push(t);
+
+  for (const n of nodes)
+    add(!['online', 'offline', 'waking', 'shutting_down'].includes(n.status) && { key: `node-${n.node}`, bad: true, text: `${n.nodeName ?? n.node} isn’t responding`, to: '/admin/nodes', action: 'Check nodes' });
+
+  const failedLabs = labs.data?.filter((l) => l.status === 'failed') ?? [];
+  add(failedLabs.length > 0 && { key: 'labs', bad: true, text: `${plural(failedLabs.length, 'lab')} failed to build`, detail: names(failedLabs.map((l) => l.pool)), to: failedLabs.length === 1 ? `/admin/labs?q=${failedLabs[0].pool}` : '/admin/labs', action: 'Open labs' });
+
+  const failedJobs = jobs.data?.filter((j) => j.status === 'failed' && now - Date.parse(j.finished_at ?? j.created_at) < DAY) ?? [];
+  add(failedJobs.length > 0 && { key: 'jobs-failed', bad: true, text: `${plural(failedJobs.length, 'job')} failed in the last day`, detail: names(failedJobs.map((j) => j.payload.summary ?? j.kind)), to: '/admin/jobs', action: 'Open jobs' });
+
+  const waitingJobs = jobs.data?.filter((j) => j.status === 'waiting_for_admin') ?? [];
+  add(waitingJobs.length > 0 && { key: 'jobs', text: `${plural(waitingJobs.length, 'job')} waiting for your decision`, detail: names(waitingJobs.map((j) => j.payload.summary ?? j.kind)), to: '/admin/jobs', action: 'Review' });
+
+  const chats = desk.data?.chats.filter((c) => c.waiting).length ?? 0;
+  add(chats > 0 && { key: 'desk', text: `${plural(chats, 'enquiry', 'enquiries')} waiting for a reply`, to: '/admin/desk', action: 'Open the desk' });
+
+  // Below an hour of one machine, the same line the student sees.
+  const short = students.data?.filter((s) => s.enabled && s.points && s.points.balance_seconds <= 3600) ?? [];
+  add(short.length > 0 && { key: 'points', text: `${plural(short.length, 'student')} out of points or nearly`, detail: names(short.map((s) => s.username)), to: short.length === 1 ? `/admin/students?q=${short[0].username}` : '/admin/students', action: 'Add points' });
+
+  const ended = labs.data?.filter((l) => l.ends_at && Date.parse(l.ends_at) <= now) ?? [];
+  add(ended.length > 0 && { key: 'ended', text: `${plural(ended.length, 'lab')} past the end date`, detail: names(ended.map((l) => l.pool)), to: ended.length === 1 ? `/admin/labs?q=${ended[0].pool}` : '/admin/labs', action: 'Open labs' });
+
+  for (const c of setup) add({ key: c.id, bad: c.status === 'fail', text: c.label, detail: c.detail, to: '#setup', action: 'See the checklist' });
+
+  todo.sort((a, b) => Number(b.bad ?? false) - Number(a.bad ?? false));
+  const loading = all.some((x) => x.isLoading);
+
+  return (
+    <section className="rounded-lg border border-line bg-surface shadow-panel" aria-labelledby="attention">
+      <h2 id="attention" className="border-b border-line px-4 py-3 font-semibold sm:px-6">
+        Needs attention
+      </h2>
+      {todo.length > 0 ? (
+        <ul className="divide-y divide-line text-sm">
+          {todo.map((t) => {
+            const Icon = t.bad ? XCircle : AlertTriangle;
+            const link = 'shrink-0 text-accent-ink underline underline-offset-2';
+            return (
+              <li key={t.key} className="flex items-start gap-3 px-4 py-3 sm:px-6">
+                <Icon className={cn('mt-0.5 h-4 w-4 shrink-0', t.bad ? 'text-danger' : 'text-warn-ink')} aria-hidden />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">{t.text}</p>
+                  {t.detail && <p className="mt-0.5 text-ink-2 [overflow-wrap:anywhere]">{t.detail}</p>}
+                </div>
+                {t.to.startsWith('#') ? (
+                  <a href={t.to} className={link}>
+                    {t.action}
+                  </a>
+                ) : (
+                  <Link to={t.to} className={link}>
+                    {t.action}
+                  </Link>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="flex items-center gap-2.5 px-4 py-4 text-sm text-ink-2 sm:px-6">
+          {loading ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Checking labs, students and jobs…
+            </>
+          ) : failed ? null : (
+            <>
+              <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden /> Nothing is waiting for you.
+            </>
+          )}
+        </p>
+      )}
+      {failed && (
+        <p role="alert" className="border-t border-line px-4 py-3 text-sm text-danger sm:px-6">
+          Part of this couldn’t be checked, so something may be missing here. Reload the page to try again.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -175,9 +304,7 @@ function NodesTable({ nodes }: { nodes: NodeInfo[] }) {
                   <span className="data whitespace-nowrap">
                     {formatBytes(n.mem)} / {formatBytes(n.maxmem)}
                   </span>
-                  <span className="hidden h-1.5 w-24 overflow-hidden rounded-full bg-surface-2 sm:block" aria-hidden>
-                    <span className={cn('block h-full', used > 0.85 ? 'bg-danger' : 'bg-accent')} style={{ width: `${Math.round(used * 100)}%` }} />
-                  </span>
+                  <Meter value={used} tone={loadTone(used)} className="hidden w-24 sm:block" />
                 </div>
               </td>
             </tr>

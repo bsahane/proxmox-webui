@@ -1,7 +1,7 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
 import type { AdminPost, Audience, AiProviderInput, DeskMessage, NumberUse, DeskState, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
-import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, TemplateSource, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
+import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, ExamAttempt, ExamProgress, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, TemplateSource, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
 // Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
 const pve = axios.create({ baseURL: '/api2/json/', timeout: 30000 });
@@ -139,6 +139,23 @@ export const proxmoxApi = {
   /** Student point balance and recent point ledger entries. */
   async myPoints(): Promise<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[] }> {
     return (await labsApi.get<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[] }>('points')).data;
+  },
+
+  /** This account's own practice exams, newest first. */
+  async exams(): Promise<ExamAttempt[]> {
+    return (await labsApi.get<ExamAttempt[]>('exams')).data;
+  },
+
+  async startExam(exam: { pool: string; minutes: number; paper?: string }): Promise<number> {
+    return (await labsApi.post<{ id: number }>('exams', exam, { timeout: 8000 })).data.id;
+  },
+
+  async saveExamProgress(id: number, progress: ExamProgress): Promise<void> {
+    await labsApi.patch(`exams/${id}`, progress);
+  },
+
+  async adminExams(): Promise<ExamAttempt[]> {
+    return (await adminApi.get<ExamAttempt[]>('exams')).data;
   },
 
   /** Notes and question papers shared with this account (admins: everything that is shared). */

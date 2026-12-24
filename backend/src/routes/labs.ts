@@ -7,6 +7,7 @@ import { authorizeGuestAccess, studentFleetView } from '../services/studentAcces
 import { checkStudentCanRunVm, listPointLedger, triggerPointsMeterNow } from '../services/points.js';
 import { visibleNoteBody, visibleNotes } from '../services/notes.js';
 import { settings } from '../services/settings.js';
+import { listExams, readExamProgress, readExamStart, startExam, updateExam } from '../services/exams.js';
 
 export const labsRouter = Router();
 
@@ -70,6 +71,46 @@ labsRouter.get('/notes/:id', wrap(async (req: Request, res: Response) => {
     return;
   }
   res.json({ body });
+}));
+
+/* ── Practice exams (own attempts only; see services/exams.ts) ─────────── */
+
+/** The verified caller; answers 401 itself when the session has ended. */
+async function callerOr401(res: Response) {
+  const caller = await verifyTicketIdentity(res.locals.ticket);
+  if (!caller) res.status(401).json({ message: 'Your session has ended. Sign in again.' });
+  return caller;
+}
+
+labsRouter.get('/exams', wrap(async (_req: Request, res: Response) => {
+  const caller = await callerOr401(res);
+  if (caller) res.json(await listExams(caller.username, 50));
+}));
+
+labsRouter.post('/exams', wrap(async (req: Request, res: Response) => {
+  const caller = await callerOr401(res);
+  if (!caller) return;
+  const start = readExamStart(req.body);
+  if ('error' in start) {
+    res.status(400).json({ message: start.error });
+    return;
+  }
+  res.status(201).json({ id: await startExam(caller.username, start) });
+}));
+
+labsRouter.patch('/exams/:id', wrap(async (req: Request, res: Response) => {
+  const caller = await callerOr401(res);
+  if (!caller) return;
+  const progress = readExamProgress(req.body);
+  if ('error' in progress) {
+    res.status(400).json({ message: progress.error });
+    return;
+  }
+  if (!/^\d{1,9}$/.test(req.params.id) || !(await updateExam(Number(req.params.id), caller.username, progress))) {
+    res.status(404).json({ message: 'That exam has already ended.' });
+    return;
+  }
+  res.status(204).end();
 }));
 
 /** Launch an assigned on-demand lab onto an available online node (or wake a standby server). */

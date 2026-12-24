@@ -1,89 +1,135 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Suspense, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import * as Menu from '@radix-ui/react-dropdown-menu';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Check, ChevronRight, Copy, Eye, EyeOff, ExternalLink, Loader2 } from 'lucide-react';
+import { Check, ChevronRight, ChevronsUpDown, Copy, Eye, EyeOff, ExternalLink, Loader2 } from 'lucide-react';
 import { Masthead } from '@/components/masthead';
 import { Button } from '@/components/ui/button';
+import { Alert, Loading, Section } from '@/components/ui/feedback';
+import { ADMIN_NAV } from '@/lib/admin-nav';
 import { useIsAdmin } from '@/lib/lab';
-import { pushToast } from '@/lib/ui-store';
+import { pushToast, usePageTitle } from '@/lib/ui-store';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
 import { cn, copyText } from '@/lib/utils';
 import type { AdminSettings as Settings } from '@/types/proxmox';
 
-/** The admin area: Masthead, a tab row, and the active tab below it. Only Proxmox admins get in. */
+/** The admin area: Masthead, grouped sections down the side (a menu on small screens), and the open page. Only Proxmox admins get in. */
 export default function AdminLayout() {
   const admin = useIsAdmin();
   const location = useLocation();
-  const navRef = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    navRef.current
-      ?.querySelector<HTMLElement>('[aria-current="page"]')
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [location.pathname]);
+  const waiting = useWaiting(admin.data === true);
+  const pages = ADMIN_NAV.flatMap((g) => g.pages);
+  // /admin is a prefix of everything, so the longest match wins.
+  const current = pages.filter((p) => location.pathname === p.to || location.pathname.startsWith(`${p.to}/`)).pop() ?? pages[0];
+  usePageTitle(current.label);
 
   if (admin.data === false) return <Navigate to="/dashboard" replace />;
-
-  const tab = ({ isActive }: { isActive: boolean }) =>
-    cn(
-      'relative flex h-10 shrink-0 items-center px-1 text-sm font-medium transition-colors',
-      isActive ? 'text-ink' : 'text-ink-2 hover:text-ink',
-    );
 
   return (
     <div className="min-h-screen">
       <Masthead />
-      <main className="mx-auto max-w-6xl px-4 pb-16 pt-6 sm:pt-8 sm:px-6">
-        <h1 className="text-2xl font-semibold tracking-tight">Admin</h1>
-        <nav
-          ref={navRef}
-          className="tab-rail scroll-fade-x mt-4 flex gap-6 overflow-x-auto overflow-y-hidden border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          aria-label="Admin"
-        >
-          <NavLink to="/admin" end className={tab}>
-            Overview
-          </NavLink>
-          <NavLink to="/admin/nodes" className={tab}>
-            Nodes
-          </NavLink>
-          <NavLink to="/admin/students" className={tab}>
-            Students
-          </NavLink>
-          <NavLink to="/admin/templates" className={tab}>
-            Templates
-          </NavLink>
-          <NavLink to="/admin/blueprints" className={tab}>
-            Blueprints
-          </NavLink>
-          <NavLink to="/admin/labs" className={tab}>
-            Labs
-          </NavLink>
-          <NavLink to="/admin/notes" className={tab}>
-            Notes
-          </NavLink>
-          <NavLink to="/admin/updates" className={tab}>
-            Updates
-          </NavLink>
-          <NavLink to="/admin/whatsapp" className={tab}>
-            WhatsApp
-          </NavLink>
-          <NavLink to="/admin/desk" className={tab}>
-            Desk
-          </NavLink>
-          <NavLink to="/admin/jobs" className={tab}>
-            Jobs
-          </NavLink>
-          <NavLink to="/admin/audit" className={tab}>
-            Audit
-          </NavLink>
-          <NavLink to="/admin/settings" className={tab}>
-            Settings
-          </NavLink>
+      <main className="mx-auto max-w-7xl items-start gap-10 px-4 pb-16 pt-5 sm:px-6 lg:grid lg:grid-cols-[11.5rem_minmax(0,1fr)] lg:pt-8">
+        <nav className="sticky top-[4.5rem] hidden max-h-[calc(100vh-5.5rem)] space-y-5 overflow-y-auto lg:block" aria-label="Admin">
+          {ADMIN_NAV.map(({ group, pages }) => (
+            <div key={group ?? 'top'}>
+              {group && <p className="mb-1 px-2.5 text-xs text-ink-2">{group}</p>}
+              <ul className="space-y-0.5">
+                {pages.map((p) => (
+                  <li key={p.to}>
+                    <NavLink
+                      to={p.to}
+                      end={p.to === '/admin'}
+                      className={({ isActive }) =>
+                        cn(
+                          'group flex h-9 items-center gap-2.5 rounded-control px-2.5 text-sm transition-colors',
+                          isActive ? 'bg-surface-2 font-medium text-ink' : 'text-ink-2 hover:bg-surface-2/60 hover:text-ink',
+                        )
+                      }
+                    >
+                      <p.Icon className="h-4 w-4 shrink-0 group-aria-[current=page]:text-accent-ink" aria-hidden />
+                      <span className="flex-1">{p.label}</span>
+                      <WaitingCount n={waiting[p.to]} />
+                    </NavLink>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
         </nav>
-        {admin.data && <Outlet />}
+
+        <div className="min-w-0">
+          <Menu.Root>
+            <Menu.Trigger asChild>
+              <Button className="mb-5 w-full justify-between lg:hidden">
+                <span className="flex items-center gap-2.5">
+                  <current.Icon className="text-ink-2" aria-hidden /> {current.label}
+                </span>
+                <span className="flex items-center gap-2">
+                  <WaitingCount n={Object.values(waiting).reduce((a, b) => a + b, 0)} />
+                  <ChevronsUpDown className="text-ink-2" aria-hidden />
+                  <span className="sr-only">Change admin page</span>
+                </span>
+              </Button>
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Content
+                sideOffset={6}
+                className="menu-pop z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto rounded-md border border-line bg-surface p-1 text-ink shadow-pop animate-pop"
+              >
+                {ADMIN_NAV.map(({ group, pages }) => (
+                  <Menu.Group key={group ?? 'top'}>
+                    {group && <Menu.Label className="px-2.5 pb-1 pt-2.5 text-xs text-ink-2">{group}</Menu.Label>}
+                    {pages.map((p) => (
+                      <Menu.Item key={p.to} asChild>
+                        <Link
+                          to={p.to}
+                          aria-current={p === current ? 'page' : undefined}
+                          className="flex h-10 items-center gap-2.5 rounded px-2.5 text-sm outline-none data-[highlighted]:bg-surface-2 aria-[current=page]:font-medium"
+                        >
+                          <p.Icon className="h-4 w-4 text-ink-2" aria-hidden />
+                          <span className="flex-1">{p.label}</span>
+                          <WaitingCount n={waiting[p.to]} />
+                          {p === current && <Check className="h-4 w-4 text-accent-ink" aria-hidden />}
+                        </Link>
+                      </Menu.Item>
+                    ))}
+                  </Menu.Group>
+                ))}
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu.Root>
+
+          <h1 className="text-2xl font-semibold tracking-tight">{current.label}</h1>
+          {admin.data && (
+            // Keyed by the query, so a search from quick jump lands even when that page is already open.
+            <Suspense key={location.search} fallback={<Loading>Loading…</Loading>}>
+              <Outlet />
+            </Suspense>
+          )}
+        </div>
       </main>
     </div>
+  );
+}
+
+/** Things only an admin can move along, by the page that handles them. */
+function useWaiting(enabled: boolean): Record<string, number> {
+  const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => proxmoxApi.jobs(), enabled, refetchInterval: 15_000 });
+  const desk = useQuery({ queryKey: ['desk'], queryFn: () => proxmoxApi.desk(), enabled, refetchInterval: 30_000 });
+  return {
+    '/admin/jobs': jobs.data?.filter((j) => j.status === 'waiting_for_admin').length ?? 0,
+    '/admin/desk': desk.data?.chats.filter((c) => c.waiting).length ?? 0,
+  };
+}
+
+function WaitingCount({ n }: { n: number | undefined }) {
+  if (!n) return null;
+  return (
+    <span className="data rounded-control bg-warn-soft px-1.5 text-xs font-medium leading-5 text-warn-ink">
+      {n}
+      <span className="sr-only"> waiting for you</span>
+    </span>
   );
 }
 
@@ -521,34 +567,4 @@ function Status({ save }: { save: ReturnType<typeof useSave> }) {
       </p>
     );
   return null;
-}
-
-export function Loading({ children }: { children: ReactNode }) {
-  return (
-    <p className="mt-8 flex items-center gap-2 text-ink-2">
-      <Loader2 className="h-4 w-4 animate-spin" /> {children}
-    </p>
-  );
-}
-
-export function Alert({ children }: { children: ReactNode }) {
-  return (
-    <div role="alert" className="mt-4 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm text-danger first:mt-0">
-      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-      <span>{children}</span>
-    </div>
-  );
-}
-
-export function Section({ title, current, help, children }: { title: string; current: ReactNode; help: ReactNode; children: ReactNode }) {
-  return (
-    <section className="rounded-lg border border-line bg-surface p-4 shadow-panel sm:p-6" aria-label={title}>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 className="font-semibold">{title}</h2>
-        <div className="text-sm text-ink-2">{current}</div>
-      </div>
-      <p className="mb-5 mt-1.5 max-w-prose text-sm text-ink-2">{help}</p>
-      {children}
-    </section>
-  );
 }

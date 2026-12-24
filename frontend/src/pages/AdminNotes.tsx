@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { pushToast } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
-import { Alert, Loading } from '@/pages/Admin';
+import { Alert, Loading } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { AdminNote, Blueprint, Lab, NoteInput } from '@/types/proxmox';
 

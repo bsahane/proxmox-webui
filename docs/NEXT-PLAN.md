@@ -151,6 +151,13 @@ Design, Red Hat comparison and what comes next: [ACCESS-PLAN.md](ACCESS-PLAN.md)
 
 Not built: answers about a student's own lab or points, a daily summary, replies without approval.
 
+### 5.9 Interface rework and exam history (built 2026-12-24)
+
+What changed: [ADMIN-PLAN.md](ADMIN-PLAN.md), Phase 7. Checked against a mock Proxmox only. Still owed, and needs the user:
+
+- [ ] **A real exam:** a test student starts an exam on a lab with a question paper, marks a few tasks, ends it, and finds it under Past exams and in Admin → Exams.
+- [ ] **The admin Lab page on the real server:** guests outside labs show no Start all, Shut down all or Auto-stop.
+
 ---
 
 ## 6. Not in this plan (don't start without the user)

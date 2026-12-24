@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Play, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Meter } from '@/components/ui/meter';
 import { StatusDot } from '@/components/machine';
 import { cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { Alert, Loading } from '@/pages/Admin';
+import { Alert, Loading } from '@/components/ui/feedback';
 import type { Job, JobStatus } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -28,7 +29,7 @@ export default function AdminJobs() {
     refetchInterval: (q) => (q.state.data?.some(active) ? 2000 : 15_000),
   });
 
-  if (jobs.isError)
+  if (jobs.isLoadingError)
     return (
       <div className="mt-6">
         <Alert>{explain(jobs.error)}</Alert>
@@ -95,15 +96,9 @@ function JobCard({ j }: { j: Job }) {
           aria-valuemax={j.steps.length}
           aria-valuenow={finished}
           aria-label="Job step completion"
-          className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-2"
+          className="mt-3"
         >
-          <div
-            className={cn(
-              'h-full transition-[width] duration-200',
-              j.status === 'failed' ? 'bg-danger' : j.status === 'done' ? 'bg-ok' : 'bg-accent',
-            )}
-            style={{ width: `${Math.round((finished / j.steps.length) * 100)}%` }}
-          />
+          <Meter value={finished / j.steps.length} tone={j.status === 'failed' ? 'danger' : j.status === 'done' ? 'ok' : 'calm'} />
         </div>
       )}
 

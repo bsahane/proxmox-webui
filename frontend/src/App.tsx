@@ -1,4 +1,4 @@
-import { useEffect, type ReactElement } from 'react';
+import { Suspense, lazy, useEffect, type ReactElement } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { CommandPalette } from '@/components/command-palette';
@@ -7,22 +7,27 @@ import { useAuthStore } from '@/stores/auth-store';
 import { proxmoxApi } from '@/services/proxmox-api';
 import Login from '@/pages/Login';
 import Dashboard from '@/pages/Dashboard';
-import Exam from '@/pages/Exam';
-import Updates from '@/pages/Updates';
-import Console from '@/pages/Console';
-import AdminLayout, { AdminSettings } from '@/pages/Admin';
-import AdminOverview from '@/pages/AdminOverview';
-import AdminNodes from '@/pages/AdminNodes';
-import AdminStudents from '@/pages/AdminStudents';
-import AdminBlueprints, { BlueprintEditor } from '@/pages/AdminBlueprints';
-import AdminTemplates from '@/pages/AdminTemplates';
-import AdminLabs from '@/pages/AdminLabs';
-import AdminNotes from '@/pages/AdminNotes';
-import AdminUpdates from '@/pages/AdminUpdates';
-import AdminWhatsApp from '@/pages/AdminWhatsApp';
-import AdminDesk from '@/pages/AdminDesk';
-import AdminJobs from '@/pages/AdminJobs';
-import AdminAudit from '@/pages/AdminAudit';
+
+// Sign-in and the lab load at once; the rest when first opened, so a student never downloads the admin area.
+const Exam = lazy(() => import('@/pages/Exam'));
+const Updates = lazy(() => import('@/pages/Updates'));
+const Console = lazy(() => import('@/pages/Console'));
+const AdminLayout = lazy(() => import('@/pages/Admin'));
+const AdminSettings = lazy(() => import('@/pages/Admin').then((m) => ({ default: m.AdminSettings })));
+const AdminOverview = lazy(() => import('@/pages/AdminOverview'));
+const AdminNodes = lazy(() => import('@/pages/AdminNodes'));
+const AdminStudents = lazy(() => import('@/pages/AdminStudents'));
+const AdminBlueprints = lazy(() => import('@/pages/AdminBlueprints'));
+const BlueprintEditor = lazy(() => import('@/pages/AdminBlueprints').then((m) => ({ default: m.BlueprintEditor })));
+const AdminTemplates = lazy(() => import('@/pages/AdminTemplates'));
+const AdminLabs = lazy(() => import('@/pages/AdminLabs'));
+const AdminExams = lazy(() => import('@/pages/AdminExams'));
+const AdminNotes = lazy(() => import('@/pages/AdminNotes'));
+const AdminUpdates = lazy(() => import('@/pages/AdminUpdates'));
+const AdminWhatsApp = lazy(() => import('@/pages/AdminWhatsApp'));
+const AdminDesk = lazy(() => import('@/pages/AdminDesk'));
+const AdminJobs = lazy(() => import('@/pages/AdminJobs'));
+const AdminAudit = lazy(() => import('@/pages/AdminAudit'));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } },
@@ -48,6 +53,7 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
+        <Suspense fallback={<div className="min-h-screen" aria-busy="true" />}>
         <Routes>
           <Route path="/" element={<Login />} />
           <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
@@ -63,6 +69,7 @@ export default function App() {
             <Route path="blueprints/new" element={<BlueprintEditor />} />
             <Route path="blueprints/:id" element={<BlueprintEditor />} />
             <Route path="labs" element={<AdminLabs />} />
+            <Route path="exams" element={<AdminExams />} />
             <Route path="notes" element={<AdminNotes />} />
             <Route path="updates" element={<AdminUpdates />} />
             <Route path="whatsapp" element={<AdminWhatsApp />} />
@@ -74,6 +81,7 @@ export default function App() {
           <Route path="/console/:node/:type/:vmid" element={<RequireAuth><Console /></RequireAuth>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
         <CommandPalette />
         <ToastViewport />
       </BrowserRouter>

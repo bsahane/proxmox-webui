@@ -2,8 +2,8 @@
 
 A student-facing web app that recreates the lab and exam environment Red Hat Learning provides, running on your own Proxmox VE host.
 
-- **Lab page** (modelled on the Red Hat Online Learning "Lab Environment" page): each student sees only their own machines, with Start / Shut down, Reboot, Reset (power-cycle), Power off, **Rebuild** (roll back to the `initial` snapshot), a console button, and a lab-wide **auto-stop** timer (−1 h / +1 h).
-- **Exam mode**: a timed practice exam. Pick a time limit (2:00–4:00 presets or any length), and one screen gives you the countdown, a tab per machine, and that machine's console and power controls. Consoles stay connected while you switch tabs.
+- **Lab page** (modelled on the Red Hat Online Learning "Lab Environment" page): each student sees only their own machines, with Start / Shut down, Reboot, Reset (power-cycle), Power off, **Rebuild** (roll back to the `initial` snapshot), a console button, and a lab-wide **auto-stop** timer (15 minutes at a time).
+- **Exam mode**: a timed practice exam. Pick a time limit (2:00–4:00 presets or any length), and one screen gives you the countdown, a tab per machine, and that machine's console and power controls. Consoles stay connected while you switch tabs. The question paper sits beside the console with a Done and Review mark on every task, and each attempt is saved so students can compare runs and instructors can see who is sitting one.
 - **Console window**: Proxmox's own noVNC (VMs) or xterm.js (containers), proxied same-origin, with power controls in the title bar.
 
 Students never see or need the Proxmox UI. Proxmox stays the source of truth for permissions, consoles and snapshots. See [PRODUCT.md](PRODUCT.md) for the product brief.

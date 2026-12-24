@@ -10,7 +10,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { POST_KIND, describeAudience, formatDay, plural, useWhatsApp } from '@/lib/updates';
 import { pushToast } from '@/lib/ui-store';
 import { APP_NAME, cn } from '@/lib/utils';
-import { Alert, Loading } from '@/pages/Admin';
+import { Alert, Loading } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { AdminPost, Cohort, PostInput, Student } from '@/types/proxmox';
 

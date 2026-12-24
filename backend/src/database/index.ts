@@ -181,6 +181,22 @@ export async function initDatabase(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS idx_point_ledger_user_at ON point_ledger (userid, at DESC);
 
+      -- Timed practice exams. Task counts are the student's own marks, not a grade.
+      CREATE TABLE IF NOT EXISTS exam_attempts (
+        id SERIAL PRIMARY KEY,
+        userid TEXT NOT NULL,
+        pool TEXT NOT NULL,
+        course TEXT,
+        paper TEXT,
+        minutes INTEGER NOT NULL CHECK (minutes BETWEEN 10 AND 600),
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        ended_at TIMESTAMPTZ,
+        tasks_total INTEGER NOT NULL DEFAULT 0,
+        tasks_done INTEGER NOT NULL DEFAULT 0,
+        tasks_review INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_exam_attempts_user ON exam_attempts (userid, started_at DESC);
+
       -- Announcements and articles. No published_at = draft. The audience is everyone, or cohorts and/or students.
       CREATE TABLE IF NOT EXISTS posts (
         id SERIAL PRIMARY KEY,

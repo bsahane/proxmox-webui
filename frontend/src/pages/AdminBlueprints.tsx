@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
 import { cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { Alert, Loading } from '@/pages/Admin';
+import { Alert, Loading } from '@/components/ui/feedback';
 import { BLANK, DEFAULT_STARTER, NETWORK, STARTERS, type Draft, type Starter } from '@/lib/blueprint-starters';
 import type { Blueprint, BlueprintCheck, BlueprintSpec } from '@/types/proxmox';
 
@@ -32,7 +32,7 @@ export default function AdminBlueprints() {
   const [picking, setPicking] = useState(false);
   const start = (d: Draft) => navigate('/admin/blueprints/new', { state: { slug: d.slug, name: d.name, spec: d.spec } });
 
-  if (list.isError)
+  if (list.isLoadingError)
     return (
       <div className="mt-6">
         <Alert>{explain(list.error)}</Alert>
@@ -289,7 +289,7 @@ export function BlueprintEditor() {
   const fromState = useLocation().state as Draft | null;
 
   if (id) {
-    if (list.isError) return <Alert>{explain(list.error)}</Alert>;
+    if (list.isLoadingError) return <Alert>{explain(list.error)}</Alert>;
     if (!list.data) return <Loading>Loading blueprint…</Loading>;
     const b = list.data.find((x) => String(x.id) === id);
     if (!b) return <Alert>That blueprint doesn’t exist any more.</Alert>;

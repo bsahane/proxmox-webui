@@ -6,8 +6,7 @@ import { ComposeWhatsApp, type ComposeStart } from '@/components/whatsapp-compos
 import { Button } from '@/components/ui/button';
 import { plural, useWhatsApp } from '@/lib/updates';
 import { cn } from '@/lib/utils';
-import { Alert, Loading } from '@/pages/Admin';
-import { Modal } from '@/pages/AdminStudents';
+import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { NumberUse, WhatsAppBroadcast, WhatsAppNumber, WhatsAppSendStatus, WhatsAppState } from '@/types/proxmox';
 

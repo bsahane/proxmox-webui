@@ -8,8 +8,9 @@ import { MarkdownBody } from '@/components/notes';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { POST_KIND, formatDay, useUpdates } from '@/lib/updates';
+import { usePageTitle } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
-import { Alert, Loading } from '@/pages/Admin';
+import { Alert, Loading } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
 import type { PostKind, UpdateItem } from '@/types/proxmox';
@@ -19,10 +20,11 @@ const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 /** Announcements and articles for this account: the list, or one of them at /updates/:id. */
 export default function Updates() {
   const { id } = useParams();
+  usePageTitle('Updates');
   return (
     <div className="min-h-screen">
       <Masthead />
-      <main className="mx-auto max-w-6xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8">{id ? <Reader key={id} id={Number(id)} /> : <List />}</main>
+      <main className="mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8">{id ? <Reader key={id} id={Number(id)} /> : <List />}</main>
     </div>
   );
 }
@@ -70,7 +72,7 @@ function List() {
         )}
       </div>
       <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
-        {updates.isError ? (
+        {updates.isLoadingError ? (
           <Alert>{explain(updates.error)}</Alert>
         ) : !updates.data ? (
           <Loading>Loading updates…</Loading>

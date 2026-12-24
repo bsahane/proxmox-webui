@@ -1,4 +1,22 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { APP_NAME } from '@/lib/utils';
+
+/** `value` while open, then the last open value, so an overlay keeps its content through its exit animation. */
+export function useWhileOpen<T>(open: boolean, value: T): T {
+  const last = useRef(value);
+  if (open) last.current = value;
+  return last.current;
+}
+
+/** Names the browser tab while the page is open. */
+export function usePageTitle(title: string): void {
+  useEffect(() => {
+    document.title = `${title} · ${APP_NAME}`;
+    return () => {
+      document.title = APP_NAME;
+    };
+  }, [title]);
+}
 
 /* ── Toast store ────────────────────────────────────────────────────────── */
 

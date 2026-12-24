@@ -4,7 +4,7 @@ import { RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { Alert, Loading } from '@/pages/Admin';
+import { Alert, Loading } from '@/components/ui/feedback';
 import type { AuditEntry } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -168,7 +168,7 @@ export default function AdminAudit() {
         </div>
       </div>
 
-      {q.isError ? (
+      {q.isLoadingError ? (
         <Alert>{explain(q.error)}</Alert>
       ) : !q.data ? (
         <Loading>Loading the audit log…</Loading>

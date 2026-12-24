@@ -6,7 +6,7 @@ import { ConfirmDialog } from '@/components/machine';
 import { Button } from '@/components/ui/button';
 import { plural, useWhatsApp } from '@/lib/updates';
 import { cn } from '@/lib/utils';
-import { Alert, Loading } from '@/pages/Admin';
+import { Alert, Loading } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { AiProvider, DeskChat, DeskState } from '@/types/proxmox';
 

@@ -1,33 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
-import {
-  Bell,
-  BookOpen,
-  Check,
-  Copy,
-  ClipboardCopy,
-  FileText,
-  FlaskConical,
-  Layers,
-  LayoutDashboard,
-  ListChecks,
-  LogOut,
-  Megaphone,
-  MessageCircle,
-  MessagesSquare,
-  MonitorPlay,
-  Palette,
-  Play,
-  Search,
-  Server,
-  Settings,
-  ShieldCheck,
-  Timer,
-  Users,
-} from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { Bell, Check, ClipboardCopy, FileText, FlaskConical, Keyboard, LogOut, MonitorPlay, Palette, Play, Search, Timer, UserRound } from 'lucide-react';
 import { StatusDot } from '@/components/machine';
-import { openConsoleWindow, statusOf, useIsAdmin, useLabNetworks, useMyFleet } from '@/lib/lab';
+import { ShortcutsSheet } from '@/components/shortcuts';
+import { ADMIN_NAV } from '@/lib/admin-nav';
+import { useExamSession } from '@/lib/exam';
+import { formatPoints, openConsoleWindow, statusOf, useIsAdmin, useLabNetworks, useMyFleet } from '@/lib/lab';
 import { THEMES, setTheme, useTheme } from '@/lib/theme';
 import {
   EXAM_SELECT_MACHINE_EVENT,
@@ -48,6 +28,8 @@ interface CommandItem {
   keywords: string;
   icon: JSX.Element;
   badge?: string;
+  /** Too many to list unasked: appears once something is typed. */
+  searchOnly?: boolean;
   active?: boolean;
   onSelect: () => void;
 }
@@ -71,6 +53,7 @@ export function CommandPalette() {
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [help, setHelp] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -79,6 +62,9 @@ export function CommandPalette() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         toggleCommandPalette();
+      } else if (e.key === '?' && !(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"], [role="dialog"]')) {
+        e.preventDefault();
+        setHelp(true);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -92,20 +78,28 @@ export function CommandPalette() {
     }
   }, [open]);
 
-  const inExam = location.pathname.startsWith('/exam');
+  const exam = useExamSession();
+  const runningExam = location.pathname.startsWith('/exam') && exam ? exam : null;
+  const wanted = open && admin.data === true;
+  const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students(), enabled: wanted, staleTime: 60_000 });
+  const labs = useQuery({ queryKey: ['labs'], queryFn: () => proxmoxApi.labs(), enabled: wanted, staleTime: 60_000 });
 
   const commands = useMemo<CommandItem[]>(() => {
     if (!signedIn) return [];
     const items: CommandItem[] = [];
 
-    machines.forEach((m, idx) => {
+    // Alt+1…9 counts the exam's own machines, so number the same list.
+    const desk = runningExam ? machines.filter((m) => runningExam.pool === undefined || (m.pool ?? '') === runningExam.pool) : [];
+
+    machines.forEach((m) => {
+      const idx = desk.indexOf(m);
       const up = m.status === 'running' || m.status === 'paused';
       const st = statusOf(m, null);
       const net = m.pool ? networks.data?.[m.pool] : undefined;
       const ip = net?.machines[m.name] ?? null;
       const fqdn = net?.domain ? `${m.name}.${net.domain}` : null;
 
-      if (inExam) {
+      if (idx >= 0) {
         items.push({
           id: `exam-switch-${m.id}`,
           group: 'Switch exam desk console',
@@ -125,7 +119,8 @@ export function CommandPalette() {
           id: `console-${m.id}`,
           group: 'Machines',
           label: `Open console: ${m.name}`,
-          detail: `${m.type === 'qemu' ? 'VM' : 'CT'} ${m.vmid}${ip ? ` · ${ip}` : ''}`,
+          searchOnly: admin.data === true,
+          detail: `${m.type === 'qemu' ? 'VM' : 'CT'} ${m.vmid}${ip ? ` · ${ip}` : ''}${admin.data && m.pool ? ` · ${m.pool}` : ''}`,
           keywords: `open console terminal vnc ${m.name} ${m.vmid} ${ip ?? ''} ${m.pool ?? ''}`,
           icon: <MonitorPlay className="h-4 w-4 text-night-accent" aria-hidden />,
           onSelect: () => openConsoleWindow(m),
@@ -135,7 +130,8 @@ export function CommandPalette() {
           id: `start-${m.id}`,
           group: 'Machines',
           label: `Start ${m.name}`,
-          detail: `${m.type === 'qemu' ? 'VM' : 'CT'} ${m.vmid} · currently ${st.label.toLowerCase()}`,
+          searchOnly: admin.data === true,
+          detail: `${m.type === 'qemu' ? 'VM' : 'CT'} ${m.vmid} · currently ${st.label.toLowerCase()}${admin.data && m.pool ? ` · ${m.pool}` : ''}`,
           keywords: `start boot power on ${m.name} ${m.vmid} ${m.pool ?? ''}`,
           icon: <Play className="h-4 w-4 text-ok" aria-hidden />,
           onSelect: () => {
@@ -151,6 +147,7 @@ export function CommandPalette() {
         items.push({
           id: `copy-ip-${m.id}`,
           group: 'Machines',
+          searchOnly: admin.data === true,
           label: `Copy IP for ${m.name}`,
           detail: fqdn ? `${ip} (${fqdn})` : ip,
           keywords: `copy ip ssh address ${m.name} ${ip} ${fqdn ?? ''}`,
@@ -201,31 +198,41 @@ export function CommandPalette() {
     );
 
     if (admin.data) {
-      const adminRoutes = [
-        { to: '/admin', label: 'Admin · Overview', detail: 'Readiness checklist, nodes & templates', kw: 'overview readiness templates', Icon: LayoutDashboard },
-        { to: '/admin/nodes', label: 'Admin · Nodes', detail: 'Proxmox server fleet & autoscaling', kw: 'nodes servers fleet wake autoscale', Icon: Server },
-        { to: '/admin/students', label: 'Admin · Students', detail: 'Cohorts, accounts & student points', kw: 'students users cohorts passwords points', Icon: Users },
-        { to: '/admin/templates', label: 'Admin · Templates', detail: 'Turn machines into templates for blueprints', kw: 'templates images golden clone create', Icon: Copy },
-        { to: '/admin/blueprints', label: 'Admin · Blueprints', detail: 'Course VM & SDN network layouts', kw: 'blueprints courses templates network', Icon: Layers },
-        { to: '/admin/labs', label: 'Admin · Labs', detail: 'Assigned student labs & class actions', kw: 'labs pools prewarm rebuild assign', Icon: FlaskConical },
-        { to: '/admin/notes', label: 'Admin · Notes', detail: 'Notes & question papers per student', kw: 'notes question paper markdown upload share documents', Icon: BookOpen },
-        { to: '/admin/updates', label: 'Admin · Updates', detail: 'Publish announcements & articles', kw: 'updates announcements articles blog publish news notifications', Icon: Megaphone },
-        { to: '/admin/whatsapp', label: 'Admin · WhatsApp', detail: 'Linked numbers & messages to students', kw: 'whatsapp message send numbers openwa', Icon: MessageCircle },
-        { to: '/admin/desk', label: 'Admin · Desk', detail: 'Class enquiries & replies to approve', kw: 'desk enquiry enquiries inquiry ai reply chat leads', Icon: MessagesSquare },
-        { to: '/admin/jobs', label: 'Admin · Jobs', detail: 'Background provisioning tasks', kw: 'jobs queue tasks background', Icon: ListChecks },
-        { to: '/admin/audit', label: 'Admin · Audit log', detail: 'Recent administrative changes', kw: 'audit log history security', Icon: ShieldCheck },
-        { to: '/admin/settings', label: 'Admin · Settings', detail: 'Proxmox host, API token & defaults', kw: 'settings token snapshot default points', Icon: Settings },
-      ];
-      for (const r of adminRoutes) {
+      for (const p of ADMIN_NAV.flatMap((g) => g.pages)) {
         items.push({
-          id: `nav-${r.to}`,
+          id: `nav-${p.to}`,
           group: 'Admin',
-          label: r.label,
-          detail: r.detail,
-          keywords: `admin ${r.kw}`,
-          icon: <r.Icon className="h-4 w-4 text-night-ink-2" aria-hidden />,
-          active: location.pathname === r.to,
-          onSelect: () => navigate(r.to),
+          label: p.label,
+          detail: p.detail,
+          keywords: `admin ${p.keywords}`,
+          icon: <p.Icon className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          active: location.pathname === p.to,
+          onSelect: () => navigate(p.to),
+        });
+      }
+      for (const s of students.data ?? []) {
+        const name = `${s.firstname} ${s.lastname}`.trim();
+        items.push({
+          id: `student-${s.userid}`,
+          group: 'Students',
+          searchOnly: true,
+          label: name || s.username,
+          detail: [name && s.username, s.cohort, s.points && `${formatPoints(s.points.points)} points`].filter(Boolean).join(' · '),
+          keywords: `student ${s.email}`,
+          icon: <UserRound className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          onSelect: () => navigate(`/admin/students?q=${encodeURIComponent(s.username)}`),
+        });
+      }
+      for (const l of labs.data ?? []) {
+        items.push({
+          id: `lab-${l.id}`,
+          group: 'Labs',
+          searchOnly: true,
+          label: `${l.username.replace(/@pve$/, '')}: ${l.blueprint_name}`,
+          detail: l.pool,
+          keywords: `lab ${l.cohort ?? ''} ${l.slug}`,
+          icon: <FlaskConical className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          onSelect: () => navigate(`/admin/labs?q=${encodeURIComponent(l.pool)}`),
         });
       }
     }
@@ -247,6 +254,15 @@ export function CommandPalette() {
     }
 
     items.push({
+      id: 'shortcuts',
+      group: 'Help',
+      label: 'Keyboard shortcuts',
+      keywords: 'keyboard shortcuts keys help hotkeys',
+      icon: <Keyboard className="h-4 w-4 text-night-ink-2" aria-hidden />,
+      badge: '?',
+      onSelect: () => setHelp(true),
+    });
+    items.push({
       id: 'account-signout',
       group: 'Account',
       label: 'Sign out',
@@ -260,17 +276,20 @@ export function CommandPalette() {
     });
 
     return items;
-  }, [signedIn, machines, networks.data, inExam, location.pathname, admin.data, theme, navigate, logout]);
+  }, [signedIn, machines, networks.data, runningExam, location.pathname, admin.data, students.data, labs.data, theme, navigate, logout]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return commands;
+    if (!q) return commands.filter((c) => !c.searchOnly);
     const terms = q.split(/\s+/);
-    return commands.filter((c) => {
+    const hits = commands.filter((c) => {
       const hay = `${c.label} ${c.detail ?? ''} ${c.keywords}`.toLowerCase();
       return terms.every((t) => hay.includes(t));
     });
-  }, [commands, query]);
+    // A name typed by an admin means the student first, then their lab, then its machines. (sort is stable)
+    const rank: Record<string, number> = { Students: 1, Labs: 2, Machines: 3 };
+    return admin.data ? hits.sort((a, b) => (rank[a.group] ?? 0) - (rank[b.group] ?? 0)) : hits;
+  }, [commands, query, admin.data]);
 
   const clampedIndex = filtered.length === 0 ? 0 : Math.min(activeIndex, filtered.length - 1);
 
@@ -309,12 +328,14 @@ export function CommandPalette() {
   });
 
   return (
+    <>
+    <ShortcutsSheet open={help} onOpenChange={setHelp} />
     <Dialog.Root open={open} onOpenChange={setCommandPaletteOpen}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="night fixed left-1/2 top-[15vh] z-50 flex max-h-[70vh] w-[min(34rem,calc(100vw-1.5rem))] -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-night-line bg-night-2 text-night-ink shadow-pop animate-pop"
+          className="night fixed inset-x-0 top-[15vh] mx-auto z-50 flex max-h-[70vh] w-[min(34rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-lg border border-night-line bg-night-2 text-night-ink shadow-pop animate-pop"
         >
           <Dialog.Title className="sr-only">Quick actions and navigation</Dialog.Title>
           <div className="flex items-center gap-2.5 border-b border-night-line px-3.5 py-2.5">
@@ -327,7 +348,7 @@ export function CommandPalette() {
                 setActiveIndex(0);
               }}
               onKeyDown={onInputKeyDown}
-              placeholder="Jump to machine, copy IP, switch page or theme…"
+              placeholder={admin.data ? 'Find a student, lab, machine or page…' : 'Jump to machine, copy IP, switch page or theme…'}
               aria-label="Search quick actions"
               autoComplete="off"
               spellCheck={false}
@@ -399,5 +420,6 @@ export function CommandPalette() {
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+    </>
   );
 }

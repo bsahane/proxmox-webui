@@ -340,6 +340,10 @@
     caret-color: var(--night-accent);
     scrollbar-color: var(--night-line) transparent;
   }
+  /* The light themes' green is mixed for white paper; on dark chrome it needs the lighter one. */
+  :is([data-theme='classic'], [data-theme='aesthetic']) .night {
+    --ok: oklch(0.76 0.15 155);
+  }
   .night ::selection {
     background: var(--night-3);
     color: var(--night-ink);
@@ -384,12 +388,12 @@
     caret-color: var(--accent);
   }
 
+  /* Reduced motion: colour and opacity still change over time; anything that moves or resizes snaps. Keyframes: end of file. */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
     *::after {
-      animation-duration: 0.01ms !important;
-      transition-duration: 0.01ms !important;
+      transition-property: color, background-color, border-color, box-shadow, opacity !important;
     }
   }
 }
@@ -602,6 +606,17 @@
 .note-body > * + :is(h5, h6) {
   margin-top: 1.25rem;
 }
+/* A task in a question paper: its heading with the Done / Review marks beside it. */
+.note-body .note-task {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  scroll-margin-top: 1rem;
+}
+.note-body > * + .note-task {
+  margin-top: 1.5rem;
+}
 .note-body :is(ul, ol) {
   padding-inline-start: 1.5rem;
 }
@@ -673,4 +688,144 @@
 .note-body hr {
   border-color: var(--n-line);
   margin-block: 1.5rem;
+}
+
+/*
+ * Exits. Radix (and ToastCard) hold an element with data-state='closed' until its animation ends, so every
+ * overlay leaves the way it arrived, faster. Inert meanwhile: a second click can't hit a closing dialog.
+ * Not menus: they often open a dialog, and if Radix unmounts both in one frame it leaves the body at
+ * pointer-events: none, which freezes the page.
+ */
+:is(.animate-fade, .animate-rise, .animate-pop, .animate-slide-in, .animate-toast-in)[data-state='closed']:not(.menu-pop) {
+  animation: fade-out 150ms ease-in forwards;
+  pointer-events: none !important;
+}
+.animate-rise[data-state='closed']:not(.menu-pop) {
+  animation-name: rise-out;
+}
+.animate-pop[data-state='closed']:not(.menu-pop) {
+  animation-name: pop-out;
+}
+.animate-toast-in[data-state='closed']:not(.menu-pop) {
+  animation-name: toast-out;
+}
+.animate-slide-in[data-state='closed']:not(.menu-pop) {
+  animation-name: slide-out;
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes rise-out {
+  to {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 4px)) scale(0.985);
+  }
+}
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+}
+@keyframes slide-out {
+  to {
+    transform: translateX(calc(100% + 5rem)); /* clears the sheet's shadow too */
+  }
+}
+
+/* Exam start and end: the Start button becomes the countdown clock while the two screens cross-fade. */
+::view-transition-group(exam-clock) {
+  animation-duration: 250ms;
+  animation-timing-function: cubic-bezier(0.3, 0, 0.1, 1);
+}
+/* Both labels keep their own size, centred in the moving box; the old one fades early so the two never read together. */
+::view-transition-old(exam-clock),
+::view-transition-new(exam-clock) {
+  height: 100%;
+  object-fit: none;
+}
+::view-transition-old(exam-clock) {
+  animation-duration: 120ms;
+  animation-timing-function: linear;
+}
+::view-transition-new(exam-clock) {
+  animation-duration: 210ms;
+  animation-delay: 40ms;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 200ms;
+}
+
+/* Reduced motion: the same names, faded instead of moved. Must stay after Tailwind's keyframes. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin {
+    animation-duration: 2s;
+  }
+  @keyframes spin {
+    50% {
+      opacity: 0.4;
+    }
+  }
+  @keyframes ping {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes check-pop {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes rise-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes slide-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes toast-out {
+    to {
+      opacity: 0;
+    }
+  }
+  ::view-transition-group(*) {
+    animation: none;
+  }
 }

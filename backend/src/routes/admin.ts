@@ -16,6 +16,7 @@ import {
   setLabsPinned,
 } from '../services/labs.js';
 import { audit, listAudit } from '../services/audit.js';
+import { deleteExams, listExams } from '../services/exams.js';
 import { forgetInPosts } from '../services/posts.js';
 import { deleteContact, normalizePhone, saveContacts } from '../services/whatsapp.js';
 import { deleteNote, listNotes, noteBody, readNote, saveNote } from '../services/notes.js';
@@ -492,6 +493,7 @@ adminRouter.delete('/students/:userid', wrap(async (req, res) => {
   await deleteStudentPoints(s.userid);
   await forgetInPosts({ userid: s.userid });
   await deleteContact(s.userid);
+  await deleteExams(s.userid);
   await audit(res.locals.admin, 'student.delete', s.userid);
   res.status(204).end();
 }));
@@ -1268,6 +1270,13 @@ adminRouter.post('/labs/actions', wrap(async (req, res) => {
   await claimLabs(ids, jobId);
   await audit(res.locals.admin, `lab.${action}`, labs.map((l) => l.pool).join(','), { jobId });
   res.status(202).json({ jobId });
+}));
+
+/* ── Practice exams ───────────────────────────────────────────────────── */
+
+/** Everyone's timed exams, newest first: who is sitting one now, and how earlier ones went. */
+adminRouter.get('/exams', wrap(async (_req, res) => {
+  res.json(await listExams(null, 200));
 }));
 
 /* ── Audit log ────────────────────────────────────────────────────────── */

@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AxiosError } from 'axios';
-import { Check, Coins, Copy, Download, KeyRound, Loader2, MessageCircle, Phone, Plus, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { Check, Coins, Copy, Download, KeyRound, Loader2, MessageCircle, Phone, Plus, Search, Trash2, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
+import { PointsLedger } from '@/components/points-history';
 import { ComposeWhatsApp, type ComposeStart } from '@/components/whatsapp-compose';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatPoints, POINTS_PER_HOUR, usePublicSettings } from '@/lib/lab';
 import { pushToast } from '@/lib/ui-store';
 import { cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { Alert, Loading } from '@/pages/Admin';
+import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import type { Cohort, CreateStudentsResult, Credential, NewStudent, Student, WhatsAppContact } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -22,7 +24,8 @@ export default function AdminStudents() {
   const [cohort, setCohort] = useState<string | null>(null); // null = all
   // A roster without phone numbers is still useful, so this one may fail quietly into the cells.
   const contacts = useQuery({ queryKey: ['contacts'], queryFn: () => proxmoxApi.contacts() });
-  const [query, setQuery] = useState('');
+  const [params] = useSearchParams();
+  const [query, setQuery] = useState(params.get('q') ?? '');
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -1092,35 +1095,8 @@ function ManageStudentPoints({ s }: { s: Student }) {
 
         {detail.data && detail.data.ledger.length > 0 && (
           <div>
-            <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-2">Recent point history</h3>
-            <div className="max-h-44 overflow-y-auto rounded-md border border-line text-xs">
-              <table className="w-full text-left">
-                <thead className="sticky top-0 bg-surface-2 text-ink-2">
-                  <tr>
-                    <th className="px-2.5 py-1.5 font-medium">When</th>
-                    <th className="px-2.5 py-1.5 font-medium">Change</th>
-                    <th className="px-2.5 py-1.5 font-medium">Balance</th>
-                    <th className="px-2.5 py-1.5 font-medium">Reason</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {detail.data.ledger.map((e) => (
-                    <tr key={e.id}>
-                      <td className="data whitespace-nowrap px-2.5 py-1.5 text-ink-2">
-                        {new Date(e.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}{' '}
-                        {new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </td>
-                      <td className={cn('data whitespace-nowrap px-2.5 py-1.5 font-medium', e.delta_points >= 0 ? 'text-ok' : 'text-danger')}>
-                        {e.delta_points >= 0 ? '+' : ''}
-                        {formatPoints(e.delta_points)}
-                      </td>
-                      <td className="data whitespace-nowrap px-2.5 py-1.5">{formatPoints(e.balance_after_points)}</td>
-                      <td className="px-2.5 py-1.5 text-ink-2">{e.reason}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <h3 className="mb-2 text-sm font-medium">Recent changes</h3>
+            <PointsLedger entries={detail.data.ledger} className="max-h-44" />
           </div>
         )}
       </div>
@@ -1240,48 +1216,5 @@ function DeleteStudent({ s }: { s: Student }) {
         onConfirm={() => del.mutate()}
       />
     </>
-  );
-}
-
-/* ── Bits ───────────────────────────────────────────────────────────────── */
-
-export function Modal({
-  open,
-  onOpenChange,
-  trigger,
-  title,
-  children,
-}: {
-  open: boolean;
-  onOpenChange: (o: boolean) => void;
-  trigger?: ReactNode;
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      {trigger && <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>}
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
-        <Dialog.Content
-          aria-describedby={undefined}
-          className="fixed left-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-surface p-6 text-ink shadow-pop animate-rise"
-        >
-          <div className="mb-4 flex items-start justify-between gap-4">
-            <Dialog.Title className="text-lg font-semibold leading-snug">{title}</Dialog.Title>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="Close dialog"
-                className="-mr-1.5 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-              >
-                <X className="h-4 w-4" aria-hidden />
-              </button>
-            </Dialog.Close>
-          </div>
-          {children}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
   );
 }

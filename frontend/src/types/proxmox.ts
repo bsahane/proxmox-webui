@@ -462,6 +462,29 @@ export interface AdminNote {
   updated_by: string;
 }
 
+/** GET /api/labs/exams (own) and /api/admin/exams (everyone): one timed practice exam. Task counts are the student's own marks. */
+export interface ExamAttempt {
+  id: number;
+  userid: string;
+  pool: string;
+  course: string | null;
+  paper: string | null;
+  minutes: number;
+  started_at: string;
+  ends_at: string;
+  ended_at: string | null; // null = still running
+  tasks_total: number;
+  tasks_done: number;
+  tasks_review: number;
+}
+
+export interface ExamProgress {
+  tasksTotal: number;
+  tasksDone: number;
+  tasksReview: number;
+  end?: boolean;
+}
+
 /** GET /api/admin/audit: one admin action, newest first. */
 export interface AuditEntry {
   id: string;

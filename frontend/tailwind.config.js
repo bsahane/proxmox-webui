@@ -1,5 +1,9 @@
 /** @type {import('tailwindcss').Config} */
-const v = (name) => `var(--${name})`;
+// `bg-ok` stays a plain variable; `bg-ok/40` needs color-mix, because Tailwind can't put an alpha into var().
+const v =
+  (name) =>
+  ({ opacityValue: a } = {}) =>
+    a === undefined || String(a).startsWith('var(') ? `var(--${name})` : `color-mix(in oklab, var(--${name}) ${a * 100}%, transparent)`;
 
 export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
@@ -28,6 +32,7 @@ export default {
       },
       keyframes: {
         fade: { from: { opacity: '0' } },
+        'slide-in': { from: { transform: 'translateX(calc(100% + 5rem))' } },
         rise: { from: { opacity: '0', transform: 'translate(-50%, calc(-50% + 8px)) scale(0.97)' } },
         pop: { from: { opacity: '0', transform: 'scale(0.96)' } },
         'toast-in': { from: { opacity: '0', transform: 'translateY(8px) scale(0.97)' } },
@@ -37,6 +42,7 @@ export default {
       },
       animation: {
         fade: 'fade 150ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'slide-in': 'slide-in 240ms cubic-bezier(0.16, 1, 0.3, 1)',
         rise: 'rise 200ms cubic-bezier(0.16, 1, 0.3, 1)',
         pop: 'pop 160ms cubic-bezier(0.16, 1, 0.3, 1)',
         'toast-in': 'toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1)',

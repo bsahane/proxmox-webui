@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
@@ -21,23 +23,29 @@ import {
 } from 'lucide-react';
 import { BrandMark } from '@/components/brand-mark';
 import { ConsoleViewport, ConsoleZoomControls } from '@/components/console-viewport';
+import { ExamDebrief, PastExams, type FinishedExam } from '@/components/exam-debrief';
 import { Masthead } from '@/components/masthead';
 import { ActionError, ConfirmDialog, CopyBadge, MachineActions, MachineStatus, StatusDot } from '@/components/machine';
 import { DockedNotes, NotesToggle } from '@/components/notes';
-import { useNotes } from '@/lib/notes';
+import { countMarks, examProgress, hm, saveExam, useExamSession, useMyExams, type ExamSession } from '@/lib/exam';
+import { parseTasks } from '@/lib/exam-tasks';
+import { notesForPool, useNoteBody, useNotes } from '@/lib/notes';
 import { ThemeMenu } from '@/components/theme-menu';
 import { Button } from '@/components/ui/button';
 import { RollingDigits } from '@/components/ui/rolling-value';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { EXAM_SELECT_MACHINE_EVENT, openCommandPalette } from '@/lib/ui-store';
+import { EXAM_SELECT_MACHINE_EVENT, openCommandPalette, pushToast, usePageTitle } from '@/lib/ui-store';
 import { ProvisioningSteps } from '@/pages/Dashboard';
 import { toggleConsoleKeyboard, useConsoleZoom, useVisualViewportHeight } from '@/lib/console-zoom';
 import {
   computeLivePoints,
   formatClock,
+  formatDuration,
   formatPoints,
+  isUp,
   openConsoleWindow,
   statusOf,
+  useIsAdmin,
   useLabNetworks,
   useMachineAction,
   useMyFleet,
@@ -45,52 +53,72 @@ import {
 } from '@/lib/lab';
 import { APP_NAME, cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
+import { useAuthStore } from '@/stores/auth-store';
 import type { Machine } from '@/types/proxmox';
 
-const EXAM_KEY = 'exam_session';
 const PRESETS = [120, 150, 180, 240];
-
-interface ExamSession {
-  endsAt: number;
-  minutes: number;
-  /** The lab (Proxmox pool) this exam uses; '' = machines outside any pool. Missing in sessions saved before labs. */
-  pool?: string;
-}
+/** Seconds left when the student gets a nudge. */
+const WARN_AT = [1800, 900, 300, 0];
 
 const poolOf = (m: Machine) => m.pool ?? '';
 const inExam = (exam: ExamSession) => (m: Machine) => exam.pool === undefined || poolOf(m) === exam.pool;
 
-function loadExam(): ExamSession | null {
-  try {
-    return JSON.parse(localStorage.getItem(EXAM_KEY) ?? 'null');
-  } catch {
-    return null;
-  }
-}
-
-const hm = (minutes: number) => formatClock(minutes * 60).slice(0, -3); // "3:00"
 const shortEndDate = (iso: string) =>
   new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 
+/** Both views name one element `exam-clock`, so the Start button travels into the running countdown (and back on End). */
+function withClockTransition(update: () => void) {
+  if ('startViewTransition' in document) document.startViewTransition(() => flushSync(update));
+  else update();
+}
+
+/** Starting another exam closes the one before it, so there is nothing left to save to. */
+const isClosed = (err: unknown) => isAxiosError(err) && err.response?.status === 404;
+
 export default function Exam() {
-  const [exam, setExam] = useState<ExamSession | null>(loadExam);
+  const qc = useQueryClient();
+  const username = useAuthStore((st) => st.username);
+  const exam = useExamSession();
+  const [result, setResult] = useState<FinishedExam | null>(null);
+  const [endedId, setEndedId] = useState<number>(); // its row may still say "running" until the save lands
+  const save = useMutation({
+    mutationFn: ({ exam: e, tasks }: FinishedExam) => proxmoxApi.saveExamProgress(e.attemptId!, { ...examProgress(e, tasks.length), end: true }),
+    retry: (n, err) => n < 2 && !isClosed(err),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['exams'] }),
+  });
 
-  const start = (minutes: number, pool: string) => {
-    const s = { endsAt: Date.now() + minutes * 60_000, minutes, pool };
-    localStorage.setItem(EXAM_KEY, JSON.stringify(s));
-    setExam(s);
-  };
-  const end = () => {
-    localStorage.removeItem(EXAM_KEY);
-    setExam(null);
+  const start = (s: ExamSession) =>
+    withClockTransition(() => {
+      setResult(null);
+      saveExam({ ...s, user: username ?? undefined });
+    });
+  const end = (r: FinishedExam) => {
+    if (r.exam.attemptId) save.mutate(r);
+    setEndedId(r.exam.attemptId);
+    withClockTransition(() => {
+      setResult(r);
+      saveExam(null);
+    });
   };
 
-  return exam ? <ExamRunning exam={exam} onEnd={end} /> : <ExamSetup onStart={start} />;
+  if (exam) return <ExamRunning exam={exam} onEnd={end} />;
+  if (result) {
+    return (
+      <ExamDebrief
+        result={result}
+        save={!result.exam.attemptId ? 'never' : save.isSuccess ? 'saved' : !save.isError ? 'saving' : isClosed(save.error) ? 'closed' : 'failed'}
+        onRetry={() => save.mutate(result)}
+        onAgain={() => setResult(null)}
+      />
+    );
+  }
+  return <ExamSetup onStart={start} endedId={endedId} />;
 }
 
 /* ── Setup ──────────────────────────────────────────────────────────────── */
 
-function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => void }) {
+function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; endedId: number | undefined }) {
+  usePageTitle('Exam mode');
   const qc = useQueryClient();
   const fleet = useMyFleet();
   const [minutes, setMinutes] = useState(180);
@@ -102,17 +130,31 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
 
   const all = fleet.data?.machines ?? [];
   const studentLabs = fleet.data?.labs ?? [];
-  // Include both materialized machine pools and unlaunched on-demand lab pools.
-  const pools = [...new Set([...studentLabs.map((l) => l.pool), ...all.map(poolOf)])];
+  // An admin sees every guest on the servers, not only labs. They choose the lab themselves, and guests outside any lab
+  // are never offered, because starting an exam boots machines and sets their auto-stop.
+  const isStudent = useIsAdmin().data === false;
+  // Labs with machines first, then ones still to launch.
+  const pools = [...new Set([...all.map(poolOf), ...studentLabs.map((l) => l.pool)])].filter((p) => isStudent || studentLabs.some((l) => l.pool === p));
   const [picked, setPicked] = useState<string | null>(null);
-  const pool = picked !== null && pools.includes(picked) ? picked : (pools[0] ?? '');
-  const list = all.filter((m) => poolOf(m) === pool);
+  const pool = picked !== null && pools.includes(picked) ? picked : isStudent || pools.length === 1 ? (pools[0] ?? '') : null;
+  const labName = (p: string) => studentLabs.find((l) => l.pool === p)?.blueprint_name ?? (p || 'Machines outside a lab');
+  const pick = (p: string) => {
+    setPicked(p);
+    setLaunchErr(null);
+    setStartErr(null);
+  };
+  const list = pool === null ? [] : all.filter((m) => poolOf(m) === pool);
+  const notes = useNotes();
+  const papers = notesForPool(notes, pool ?? undefined).filter((n) => n.kind === 'paper');
+  const [paperId, setPaperId] = useState<number | null>(null);
+  const paper = papers.find((n) => n.id === paperId) ?? papers[0];
   const networks = useLabNetworks(list.length ? list : undefined);
   const net = pool ? networks.data?.[pool] : undefined;
 
   const selectedLab = studentLabs.find((l) => l.pool === pool);
-  const runningCount = all.filter((m) => m.status === 'running' || m.status === 'paused').length;
+  const runningCount = all.filter(isUp).length;
   const now = useNow(runningCount > 0 ? 1000 : 15_000);
+  const elsewhere = useMyExams().data?.find((a) => a.id !== endedId && !a.ended_at && Date.parse(a.ends_at) > now);
   const livePoints = computeLivePoints(fleet.data?.points, runningCount, fleet.dataUpdatedAt, now);
   const vmCountForExam = list.length || selectedLab?.planned_machines.length || 1;
   const neededPoints = Math.ceil((minutes / 15) * vmCountForExam);
@@ -136,34 +178,34 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
   };
 
   const begin = async () => {
+    if (pool === null) return;
     setStarting(true);
     setStartErr(null);
     try {
-      if (bootAll) {
-        await Promise.allSettled(list.filter((m) => m.status === 'stopped').map((m) => proxmoxApi.power(m, 'start')));
-      }
-      // Keep the lab's auto-stop from firing mid-exam: push it past the end with 30 min to spare.
-      const sched = await proxmoxApi.schedules(list.map((m) => m.vmid)).catch(() => null);
-      if (sched?.enabled) {
-        await Promise.allSettled(list.map((m) => proxmoxApi.setAutoStop(m, minutes + 30)));
-      }
-      qc.invalidateQueries({ queryKey: ['machines'] });
-      qc.invalidateQueries({ queryKey: ['schedules'] });
-      onStart(minutes, pool);
+      const prepare = async () => {
+        if (bootAll) {
+          await Promise.allSettled(list.filter((m) => m.status === 'stopped').map((m) => proxmoxApi.power(m, 'start')));
+        }
+        // Keep the lab's auto-stop from firing mid-exam: push it past the end with 30 min to spare.
+        const sched = await proxmoxApi.schedules(list.map((m) => m.vmid)).catch(() => null);
+        if (sched?.enabled) {
+          await Promise.allSettled(list.map((m) => proxmoxApi.setAutoStop(m, minutes + 30)));
+        }
+        qc.invalidateQueries({ queryKey: ['machines'] });
+        qc.invalidateQueries({ queryKey: ['schedules'] });
+      };
+      // The history is a convenience, and a slow server finishes preparing in the background: neither holds up the exam.
+      const [attemptId] = await Promise.all([
+        proxmoxApi.startExam({ pool, minutes, paper: paper?.title }).catch(() => undefined),
+        Promise.race([prepare(), new Promise((done) => setTimeout(done, 10_000))]),
+      ]);
+      onStart({ endsAt: Date.now() + minutes * 60_000, minutes, pool, paperId: paper?.id, attemptId });
     } catch (err) {
       setStartErr(explain(err));
     } finally {
       setStarting(false);
     }
   };
-
-  const chip = (active: boolean) =>
-    cn(
-      'data flex h-10 items-center justify-center rounded-md border px-3 text-sm font-medium transition-colors',
-      active
-        ? 'border-night-accent bg-night-3 text-night-ink'
-        : 'border-night-line bg-night text-night-ink-2 hover:bg-night-3/60 hover:text-night-ink',
-    );
 
   const labBusy =
     launching ||
@@ -183,10 +225,36 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
           </p>
         </header>
 
-        {/* 1. Session configuration: Time limit + Lab picker grouped in one clean panel */}
+        {elsewhere && (
+          <section className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-night-line bg-night-2 p-4 text-sm sm:px-5" aria-label="Exam in progress">
+            <p className="min-w-0 flex-1 basis-64">
+              <span className="font-medium">You have an exam running on another computer or browser.</span>{' '}
+              <span className="text-night-ink-2">
+                {formatDuration((Date.parse(elsewhere.ends_at) - now) / 1000)} left. Task marks stay on the computer where you made them.
+              </span>
+            </p>
+            <Button
+              variant="night"
+              onClick={() =>
+                onStart({
+                  endsAt: Date.parse(elsewhere.ends_at),
+                  minutes: elsewhere.minutes,
+                  pool: elsewhere.pool,
+                  attemptId: elsewhere.id,
+                  paperId: notesForPool(notes, elsewhere.pool).find((n) => n.title === elsewhere.paper)?.id,
+                  resumed: { tasksTotal: elsewhere.tasks_total, tasksDone: elsewhere.tasks_done, tasksReview: elsewhere.tasks_review },
+                })
+              }
+            >
+              Continue here
+            </Button>
+          </section>
+        )}
+
+        {/* 1. Session configuration: time limit, lab and question paper */}
         <section className="mt-6 rounded-lg border border-night-line bg-night-2 p-4 sm:p-5" aria-label="Exam configuration">
           <div>
-            <h2 id="dur" className="text-xs font-medium uppercase tracking-wider text-night-ink-2">
+            <h2 id="dur" className="text-sm font-semibold">
               Time limit
             </h2>
             <div className="mt-2.5">
@@ -219,27 +287,68 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
 
           {pools.length > 1 && (
             <div className="mt-4 border-t border-night-line pt-4">
-              <h2 id="lab" className="text-xs font-medium uppercase tracking-wider text-night-ink-2">
-                Lab environment
+              <h2 id="lab" className="text-sm font-semibold">
+                Lab
               </h2>
-              <div className="mt-2.5 flex flex-wrap gap-2" role="radiogroup" aria-labelledby="lab">
+              {pools.length > 4 ? (
+                <select
+                  aria-labelledby="lab"
+                  value={pool ?? ''}
+                  onChange={(e) => pick(e.target.value)}
+                  className="mt-2.5 h-10 w-full rounded-md border border-night-line bg-night px-3 text-sm text-night-ink focus:border-night-accent focus:outline-none"
+                >
+                  {pool === null && <option value="">Choose a lab</option>}
+                  {pools.map((p) => (
+                    <option key={p} value={p}>
+                      {labName(p) === p || !p ? labName(p) : `${labName(p)} (${p})`}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+              <div className="mt-2.5 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-labelledby="lab">
                 {pools.map((p) => (
                   <button
                     key={p}
                     type="button"
                     role="radio"
                     aria-checked={pool === p}
-                    className={cn(chip(pool === p), 'px-3.5')}
-                    onClick={() => {
-                      setPicked(p);
-                      setLaunchErr(null);
-                      setStartErr(null);
-                    }}
+                    className={cn(
+                      'rounded-md border px-3.5 py-2.5 text-left text-sm transition-colors',
+                      pool === p ? 'border-night-accent bg-night-3' : 'border-night-line bg-night hover:bg-night-3/60',
+                    )}
+                    onClick={() => pick(p)}
                   >
-                    {p || 'Machines outside a lab'}
+                    <span className="block font-medium [overflow-wrap:anywhere]">{labName(p)}</span>
+                    <span className="mt-0.5 block text-xs text-night-ink-2">{all.some((m) => poolOf(m) === p) ? 'Ready' : 'Not launched yet'}</span>
                   </button>
                 ))}
               </div>
+              )}
+            </div>
+          )}
+
+          {paper && (
+            <div className="mt-4 border-t border-night-line pt-4">
+              <h2 id="paper" className="text-sm font-semibold">
+                Question paper
+              </h2>
+              {papers.length > 1 ? (
+                <select
+                  aria-labelledby="paper"
+                  value={paper.id}
+                  onChange={(e) => setPaperId(Number(e.target.value))}
+                  className="mt-2.5 h-10 w-full rounded-md border border-night-line bg-night px-3 text-sm text-night-ink focus:border-night-accent focus:outline-none"
+                >
+                  {papers.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="mt-1.5 text-sm">{paper.title}</p>
+              )}
+              <p className="mt-1.5 text-sm text-night-ink-2">It opens beside the console. Mark each task done, or flag it to come back to.</p>
             </div>
           )}
         </section>
@@ -247,7 +356,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
         {/* 2. Target machines, readiness / on-demand launch, and boot preference */}
         <section className="mt-4 overflow-hidden rounded-lg border border-night-line bg-night-2" aria-label="Machines">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-night-line px-4 py-3 sm:px-5">
-            <h2 className="text-xs font-medium uppercase tracking-wider text-night-ink-2">Machines</h2>
+            <h2 className="text-sm font-semibold">Machines</h2>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {selectedLab && (
                 <span className="data text-night-ink-2">
@@ -273,7 +382,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
             <div className="flex items-center gap-2 px-4 py-6 text-sm text-night-ink-2 sm:px-5">
               <Loader2 className="h-4 w-4 animate-spin text-night-accent" aria-hidden /> Loading your lab machines…
             </div>
-          ) : fleet.isError ? (
+          ) : fleet.isLoadingError ? (
             <div className="space-y-3 px-4 py-5 text-sm sm:px-5">
               <div role="alert" className="flex items-start gap-2 text-night-danger-ink">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
@@ -326,7 +435,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
                     />
                   ) : (
                     <p className="text-night-ink-2">
-                      This on-demand lab ({selectedLab.planned_machines.length} machines) isn’t materialized on a node yet. Launch it first, then begin your timed exam.
+                      This on-demand lab ({selectedLab.planned_machines.length} machines) isn’t running on a server yet. Launch it first, then start your exam.
                     </p>
                   )}
 
@@ -368,7 +477,13 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
           ) : list.length === 0 ? (
             <div className="flex items-start gap-3 px-4 py-6 text-sm text-night-ink-2 sm:px-5">
               <Server className="mt-0.5 h-5 w-5 shrink-0" aria-hidden />
-              <p>You don’t have any lab machines yet. Ask your instructor to assign a lab blueprint to your account.</p>
+              <p>
+                {pool === null
+                  ? pools.length
+                    ? 'Choose a lab above to see its machines.'
+                    : 'There are no labs with machines yet.'
+                  : 'You don’t have any lab machines yet. Ask your instructor to give you a lab.'}
+              </p>
             </div>
           ) : (
             <>
@@ -457,7 +572,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
           <Button
             variant="primary"
             size="lg"
-            className="w-full sm:w-auto"
+            className="w-full [view-transition-name:exam-clock] sm:w-auto"
             disabled={starting || list.length === 0 || outOfPoints || labCapExhausted}
             onClick={begin}
           >
@@ -471,6 +586,7 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
             </Link>
           </Button>
         </div>
+        <PastExams />
       </main>
     </div>
   );
@@ -478,13 +594,13 @@ function ExamSetup({ onStart }: { onStart: (minutes: number, pool: string) => vo
 
 /* ── Running ────────────────────────────────────────────────────────────── */
 
-function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) {
+function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedExam) => void }) {
   const fleet = useMyFleet();
   const all = fleet.data?.machines ?? [];
   const list = all.filter(inExam(exam));
   const networks = useLabNetworks(list.length ? list : undefined);
   const now = useNow(1000);
-  const runningCount = all.filter((m) => m.status === 'running' || m.status === 'paused').length;
+  const runningCount = all.filter(isUp).length;
   const livePoints = computeLivePoints(fleet.data?.points, runningCount, fleet.dataUpdatedAt, now);
   const left = Math.max(0, Math.round((exam.endsAt - now) / 1000));
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -493,9 +609,44 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
   const [full, setFull] = useState(false);
   const allNotes = useNotes();
   const notes = allNotes.filter((n) => (exam.pool === undefined ? list.some((m) => n.pools.includes(poolOf(m))) : n.pools.includes(exam.pool)));
+  const papers = notes.filter((n) => n.kind === 'paper');
+  const paper = papers.find((n) => n.id === exam.paperId) ?? papers[0];
+  const body = useNoteBody(paper).data;
+  const tasks = useMemo(() => (body ? parseTasks(body) : []), [body]);
+  const { done } = countMarks(exam.marks, tasks.length);
+  const finish = () => onEnd({ exam, endedAt: Date.now(), tasks });
+
+  useEffect(() => {
+    if (tasks.length && exam.tasksTotal !== tasks.length) saveExam({ ...exam, tasksTotal: tasks.length });
+  }, [exam, tasks.length]);
+
+  // Keep the saved attempt close to the marks. A failed save is made good by the next one, or at the end.
+  const { attemptId } = exam;
+  const { tasksTotal, tasksDone, tasksReview } = examProgress(exam, tasks.length);
+  useEffect(() => {
+    if (!attemptId || !tasksTotal) return;
+    const id = setTimeout(() => {
+      proxmoxApi.saveExamProgress(attemptId, { tasksTotal, tasksDone, tasksReview }).catch(() => {});
+    }, 1500);
+    return () => clearTimeout(id);
+  }, [attemptId, tasksTotal, tasksDone, tasksReview]);
+
+  usePageTitle(left === 0 ? 'Time’s up' : `${left > 300 ? hm(Math.ceil(left / 60)) : formatClock(left)} left`);
+  const lastLeft = useRef(left);
+  useEffect(() => {
+    const crossed = WARN_AT.filter((s) => lastLeft.current > s && left <= s).pop(); // a laptop waking up crosses several
+    lastLeft.current = left;
+    if (crossed === undefined) return;
+    if (crossed === 0) pushToast({ title: 'Time’s up', detail: 'Your machines keep running.', tone: 'danger', durationMs: 10_000 });
+    else pushToast({ title: `${Math.ceil(left / 60)} minutes left`, tone: 'warn', durationMs: 6000 });
+  }, [left]);
+
   // Until the student chooses: a question paper starts open where it fits beside the console.
   const [notesChoice, setNotesChoice] = useState<boolean | null>(null);
-  const notesOpen = notesChoice ?? (notes.some((n) => n.kind === 'paper') && window.matchMedia('(min-width: 1024px)').matches);
+  const notesOpen = notesChoice ?? (paper !== undefined && window.matchMedia('(min-width: 1024px)').matches);
+  const marks = exam.marks;
+  const paperNo = paper?.id;
+  const tracker = useMemo(() => (paperNo === undefined ? undefined : { noteId: paperNo, tasks, marks }), [paperNo, tasks, marks]);
   const tabsRef = useRef<HTMLDivElement>(null);
   const vvh = useVisualViewportHeight();
 
@@ -605,7 +756,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
           </span>
         </button>
 
-        {notes.length > 0 && <NotesToggle open={notesOpen} onToggle={() => setNotesChoice(!notesOpen)} />}
+        {notes.length > 0 && <NotesToggle open={notesOpen} progress={tasks.length ? `${done}/${tasks.length}` : undefined} onToggle={() => setNotesChoice(!notesOpen)} />}
 
         {livePoints && (
           <span
@@ -626,7 +777,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
 
         <div
           className={cn(
-            'data flex shrink-0 items-center whitespace-nowrap rounded-md px-2 py-1 text-base font-medium transition-colors sm:px-2.5 sm:text-lg',
+            'data flex shrink-0 items-center whitespace-nowrap rounded-md px-2 py-1 text-base [view-transition-name:exam-clock] font-medium transition-colors sm:px-2.5 sm:text-lg',
             tone === 'warn' && 'text-warn',
             tone === 'danger' && 'bg-night-danger-soft text-night-danger-ink',
             tone === 'over' && 'bg-danger-fill text-on-danger',
@@ -639,7 +790,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
         <div className="hidden sm:block">
           <ThemeMenu tone="night" />
         </div>
-        <Button size="sm" variant="night" className="shrink-0 gap-1" onClick={() => (left === 0 ? onEnd() : setConfirmEnd(true))}>
+        <Button size="sm" variant="night" className="shrink-0 gap-1" onClick={() => (left === 0 ? finish() : setConfirmEnd(true))}>
           End <span className="hidden sm:inline">exam</span>
         </Button>
       </header>
@@ -651,7 +802,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
               <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading machines…
             </div>
           )}
-          {fleet.isError && (
+          {fleet.isLoadingError && (
             <div className="flex h-full flex-col items-center justify-center gap-3 text-night-ink-2">
               {explain(fleet.error)}
               <Button variant="night" onClick={() => fleet.refetch()}>
@@ -680,20 +831,20 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: () => void }) 
               );
             })}
         </div>
-        <DockedNotes notes={notes} open={notesOpen} onClose={() => setNotesChoice(false)} />
+        <DockedNotes notes={notes} open={notesOpen} tracker={tracker} onClose={() => setNotesChoice(false)} />
       </div>
 
-      {confirmEnd && (
-        <ConfirmDialog
-          tone="night"
-          open
-          onOpenChange={setConfirmEnd}
-          title="End the exam now?"
-          body={`${formatClock(left)} is still on the clock. Your machines keep running either way.`}
-          confirmLabel="End exam"
-          onConfirm={onEnd}
-        />
-      )}
+      <ConfirmDialog
+        tone="night"
+        open={confirmEnd}
+        onOpenChange={setConfirmEnd}
+        title="End the exam now?"
+        body={`${formatClock(left)} is still on the clock${
+          tasks.length && done < tasks.length ? `, and ${tasks.length - done} of ${tasks.length} tasks aren’t marked done` : ''
+        }. Your machines keep running either way.`}
+        confirmLabel="End exam"
+        onConfirm={finish}
+      />
     </div>
   );
 }

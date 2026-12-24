@@ -17,13 +17,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Meter } from '@/components/ui/meter';
 import { ConfirmDialog, StatusDot } from '@/components/machine';
-import { formatBytes } from '@/lib/lab';
+import { formatBytes, loadTone } from '@/lib/lab';
 import { pushToast } from '@/lib/ui-store';
 import { cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import { Alert, Loading, Section } from '@/pages/Admin';
-import { Modal } from '@/pages/AdminStudents';
+import { Alert, Loading, Section, Modal } from '@/components/ui/feedback';
 import type { AutoscaleSettings, PowerDriver, ProxmoxNodeItem } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -56,7 +56,7 @@ export default function AdminNodes() {
       q.state.data?.nodes.some((n) => n.power_state === 'waking' || n.power_state === 'shutting_down') ? 4_000 : 15_000,
   });
 
-  if (fleet.isError)
+  if (fleet.isLoadingError)
     return (
       <div className="mt-6">
         <Alert>{explain(fleet.error)}</Alert>
@@ -94,9 +94,7 @@ export default function AdminNodes() {
           <p className="data mt-1 text-lg font-semibold">
             {formatBytes(totalOnlineUsed)} <span className="text-sm font-normal text-ink-2">/ {formatBytes(totalOnlineCeiling)} ({ramPct}%)</span>
           </p>
-          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden>
-            <div className={cn('h-full transition-all', ramPct >= autoscale.scaleUpRamPct ? 'bg-danger' : 'bg-accent')} style={{ width: `${ramPct}%` }} />
-          </div>
+          <Meter value={ramPct / 100} tone={ramPct >= autoscale.scaleUpRamPct ? 'warn' : 'calm'} className="mt-2" />
         </div>
 
         <div>
@@ -252,9 +250,7 @@ function NodeRow({ node: n, controllerSetup, totalNodes }: { node: ProxmoxNodeIt
                 {formatBytes(n.cached_mem)} / {formatBytes(ceiling)}{' '}
                 <span className="text-ink-2">({Math.round(n.max_ram_ratio * 100)}% of {formatBytes(n.cached_maxmem)})</span>
               </div>
-              <div className="h-1.5 w-28 overflow-hidden rounded-full bg-surface-2" aria-hidden>
-                <div className={cn('h-full', usedRatio > 0.85 ? 'bg-danger' : 'bg-accent')} style={{ width: `${Math.round(usedRatio * 100)}%` }} />
-              </div>
+              <Meter value={usedRatio} tone={loadTone(usedRatio)} className="w-28" />
               <div className="data text-xs text-ink-2">
                 CPU {Math.round(n.cached_cpu * 100)}% of {n.cached_maxcpu}
               </div>

@@ -1,25 +1,33 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Bell, CalendarClock, CheckCircle2, Circle, Clock, Coins, Loader2, Minus, MonitorPlay, PauseCircle, Play, Plus, Power, Search, Server, X } from 'lucide-react';
+import { AlertCircle, Bell, CalendarClock, CheckCircle2, Circle, Clock, CloudOff, Coins, Loader2, Minus, MonitorPlay, Play, Plus, Power, Search, Server, Timer, X } from 'lucide-react';
 import { Masthead } from '@/components/masthead';
 import { ActionError, ConfirmDialog, CopyBadge, MachineActions, MachineStatus } from '@/components/machine';
 import { NoteLinks } from '@/components/notes';
+import { PointsHistoryButton } from '@/components/points-history';
+import { describeMarks, useExamSession, useMyExams, type ExamSession } from '@/lib/exam';
 import { notesForPool, useNotes } from '@/lib/notes';
-import { plural, useUpdates } from '@/lib/updates';
+import { usePageTitle } from '@/lib/ui-store';
+import { formatDay, plural, useUpdates } from '@/lib/updates';
 import { Button } from '@/components/ui/button';
+import { Meter } from '@/components/ui/meter';
 import { RollingDigits } from '@/components/ui/rolling-value';
 import { cn } from '@/lib/utils';
 import {
   DEFAULT_AUTOSTOP_MIN,
   MAX_AUTOSTOP_MIN,
+  SECONDS_PER_POINT,
   computeLivePoints,
   formatBytes,
-  formatClock,
   formatDuration,
   formatPoints,
+  isUp,
   labDeadline,
+  loadTone,
   openConsoleWindow,
+  useBulkPower,
+  useIsAdmin,
   useLabNetworks,
   useMachineAction,
   useMyFleet,
@@ -27,59 +35,55 @@ import {
   useSchedules,
 } from '@/lib/lab';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { CourseNote, Machine, StudentLabSummary } from '@/types/proxmox';
-
-const isUp = (m: Machine) => m.status === 'running' || m.status === 'paused';
+import type { CourseNote, LabNetwork, Machine, StudentLabSummary } from '@/types/proxmox';
 
 export default function Dashboard() {
+  usePageTitle('Lab');
   const fleet = useMyFleet();
+  const isStudent = useIsAdmin().data === false;
   const list = useMemo(() => fleet.data?.machines ?? [], [fleet.data?.machines]);
   const assignedLabs = useMemo(() => fleet.data?.labs ?? [], [fleet.data?.labs]);
   const pendingLabs = useMemo(
     () => assignedLabs.filter((l) => l.status !== 'ready' || !list.some((m) => m.pool === l.pool)),
     [assignedLabs, list],
   );
-  const schedules = useSchedules(list.length ? list : undefined);
   const networks = useLabNetworks(list.length ? list : undefined);
   const notes = useNotes();
   const [filter, setFilter] = useState('');
-  const searchRef = useRef<HTMLInputElement>(null);
-  const showSearch = list.length > 4 || ((list.length > 0) && new Set(list.map((m) => m.pool ?? '')).size > 1);
+  const labByPool = useMemo(() => new Map(assignedLabs.map((l) => [l.pool, l])), [assignedLabs]);
 
-  useEffect(() => {
-    if (!showSearch) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) return;
-      e.preventDefault();
-      searchRef.current?.focus();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [showSearch]);
-
-  const shown = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((m) => m.name.toLowerCase().includes(q) || String(m.vmid).includes(q) || m.pool?.includes(q));
-  }, [list, filter]);
+  // An admin's list holds every guest on the servers. Controls that act on many machines are for labs only.
+  const isLab = (pool: string) => isStudent || labByPool.has(pool);
+  const labMachines = list.filter((m) => isLab(m.pool ?? ''));
+  const oneTimer = isStudent || new Set(labMachines.map((m) => m.pool)).size === 1;
+  const schedules = useSchedules(list.length ? list : undefined);
 
   const groups = useMemo(() => {
+    const q = filter.trim().toLowerCase();
     const byPool = new Map<string, Machine[]>();
-    for (const m of shown) byPool.set(m.pool ?? '', [...(byPool.get(m.pool ?? '') ?? []), m]);
-    return [...byPool.entries()];
-  }, [shown]);
+    for (const m of list) {
+      const hay = `${m.name} ${m.vmid} ${m.pool ?? ''} ${labByPool.get(m.pool ?? '')?.blueprint_name ?? ''}`.toLowerCase();
+      if (hay.includes(q)) byPool.set(m.pool ?? '', [...(byPool.get(m.pool ?? '') ?? []), m]);
+    }
+    return [...byPool.entries()].sort(([a], [b]) => Number(!a) - Number(!b)); // guests outside any lab go last
+  }, [list, filter, labByPool]);
+  const showSearch = list.length > 4;
 
   const running = list.filter(isUp).length;
   const now = useNow(running > 0 ? 1000 : 15_000);
   const livePoints = computeLivePoints(fleet.data?.points, running, fleet.dataUpdatedAt, now);
-  const labByPool = useMemo(() => new Map(assignedLabs.map((l) => [l.pool, l])), [assignedLabs]);
+  const exhausted = Boolean(livePoints?.exhausted);
+  const deadline = labDeadline(schedules.data);
+  const exam = useExamSession();
+  // On a phone the side column goes under the machines, unless something in it can't wait.
+  const urgent = Boolean(exam || exhausted || livePoints?.low || (running > 0 && oneTimer && deadline && deadline.getTime() - now < 15 * 60_000));
+  const showExam = Boolean(exam) || assignedLabs.length > 0 || (isStudent && list.length > 0);
+  const showTimer = oneTimer && labMachines.length > 0;
 
   return (
     <div className="min-h-screen">
       <Masthead />
-      <main className="mx-auto max-w-6xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
+      <main className="mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">Lab environment</h1>
@@ -87,246 +91,305 @@ export default function Dashboard() {
               {fleet.isLoading
                 ? 'Loading your labs…'
                 : list.length === 0 && pendingLabs.length > 0
-                  ? `${pendingLabs.length} on-demand ${pendingLabs.length === 1 ? 'lab' : 'labs'} ready to launch`
-                  : `${list.length} ${list.length === 1 ? 'machine' : 'machines'} · ${running} running`}
+                  ? `${plural(pendingLabs.length, 'lab')} ready to launch`
+                  : `${plural(list.length, 'machine')}, ${running} running`}
             </p>
           </div>
-          {list.length > 0 && <LabControls machines={list} pointsExhausted={Boolean(livePoints?.exhausted)} />}
+          {showSearch && <MachineFilter value={filter} onChange={setFilter} />}
         </div>
 
-        <UnreadUpdates />
-
-        {(livePoints || list.length > 0) && (
-          <div
-            className={cn(
-              'mt-5 grid divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface shadow-panel',
-              livePoints && list.length > 0 && 'lg:grid-cols-2 lg:divide-x lg:divide-y-0',
-            )}
-          >
-            {livePoints && <PointsBanner live={livePoints} />}
-            {list.length > 0 && <AutoStop machines={list} schedules={schedules} />}
+        {fleet.isError && fleet.data && (
+          <div role="status" className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-warn-soft px-4 py-2.5 text-sm sm:px-5">
+            <CloudOff className="h-4 w-4 shrink-0 text-warn-ink" aria-hidden />
+            <p className="min-w-0 flex-1 basis-60">
+              Can’t reach the lab server right now. This is how things stood at{' '}
+              {new Date(fleet.dataUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
+            </p>
+            <Button size="sm" disabled={fleet.isFetching} onClick={() => fleet.refetch()}>
+              {fleet.isFetching && <Loader2 className="animate-spin" />} Try again
+            </Button>
           </div>
         )}
 
-        {pendingLabs.length > 0 && (
-          <section className="mt-5 space-y-3" aria-label="On-demand labs">
-            {pendingLabs.map((lab) => (
-              <OnDemandLabCard key={lab.id} lab={lab} notes={notesForPool(notes, lab.pool)} now={now} pointsExhausted={Boolean(livePoints?.exhausted)} />
-            ))}
-          </section>
-        )}
-
-        {list.length > 0 && (
-          <div className="mb-3 mt-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <h2 className="text-base font-semibold">Machines</h2>
-            {showSearch && (
-              <div className="relative w-full sm:w-72">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
-                <input
-                  ref={searchRef}
-                  type="search"
-                  className="field h-9 py-0 pl-9 pr-10 [&::-webkit-search-cancel-button]:hidden"
-                  placeholder="Filter by name, ID or pool"
-                  aria-label="Filter machines"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                />
-                {filter ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilter('');
-                      searchRef.current?.focus();
-                    }}
-                    aria-label="Clear machine filter"
-                    className="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden />
-                  </button>
-                ) : (
-                  <span className="kbd pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 sm:inline-flex" aria-hidden>
-                    /
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {(fleet.isLoading || fleet.isError || list.length > 0 || pendingLabs.length === 0) && (
-          <section
-            className={cn('overflow-hidden rounded-lg border border-line bg-surface shadow-panel', list.length === 0 && 'mt-6')}
-            aria-label="Machines"
-          >
+        <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <div className="min-w-0 space-y-5">
             {fleet.isLoading ? (
-              <SkeletonRows />
-            ) : fleet.isError ? (
-              <Notice
-                icon={<AlertCircle className="h-5 w-5 text-danger" />}
-                title="Couldn’t load your machines"
-                body={explain(fleet.error)}
-                action={<Button onClick={() => fleet.refetch()}>Try again</Button>}
-              />
-            ) : list.length === 0 ? (
-              <Notice
-                icon={<Server className="h-5 w-5 text-ink-2" />}
-                title="No lab machines yet"
-                body="Your account doesn’t have any labs assigned yet. Ask your instructor to assign a blueprint, then refresh this page."
-              />
-            ) : shown.length === 0 ? (
-              <Notice
-                title="No machines match"
-                body={`Nothing matches “${filter}”.`}
-                action={<Button onClick={() => setFilter('')}>Clear filter</Button>}
-              />
+              <section className={panel} aria-label="Machines">
+                <SkeletonRows />
+              </section>
+            ) : fleet.isLoadingError ? (
+              <section className={panel} aria-label="Machines">
+                <Notice
+                  icon={<AlertCircle className="h-5 w-5 text-danger" />}
+                  title="Couldn’t load your machines"
+                  body={explain(fleet.error)}
+                  action={<Button onClick={() => fleet.refetch()}>Try again</Button>}
+                />
+              </section>
+            ) : list.length === 0 && pendingLabs.length === 0 ? (
+              <section className={panel} aria-label="Machines">
+                <Notice
+                  icon={<Server className="h-5 w-5 text-ink-2" />}
+                  title="No lab machines yet"
+                  body="Your account doesn’t have a lab yet. Ask your instructor to give you one; it shows up here by itself."
+                />
+              </section>
+            ) : filter && groups.length === 0 ? (
+              <section className={panel} aria-label="Machines">
+                <Notice title="No machines match" body={`Nothing matches “${filter}”.`} action={<Button onClick={() => setFilter('')}>Clear filter</Button>} />
+              </section>
             ) : (
-              <table className="w-full text-left text-sm">
-                <thead className="hidden border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2 sm:table-header-group">
-                  <tr>
-                    <th scope="col" className="px-4 py-2.5 font-medium sm:px-5">Machine</th>
-                    <th scope="col" className="hidden px-4 py-2.5 font-medium sm:table-cell">Status</th>
-                    <th scope="col" className="hidden px-4 py-2.5 font-medium lg:table-cell">Usage</th>
-                    <th scope="col" className="px-4 py-2.5 sm:px-5">
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                {groups.map(([pool, ms]) => {
-                  const net = pool ? networks.data?.[pool] : undefined;
-                  const prefix = net?.cidr.split('/')[1] ?? null;
-                  const labInfo = pool ? labByPool.get(pool) : undefined;
-                  const docs = notesForPool(notes, pool);
-                  const labCapExhausted =
-                    labInfo?.quota_seconds !== null &&
-                    labInfo?.quota_seconds !== undefined &&
-                    (labInfo.used_seconds ?? 0) >= labInfo.quota_seconds;
-                  const blockStart = Boolean(livePoints?.exhausted || labCapExhausted);
-                  const blockReason = livePoints?.exhausted
-                    ? '0 points remaining — ask your instructor to add points'
-                    : labCapExhausted
-                      ? 'This lab has reached its allocated point limit'
-                      : undefined;
-                  return (
-                    <tbody key={pool} className="divide-y divide-line border-b border-line last:border-b-0">
-                      {(groups.length > 1 || net || labInfo || docs.length > 0) && (
-                        <tr className="bg-canvas">
-                          <th colSpan={4} scope="rowgroup" className="px-4 py-2.5 text-sm font-semibold sm:px-5">
-                            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-                              <span>
-                                {labInfo?.blueprint_name ?? (pool || 'No pool')}
-                                {labInfo && <span className="data ml-2 text-xs font-normal text-ink-2">{pool}</span>}
-                                {labInfo?.quota_points != null && (
-                                  <span className={`data ml-2 text-xs font-normal ${labCapExhausted ? 'text-danger' : 'text-ink-2'}`}>
-                                    lab quota {formatPoints(labInfo.used_points ?? 0)} / {formatPoints(labInfo.quota_points)} pts used
-                                  </span>
-                                )}
-                              </span>
-                              {net && (
-                                <span className="data text-xs font-normal text-ink-2">
-                                  {net.cidr} · {net.domain}
-                                  {net.gateway && ` · gw ${net.gateway}`}
-                                </span>
-                              )}
-                            </div>
-                            <NoteLinks notes={docs} className="mt-2" />
-                          </th>
-                        </tr>
-                      )}
-                      {ms.map((m) => (
-                        <MachineRow
-                          key={m.id}
-                          m={m}
-                          ip={net?.machines[m.name] ?? null}
-                          prefix={prefix}
-                          domain={net?.domain ?? null}
-                          startDisabled={blockStart}
-                          startDisabledReason={blockReason}
-                        />
-                      ))}
-                    </tbody>
-                  );
-                })}
-              </table>
+              groups.map(([pool, machines]) => (
+                <LabPanel
+                  key={pool}
+                  pool={pool}
+                  machines={machines}
+                  lab={labByPool.get(pool)}
+                  net={pool ? networks.data?.[pool] : undefined}
+                  notes={notesForPool(notes, pool)}
+                  now={now}
+                  pointsExhausted={exhausted}
+                  controls={isLab(pool) && !filter && machines.length > 1}
+                />
+              ))
             )}
-          </section>
-        )}
+            {!filter &&
+              pendingLabs.map((lab) => (
+                <OnDemandLabCard key={lab.id} lab={lab} notes={notesForPool(notes, lab.pool)} now={now} pointsExhausted={exhausted} />
+              ))}
+          </div>
+
+          <aside className={cn('min-w-0 lg:sticky lg:top-[4.5rem]', urgent && 'max-lg:order-first')} aria-label="Your lab at a glance">
+            <div className={cn(panel, 'divide-y divide-line empty:hidden')}>
+              {showExam && <ExamSummary exam={exam} now={now} />}
+              {livePoints && <PointsBanner live={livePoints} granted={fleet.data?.points?.total_granted_seconds ?? 0} />}
+              {showTimer && <AutoStop machines={labMachines} schedules={schedules} />}
+              <UnreadUpdates />
+            </div>
+          </aside>
+        </div>
       </main>
     </div>
   );
 }
 
-/** The newest update this account hasn't opened; gone once read. */
+const panel = 'overflow-hidden rounded-lg border border-line bg-surface shadow-panel';
+
+function MachineFilter({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const at = e.target as HTMLElement | null;
+      if (at?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      e.preventDefault();
+      input.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  return (
+    <div className="relative w-full sm:w-72">
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" aria-hidden />
+      <input
+        ref={input}
+        type="search"
+        className="field h-9 py-0 pl-9 pr-10 [&::-webkit-search-cancel-button]:hidden"
+        placeholder="Filter by name, ID or lab"
+        aria-label="Filter machines"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {value ? (
+        <button
+          type="button"
+          onClick={() => {
+            onChange('');
+            input.current?.focus();
+          }}
+          aria-label="Clear machine filter"
+          className="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      ) : (
+        <span className="kbd pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 sm:inline-flex" aria-hidden>
+          /
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** One lab: its course, network and papers on top, its machines below. */
+function LabPanel({
+  pool,
+  machines,
+  lab,
+  net,
+  notes,
+  now,
+  pointsExhausted,
+  controls,
+}: {
+  pool: string;
+  machines: Machine[];
+  lab: StudentLabSummary | undefined;
+  net: LabNetwork | undefined;
+  notes: CourseNote[];
+  now: number;
+  pointsExhausted: boolean;
+  controls: boolean;
+}) {
+  const title = lab?.blueprint_name ?? (pool || 'Not in a lab');
+  const prefix = net?.cidr.split('/')[1] ?? null;
+  const quotaUsedUp = lab?.quota_seconds != null && (lab.used_seconds ?? 0) >= lab.quota_seconds;
+  const ended = Boolean(lab?.ends_at && Date.parse(lab.ends_at) <= now);
+  const blockReason = pointsExhausted
+    ? '0 points remaining. Ask your instructor to add points'
+    : quotaUsedUp
+      ? 'This lab has used all the points set aside for it'
+      : undefined;
+  return (
+    <section className={panel} aria-label={title}>
+      <header className="flex flex-col gap-3 border-b border-line px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-6 sm:px-5">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold [overflow-wrap:anywhere]">
+            {title}
+            {lab && <span className="data ml-2 text-xs font-normal text-ink-2">{pool}</span>}
+          </h2>
+          {net && (
+            <p className="data mt-1 text-xs text-ink-2 [overflow-wrap:anywhere]">
+              {net.cidr} · {net.domain}
+              {net.gateway && ` · gw ${net.gateway}`}
+            </p>
+          )}
+          {(lab?.ends_at || lab?.quota_points != null) && (
+            <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-2">
+              {lab.ends_at && (
+                <span className={cn('inline-flex items-center gap-1.5', ended && 'font-medium text-danger')}>
+                  <CalendarClock className="h-3.5 w-3.5" aria-hidden />
+                  {ended ? 'Ended' : 'Ends'} {formatDay(lab.ends_at)}
+                </span>
+              )}
+              {lab.quota_points != null && (
+                <span className={cn(quotaUsedUp && 'font-medium text-danger')}>
+                  {formatPoints(lab.used_points ?? 0)} of {formatPoints(lab.quota_points)} points for this lab used
+                </span>
+              )}
+            </p>
+          )}
+          <NoteLinks notes={notes} className="mt-3" />
+        </div>
+        {controls && <LabControls machines={machines} blockReason={blockReason} />}
+      </header>
+      <table className="w-full text-left text-sm">
+        <thead className="sr-only">
+          <tr>
+            <th scope="col">Machine</th>
+            <th scope="col" className="hidden sm:table-cell">Status</th>
+            <th scope="col" className="hidden xl:table-cell">Usage</th>
+            <th scope="col">Actions</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line">
+          {machines.map((m) => (
+            <MachineRow
+              key={m.id}
+              m={m}
+              ip={net?.machines[m.name] ?? null}
+              prefix={prefix}
+              domain={net?.domain ?? null}
+              startDisabled={Boolean(blockReason)}
+              startDisabledReason={blockReason}
+            />
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+/** Back to a running exam, or on to the next one. */
+function ExamSummary({ exam, now }: { exam: ExamSession | null; now: number }) {
+  const last = useMyExams().data?.[0];
+  const left = exam ? Math.ceil((exam.endsAt - now) / 60_000) : 0;
+  return (
+    <section className="px-4 py-3.5 text-sm sm:px-5" aria-label="Exam">
+      <h2 className="flex items-center gap-2 font-medium">
+        <Timer className="h-4 w-4 text-ink-2" aria-hidden /> {exam ? 'Exam in progress' : 'Practice exam'}
+      </h2>
+      <p className="mt-1 text-ink-2">
+        {exam
+          ? left > 0
+            ? `${formatDuration(left * 60)} left on the clock.`
+            : 'Time is up. Open it to see how you did.'
+          : last
+            ? `Last time, ${formatDay(last.started_at)}: ${describeMarks(last).toLowerCase()}.`
+            : 'Work through a paper against the clock, the way the real exam runs.'}
+      </p>
+      <Button className="mt-3 w-full" variant={exam ? 'primary' : 'secondary'} asChild>
+        <Link to="/exam">{exam ? 'Return to the exam' : last ? 'Start another' : 'Set up an exam'}</Link>
+      </Button>
+    </section>
+  );
+}
+
+/** Updates this account hasn't opened; gone once read. */
 function UnreadUpdates() {
   const unread = (useUpdates().data ?? []).filter((u) => !u.read);
   if (!unread.length) return null;
-  const [first] = unread;
   return (
-    <section className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-surface px-4 py-3 text-sm shadow-panel sm:px-5" aria-label="Unread updates">
-      <Bell className="h-4 w-4 shrink-0 text-accent-ink" aria-hidden />
-      <p className="min-w-0 flex-1 basis-52">
-        <span className="text-ink-2">New from your instructor: </span>
-        <Link to={`/updates/${first.id}`} className="font-medium underline decoration-line underline-offset-4 transition-colors [overflow-wrap:anywhere] hover:decoration-current">
-          {first.title}
-        </Link>
-      </p>
-      {unread.length > 1 && (
-        <Link to="/updates" className="text-accent-ink underline-offset-4 hover:underline">
-          {plural(unread.length - 1, 'more update')}
+    <section className="px-4 py-3.5 text-sm sm:px-5" aria-label="Unread updates">
+      <h2 className="flex items-center gap-2 font-medium">
+        <Bell className="h-4 w-4 text-ink-2" aria-hidden /> New from your instructor
+      </h2>
+      <ul className="mt-2 space-y-2">
+        {unread.slice(0, 3).map((u) => (
+          <li key={u.id}>
+            <Link to={`/updates/${u.id}`} className="underline decoration-line underline-offset-4 transition-colors [overflow-wrap:anywhere] hover:decoration-current">
+              {u.title}
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {unread.length > 3 && (
+        <Link to="/updates" className="mt-2 inline-block text-accent-ink underline-offset-4 hover:underline">
+          {plural(unread.length - 3, 'more update')}
         </Link>
       )}
     </section>
   );
 }
 
-function PointsBanner({ live }: { live: NonNullable<ReturnType<typeof computeLivePoints>> }) {
-  const toneClass = live.exhausted
-    ? 'bg-danger-soft text-danger'
-    : live.low
-      ? 'bg-warn-soft'
-      : '';
-
+function PointsBanner({ live, granted }: { live: NonNullable<ReturnType<typeof computeLivePoints>>; granted: number }) {
+  const tone = live.exhausted ? 'danger' : live.low ? 'warn' : 'calm';
+  const soft = live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-ink-2';
   return (
-    <div className={cn('px-4 py-3 text-sm sm:px-5', toneClass)}>
-      <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-4">
-        <span className="flex items-center gap-2 font-medium">
-          {live.runningVms > 0 ? (
-            <Coins className={`h-4 w-4 ${live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-accent-ink'}`} aria-hidden />
-          ) : (
-            <PauseCircle className={`h-4 w-4 ${live.exhausted ? 'text-danger' : 'text-ok'}`} aria-hidden />
-          )}
-          Points
-        </span>
-
-        <span className="data font-semibold">
-          <RollingDigits value={formatPoints(live.points)} numericKey={live.points} /> pts
-          <span className={`font-normal ${live.exhausted ? 'text-danger' : 'text-ink-2'}`}>
-            {' '}
-            ({formatDuration(live.balanceSeconds)} VM time · 1 pt = 15 min)
-          </span>
-        </span>
+    <section className={cn('px-4 py-3.5 text-sm sm:px-5', live.exhausted ? 'bg-danger-soft' : live.low && 'bg-warn-soft')} aria-label="Points">
+      <div className="flex min-h-8 items-center justify-between gap-3">
+        <h2 className="flex items-center gap-2 font-medium">
+          <Coins className={cn('h-4 w-4', soft)} aria-hidden /> Points
+        </h2>
+        <PointsHistoryButton />
       </div>
-
-      <p className={`mt-1 ${live.exhausted ? 'text-danger' : live.low ? 'text-warn-ink' : 'text-ink-2'}`}>
-        {live.exhausted ? (
-          'Out of points — running machines shut down automatically. Ask your instructor to add points.'
-        ) : live.runningVms > 0 ? (
-          <>
-            Burning <strong className="data font-medium text-ink">{live.burnPointsPerHour} pts/hr</strong> across {live.runningVms} running{' '}
-            {live.runningVms === 1 ? 'VM' : 'VMs'} (
-            <strong className="data font-medium text-ink">
-              {(live.wallSeconds ?? 0) >= 86_400 ? (
-                formatDuration(live.wallSeconds ?? 0)
-              ) : (
-                <RollingDigits value={formatClock(live.wallSeconds ?? 0)} numericKey={live.wallSeconds ?? 0} />
-              )}
-            </strong>{' '}
-            left at current usage). Stop unused VMs to save points.
-          </>
-        ) : (
-          'Paused — all VMs are stopped, saving your points and remaining lab time.'
-        )}
+      <p className="mt-1">
+        <strong className="text-lg font-semibold tabular-nums">
+          <RollingDigits value={formatPoints(live.points)} numericKey={live.points} />
+        </strong>{' '}
+        <span className={soft}>
+          {granted > 0 && `of ${formatPoints(granted / SECONDS_PER_POINT)} `}left
+        </span>
       </p>
-    </div>
+      {granted > 0 && <Meter value={live.balanceSeconds / granted} tone={tone} className="mt-2" />}
+      <p className={cn('mt-2.5', soft)}>
+        {live.exhausted
+          ? 'Running machines shut down by themselves. Ask your instructor to add points.'
+          : live.runningVms > 0
+            ? `${plural(live.runningVms, 'machine')} running: ${formatDuration(live.wallSeconds ?? 0)} left at ${live.burnPointsPerHour} points an hour. Shut down what you aren’t using.`
+            : `Nothing is running, so your ${formatDuration(live.balanceSeconds)} of machine time is safe. One point is 15 minutes of one machine.`}
+      </p>
+    </section>
   );
 }
 
@@ -532,6 +595,7 @@ function MachineRow({
   startDisabledReason?: string;
 }) {
   const act = useMachineAction(m);
+  const admin = useIsAdmin().data; // which server it runs on means nothing to a student
   const up = isUp(m);
   const cpuPct = Math.min(100, Math.round((m.cpu ?? 0) * 100));
   const memPct = m.maxmem ? Math.min(100, Math.round(((m.mem ?? 0) / m.maxmem) * 100)) : 0;
@@ -544,7 +608,8 @@ function MachineRow({
             {ip && <CopyBadge value={ip} display={`${ip}${prefix ? `/${prefix}` : ''}`} />}
           </div>
           <div className="data mt-0.5 text-xs text-ink-2">
-            {m.type === 'qemu' ? 'VM' : 'CT'} {m.vmid} · {m.node}
+            {m.type === 'qemu' ? 'VM' : 'CT'} {m.vmid}
+            {admin && ` · ${m.node}`}
             {domain && <span className="hidden sm:inline"> · {m.name}.{domain}</span>}
           </div>
           <MachineStatus m={m} pending={act.pending} className="mt-1 text-xs text-ink-2 sm:hidden" />
@@ -552,45 +617,34 @@ function MachineRow({
         <td className="hidden px-4 py-3 sm:table-cell">
           <MachineStatus m={m} pending={act.pending} />
         </td>
-        <td className="data hidden px-4 py-3 text-xs text-ink-2 lg:table-cell">
-          {up ? (
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span>
-                  CPU {cpuPct}% of {m.maxcpu} · {formatBytes(m.mem)} / {formatBytes(m.maxmem)}
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="inline-flex items-center gap-1.5" title={`Memory ${memPct}%`}>
-                  <span className="h-1.5 w-16 overflow-hidden rounded-full bg-surface-2" aria-hidden>
-                    <span
-                      className={cn('block h-full transition-[width] duration-200', memPct > 85 ? 'bg-danger' : 'bg-accent')}
-                      style={{ width: `${memPct}%` }}
-                    />
-                  </span>
-                </span>
-                <span>Up {formatDuration(m.uptime ?? 0)}</span>
-              </div>
+        <td className="hidden px-4 py-3 xl:table-cell">
+          {up && (
+            <div className="grid w-48 grid-cols-[auto_1fr_4rem] items-center gap-x-2.5 gap-y-1 text-xs text-ink-2" title={`Up ${formatDuration(m.uptime ?? 0)}`}>
+              <span>CPU</span>
+              <Meter value={m.cpu ?? 0} tone={loadTone(m.cpu ?? 0)} />
+              <span className="data text-right">{cpuPct}%</span>
+              <span>Memory</span>
+              <Meter value={memPct / 100} tone={loadTone(memPct / 100)} />
+              <span className="data text-right">{formatBytes(m.mem)}</span>
             </div>
-          ) : (
-            '—'
           )}
         </td>
         <td className="whitespace-nowrap py-3 pl-1 pr-3 sm:px-5">
           <div className="flex items-center justify-end gap-1.5 [@media(pointer:coarse)]:[&_button]:max-sm:h-9 [@media(pointer:coarse)]:[&_button]:max-sm:min-w-9">
-            <Button
-              size="sm"
-              variant="primary"
-              className="max-sm:w-9 max-sm:px-0"
-              disabled={!up}
-              aria-label={`Open console for ${m.name}`}
-              title={up ? `Open console for ${m.name}` : 'Start the machine to open its console'}
-              onClick={() => openConsoleWindow(m)}
-            >
-              <MonitorPlay />
-              <span className="sr-only sm:not-sr-only">Console</span>
-            </Button>
-            <MachineActions m={m} act={act} compact startDisabled={startDisabled} startDisabledReason={startDisabledReason} />
+            {up && (
+              <Button
+                size="sm"
+                variant="primary"
+                className="max-sm:w-9 max-sm:px-0"
+                aria-label={`Open console for ${m.name}`}
+                title={`Open console for ${m.name}`}
+                onClick={() => openConsoleWindow(m)}
+              >
+                <MonitorPlay />
+                <span className="sr-only sm:not-sr-only">Console</span>
+              </Button>
+            )}
+            <MachineActions m={m} act={act} compact={up} startDisabled={startDisabled} startDisabledReason={startDisabledReason} />
           </div>
         </td>
       </tr>
@@ -606,48 +660,26 @@ function MachineRow({
 }
 
 /** Start or shut down the whole lab at once. */
-function LabControls({ machines, pointsExhausted }: { machines: Machine[]; pointsExhausted: boolean }) {
-  const qc = useQueryClient();
+function LabControls({ machines, blockReason }: { machines: Machine[]; blockReason: string | undefined }) {
   const [confirmStop, setConfirmStop] = useState(false);
   const stopped = machines.filter((m) => m.status === 'stopped');
   const up = machines.filter(isUp);
 
-  const bulk = useMutation({
-    mutationFn: async (action: 'start' | 'shutdown') => {
-      const targets = action === 'start' ? stopped : up;
-      const sched = await proxmoxApi.schedules(machines.map((m) => m.vmid)).catch(() => null);
-      const deadline = labDeadline(sched ?? undefined);
-      const mins = deadline
-        ? Math.max(15, Math.round((deadline.getTime() - Date.now()) / 60_000))
-        : DEFAULT_AUTOSTOP_MIN;
-      const results = await Promise.allSettled(
-        targets.map(async (m) => {
-          await proxmoxApi.power(m, action);
-          if (!sched?.enabled) return;
-          await (action === 'start' ? proxmoxApi.setAutoStop(m, mins) : proxmoxApi.cancelAutoStop(m)).catch(() => {});
-        }),
-      );
-      const failed = results.filter((r) => r.status === 'rejected').length;
-      if (failed) throw new Error(`${failed} of ${targets.length} machines didn’t respond. Check them in the list.`);
-    },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: ['machines'] });
-      qc.invalidateQueries({ queryKey: ['schedules'] });
-    },
-  });
+  const bulk = useBulkPower(machines);
 
   return (
-    <div className="flex flex-col gap-2 sm:items-end">
+    <div className="flex shrink-0 flex-col gap-2 sm:items-end">
       <div className="grid grid-cols-2 gap-2 sm:flex">
         <Button
-          disabled={bulk.isPending || stopped.length === 0 || pointsExhausted}
-          title={pointsExhausted ? '0 points remaining — ask your instructor to add points' : undefined}
+          size="sm"
+          disabled={bulk.isPending || stopped.length === 0 || Boolean(blockReason)}
+          title={blockReason}
           onClick={() => bulk.mutate('start')}
         >
           {bulk.isPending && bulk.variables === 'start' ? <Loader2 className="animate-spin" /> : <Play />}
           Start all
         </Button>
-        <Button disabled={bulk.isPending || up.length === 0} onClick={() => setConfirmStop(true)}>
+        <Button size="sm" disabled={bulk.isPending || up.length === 0} onClick={() => setConfirmStop(true)}>
           {bulk.isPending && bulk.variables === 'shutdown' ? <Loader2 className="animate-spin" /> : <Power />}
           Shut down all
         </Button>
@@ -657,17 +689,15 @@ function LabControls({ machines, pointsExhausted }: { machines: Machine[]; point
           {explain(bulk.error)}
         </p>
       )}
-      {confirmStop && (
-        <ConfirmDialog
-          tone="day"
-          open
-          onOpenChange={setConfirmStop}
-          title={`Shut down ${up.length} running ${up.length === 1 ? 'machine' : 'machines'}?`}
-          body="Each machine gets a clean shutdown. Save your work in every console first."
-          confirmLabel="Shut down all"
-          onConfirm={() => bulk.mutate('shutdown')}
-        />
-      )}
+      <ConfirmDialog
+        tone="day"
+        open={confirmStop}
+        onOpenChange={setConfirmStop}
+        title={`Shut down ${up.length} running ${up.length === 1 ? 'machine' : 'machines'}?`}
+        body="Each machine gets a clean shutdown. Save your work in every console first."
+        confirmLabel="Shut down all"
+        onConfirm={() => bulk.mutate('shutdown')}
+      />
     </div>
   );
 }
@@ -752,12 +782,12 @@ function AutoStop({ machines, schedules }: { machines: Machine[]; schedules: Ret
 
   const soon = deadline && running.length > 0 && remainingMin <= 15;
   return (
-    <div className={cn('px-4 py-3 text-sm sm:px-5', soon && 'bg-warn-soft')}>
+    <section className={cn('px-4 py-3.5 text-sm sm:px-5', soon && 'bg-warn-soft')} aria-label="Auto-stop">
       <div className="flex min-h-8 items-center justify-between gap-4">
-        <span className="flex items-center gap-2 font-medium">
+        <h2 className="flex items-center gap-2 font-medium">
           <Clock className={`h-4 w-4 ${soon ? 'text-warn-ink' : 'text-ink-2'}`} aria-hidden />
           Auto-stop
-        </span>
+        </h2>
         {control}
       </div>
       <p className="mt-1 text-ink-2">{body}</p>
@@ -766,7 +796,7 @@ function AutoStop({ machines, schedules }: { machines: Machine[]; schedules: Ret
           {explain(set.error)}
         </p>
       )}
-    </div>
+    </section>
   );
 }
 
