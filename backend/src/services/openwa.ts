@@ -31,15 +31,18 @@ export function gateway(): Gateway | null {
 }
 
 /** A clean base URL ("http://openwa:2785"), or null. */
-export function gatewayUrl(raw: unknown): string | null {
+export function cleanUrl(raw: unknown): string | null {
   try {
     const u = new URL(String(raw ?? '').trim());
     if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) return null;
-    return (u.origin + u.pathname).replace(/\/+$/, '').replace(/\/api$/, '');
+    return (u.origin + u.pathname).replace(/\/+$/, '');
   } catch {
     return null;
   }
 }
+
+/** OpenWA's address; its paths all start with /api, so one typed at the end is dropped. */
+export const gatewayUrl = (raw: unknown) => cleanUrl(raw)?.replace(/\/api$/, '') ?? null;
 
 const httpError = (message: string, statusCode = 502) => Object.assign(new Error(message), { statusCode });
 

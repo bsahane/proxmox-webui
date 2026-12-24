@@ -267,6 +267,10 @@ export async function initDatabase(): Promise<void> {
         cleared_at TIMESTAMPTZ,
         UNIQUE (session_id, wa_chat)
       );
+      -- For numbers that send AI replies by themselves: when an admin last handed the chat to the AI,
+      -- and the message whose reply must wait for an admin.
+      ALTER TABLE desk_chats ADD COLUMN IF NOT EXISTS auto_from TIMESTAMPTZ;
+      ALTER TABLE desk_chats ADD COLUMN IF NOT EXISTS hold_for BIGINT;
       CREATE TABLE IF NOT EXISTS desk_messages (
         id BIGSERIAL PRIMARY KEY,
         chat_id INTEGER NOT NULL REFERENCES desk_chats(id) ON DELETE CASCADE,
