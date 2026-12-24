@@ -120,10 +120,11 @@ To switch WhatsApp on:
 
 OpenWA is an unofficial WhatsApp client, and WhatsApp can restrict or ban numbers that use one. Use a spare number, and message only students who agreed to it. Each number needs a browser inside the container, so raise `OPENWA_MEM_LIMIT` (default `2g`) if you link several.
 
-Each number has its own switches on that page: **Switched on** (off = this app neither sends from it nor reads it; it stays linked), **Collect chats on the Desk**, and **Draft replies with AI**.
+Each number has its own switches on that page: **Switched on** (off = this app neither sends from it nor reads it; it stays linked), **Collect chats on the Desk**, **Draft replies with AI**, and **Send AI replies automatically**.
 
-**Desk** (`/admin/desk`, admins only) collects one-to-one chats from the numbers you put on it and drafts a reply to each enquiry with AI. Nothing is sent until an admin presses Send. To use it, tick **Collect chats on the Desk** for a number kept for enquiries, write your class details (drafts use only those), and set up an AI provider: Anthropic, OpenAI, Google Gemini, OpenRouter, or any OpenAI-compatible server such as Ollama. Each provider keeps its own key and default model; one is in use at a time. Keep in mind:
+**Desk** (`/admin/desk`, admins only) collects one-to-one chats from the numbers you put on it and drafts a reply to each enquiry with AI. Nothing is sent until an admin presses Send, unless you turn on automatic sending for that number (below). To use it, tick **Collect chats on the Desk** for a number kept for enquiries, write your class details (drafts use only those), and set up an AI provider: Anthropic, OpenAI, Google Gemini, OpenRouter, or any OpenAI-compatible server such as Ollama. Each provider keeps its own key and default model; one is in use at a time. Keep in mind:
 
+- **Send AI replies automatically** is off by default. When on, a reply goes out by itself only if the AI finds nothing to check, every number and link in it appears in your class details, and the question is under an hour old and newer than the switch. Everything else waits on the Desk with the reason. Once anyone answers a chat by hand (from the Desk, the phone, or a WhatsApp message sent from this app), the AI only drafts there until an admin presses **Let AI answer again**. One person gets at most 10 automatic replies in 24 hours. They show as "Sent by AI" and appear in the audit log. The AI can still misread a question, so check these chats now and then.
 - Drafts are billed to that key, up to 200 a day and 20 per chat.
 - The conversation and your class details are sent to the provider you pick. Claude Opus 5.6 needs an account with 30-day data retention.
 - Chats are erased from this app after 90 quiet days.

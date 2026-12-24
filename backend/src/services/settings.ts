@@ -68,6 +68,7 @@ export interface NumberUse {
   off?: boolean; // neither sends nor reads
   deskSince?: number; // epoch ms the enquiry desk was switched on for it; older messages are never read. 0 = not on the desk
   ai?: boolean; // draft replies for its chats
+  autoSince?: number; // epoch ms the AI was allowed to send by itself; only newer messages get that. 0 = an admin sends
 }
 
 export interface Settings {

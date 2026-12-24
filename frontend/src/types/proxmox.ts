@@ -536,6 +536,7 @@ export interface NumberUse {
   on: boolean; // off = neither sends nor reads
   desk: boolean; // its one-to-one chats are collected on the Desk
   ai: boolean; // replies are drafted for them
+  auto: boolean; // drafts the class details fully cover go out without an admin
 }
 
 export interface WhatsAppState {
@@ -559,12 +560,14 @@ export interface DeskChat {
   last_id: number;
   last_body: string;
   last_from_me: boolean;
+  last_by_ai: boolean;
   last_at: string;
   waiting: boolean;
   drafted: boolean;
   draft: string | null;
   draft_error: string | null;
   check_reason: string | null;
+  taken_over: boolean; // someone answered by hand, so the AI no longer sends here by itself
 }
 
 export interface AiProvider {

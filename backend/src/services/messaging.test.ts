@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { z } from 'zod/v4';
 import { closePool, initDatabase, query } from '../database/index.js';
 import { gatewayUrl, sendOutcome, timedOut, type SendResult } from './openwa.js';
-import { chatMessages, clearChat, draftWaiting, listChats, readRow, reply, storeMessage, takeDraft, updateChat, type DraftReply } from './desk.js';
+import { chatMessages, clearChat, draftWaiting, listChats, readRow, reply, storeMessage, takeDraft, unsupported, updateChat, type DraftReply } from './desk.js';
 import { askAi, explainAi, listModels, type AiTarget } from './ai.js';
 import { loadSettings, saveSettings, settings, type NumberUse } from './settings.js';
 import { deletePost, excerpt, forgetInPosts, openPost, readPost, savePost, visiblePosts, type PostInput } from './posts.js';
@@ -286,5 +286,95 @@ test('settings from the first desk carry over to per-number and per-provider set
     assert.equal(settings().ai.anthropic?.keyEnc, 'enc');
   } finally {
     await saveSettings(before);
+  }
+});
+
+test('a reply that states a number or link missing from the class details is caught', () => {
+  const facts = 'RHCSA: ₹15,000 for 8 weeks. Batches 7-9 pm, weekends 10 am. www.example.in/join';
+  for (const ok of ['It is 15000 rupees.', 'फीस ₹१५,००० है', 'At 10:00 am, 8 weeks.', 'See www.example.in/join.', 'Which batch suits you?']) assert.equal(unsupported(ok, facts), null, ok);
+  for (const bad of ['It is 12,000.', 'You get 5% off', 'Starts on 15 January 2027', 'Pay at evil.example.com', 'फीस ₹१२,०००']) assert.ok(unsupported(bad, facts), bad);
+});
+
+test('auto-send answers only new, covered questions, and stops when a person steps in', async () => {
+  const before = { waNumbers: settings().waNumbers, deskFacts: settings().deskFacts };
+  const S = 'msgtest-desk';
+  const use = (autoSince: number) => saveSettings({ waNumbers: { [S]: { deskSince: 1, ai: true, autoSince } } });
+  let n = 0;
+  const say = async (who: string, secondsAgo = 30, sentBy?: 'phone') => {
+    await storeMessage(S, { chatId: `91980000010${who}@c.us`, waId: `auto${++n}`, fromMe: Boolean(sentBy), body: 'Fees?', name: `p${who}`, at: new Date(Date.now() - secondsAgo * 1000) });
+  };
+  const chat = async (who: string) => (await listChats()).find((c) => c.name === `p${who}`)!;
+  const sent: string[] = [];
+  let result: SendResult = { kind: 'sent' };
+  let answer: Partial<DraftReply> = {};
+  let told: boolean | null = null;
+  let onRefresh = async () => {};
+  const run = () =>
+    draftWaiting(
+      async (_f, _t, byItself) => ((told = byItself), { reply: 'It costs 15000.', check_reason: '', lead: { name: '', course: '', note: '' }, ...answer }),
+      async (_n, to, text) => (sent.push(`${to[11]} ${text}`), result.kind === 'sent' ? { kind: 'sent', messageId: `ai${++n}` } : result),
+      () => onRefresh(),
+    );
+  try {
+    await query(`DELETE FROM desk_chats WHERE session_id = $1`, [S]);
+    await saveSettings({ deskFacts: 'RHCSA costs 15,000' });
+    await use(0);
+    await say('1');
+    await run();
+    assert.deepEqual([sent.length, told, (await chat('1')).draft], [0, false, 'It costs 15000.']); // off: only drafted
+
+    await use(Date.now() - 60_000);
+    await say('2', 90); // asked before it was switched on
+    await run();
+    assert.equal(sent.length, 0);
+    await say('2');
+    await run();
+    await run();
+    assert.deepEqual([sent, told], [['2 It costs 15000.'], true]); // once
+    assert.deepEqual([(await chat('2')).waiting, (await chat('2')).taken_over], [false, false]);
+    assert.equal((await chatMessages((await chat('2')).id)).at(-1)!.sent_by, 'AI');
+
+    answer = { check_reason: 'Discount?' };
+    await say('3');
+    await run();
+    answer = { reply: 'It costs 12000.' };
+    await say('4');
+    await run();
+    assert.match((await chat('4')).check_reason!, /12000/);
+    answer = {};
+    await say('5', 40);
+    onRefresh = () => say('5', 20, 'phone'); // answered on the phone meanwhile
+    await run();
+    onRefresh = async () => {};
+    await say('5', 18);
+    await run();
+    assert.equal(sent.length, 1);
+    const five = await chat('5');
+    assert.deepEqual([five.taken_over, five.draft], [true, 'It costs 15000.']);
+    await updateChat(five.id, 'handover');
+    await updateChat(five.id, 'redraft');
+    await run(); // asked for by an admin: shown, not sent
+    assert.equal(sent.length, 1);
+    await say('5', 16);
+    await run();
+    assert.equal(sent.at(-1), '5 It costs 15000.');
+
+    result = { kind: 'wait', seconds: 10, reason: 'Busy.' };
+    await say('6');
+    await run();
+    assert.match((await chat('6')).check_reason!, /^Automatic reply: Not confirmed yet/);
+    result = { kind: 'sent' };
+
+    const two = (await chat('2')).id;
+    await query(`INSERT INTO desk_messages (chat_id, wa_id, from_me, body, at, sent_by) SELECT $1, 'lim' || g, TRUE, 'x', NOW() - INTERVAL '1 hour', 'AI' FROM generate_series(1, 9) g`, [two]);
+    await query(`UPDATE desk_messages SET at = NOW() - INTERVAL '1 hour' WHERE chat_id = $1`, [two]);
+    const count = sent.length;
+    await say('2', 16);
+    await run();
+    assert.equal(sent.length, count);
+    assert.match((await chat('2')).check_reason!, /already sent 10/);
+  } finally {
+    await saveSettings(before);
+    await query(`DELETE FROM desk_chats WHERE session_id = $1`, [S]);
   }
 });

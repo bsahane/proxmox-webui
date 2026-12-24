@@ -84,7 +84,7 @@ adminMessagingRouter.put('/contacts/:userid', wrap(async (req, res) => {
 
 const useOf = (id: string) => {
   const u = settings().waNumbers[id];
-  return { on: !u?.off, desk: Boolean(u?.deskSince), ai: Boolean(u?.ai) };
+  return { on: !u?.off, desk: Boolean(u?.deskSince), ai: Boolean(u?.ai), auto: Boolean(u?.autoSince) };
 };
 
 /** Gateway and linked numbers. A gateway that is down is a state to show, not a failed request. */
@@ -144,17 +144,19 @@ adminMessagingRouter.post('/whatsapp/numbers/:number/start', wrap(async (req, re
   res.json(await startNumber(req.params.number));
 }));
 
-/** What this app does with a number: { on, desk, ai }, each optional. The WhatsApp link itself stays as it is. */
+/** What this app does with a number: { on, desk, ai, auto }, each optional. The WhatsApp link itself stays as it is. */
 adminMessagingRouter.patch('/whatsapp/numbers/:number', wrap(async (req, res) => {
   const given = Object.entries(req.body ?? {});
-  if (!given.length || given.some(([k, v]) => !['on', 'desk', 'ai'].includes(k) || typeof v !== 'boolean')) return reply(res, 400, 'Unknown change.');
+  if (!given.length || given.some(([k, v]) => !['on', 'desk', 'ai', 'auto'].includes(k) || typeof v !== 'boolean')) return reply(res, 400, 'Unknown change.');
   const n = await getNumber(req.params.number);
   const before = useOf(n.id);
   const now = { ...before, ...(Object.fromEntries(given) as Partial<typeof before>) };
   if (now.desk && !before.desk && req.body.ai === undefined) now.ai = true;
+  // Switching off anything it depends on also ends automatic sending; it must be chosen again.
+  now.auto = now.auto && now.on && now.desk && now.ai;
   // Switched on again = starts from now: what came in while it was off is never read.
   const kept = before.on && before.desk ? settings().waNumbers[n.id].deskSince : Date.now();
-  await saveSettings({ waNumbers: { ...settings().waNumbers, [n.id]: { off: !now.on, deskSince: now.desk ? kept : 0, ai: now.ai } } });
+  await saveSettings({ waNumbers: { ...settings().waNumbers, [n.id]: { off: !now.on, deskSince: now.desk ? kept : 0, ai: now.ai, autoSince: !now.auto ? 0 : before.auto ? settings().waNumbers[n.id].autoSince : Date.now() } } });
   await audit(res.locals.admin, 'whatsapp.number.use', n.name, now);
   res.status(204).end();
 }));
@@ -283,7 +285,7 @@ adminMessagingRouter.get('/desk/chats/:id', wrap(async (req, res) => {
   res.json(id === null ? [] : await chatMessages(id));
 }));
 
-/** The only way the desk sends anything: an admin pressed Send. */
+/** An admin pressed Send. */
 adminMessagingRouter.post('/desk/chats/:id/reply', wrap(async (req, res) => {
   const id = rowId(req.params.id);
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
@@ -300,6 +302,7 @@ adminMessagingRouter.patch('/desk/chats/:id', wrap(async (req, res) => {
   const change = req.body?.change;
   if (!isChatChange(change)) return reply(res, 400, 'Unknown change.');
   if (id === null || !(await updateChat(id, change))) return reply(res, 404, CHAT_GONE);
+  if (change === 'handover') await audit(res.locals.admin, 'desk.handover', null, { chatId: id });
   res.status(204).end();
 }));
 

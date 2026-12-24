@@ -560,7 +560,7 @@ export const proxmoxApi = {
     await messagingApi.post(`desk/chats/${id}/reply`, { text, lastId });
   },
 
-  async changeDeskChat(id: number, change: 'mute' | 'unmute' | 'done' | 'redraft'): Promise<void> {
+  async changeDeskChat(id: number, change: 'mute' | 'unmute' | 'done' | 'redraft' | 'handover'): Promise<void> {
     await messagingApi.patch(`desk/chats/${id}`, { change });
   },
 

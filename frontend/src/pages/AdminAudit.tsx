@@ -61,6 +61,8 @@ const ACTIONS: Record<string, string> = {
   'desk.settings': 'Changed the enquiry desk',
   'desk.ai': 'Changed the desk’s AI provider',
   'desk.reply': 'Replied from the desk',
+  'desk.auto': 'AI replied by itself',
+  'desk.handover': 'Let AI answer a desk chat again',
   'desk.delete': 'Deleted a desk chat',
   'cohort.create': 'Created a cohort',
   'cohort.delete': 'Deleted a cohort',

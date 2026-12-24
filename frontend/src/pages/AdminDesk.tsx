@@ -35,6 +35,8 @@ export default function AdminDesk() {
   const numbers = wa.data.numbers;
   const several = numbers.filter((n) => n.on && n.desk).length > 1;
   const drafts = (c: DeskChat) => aiReady && facts !== '' && numbers.some((n) => n.id === c.session_id && n.ai);
+  const sendsItself = (c: DeskChat) => drafts(c) && numbers.some((n) => n.id === c.session_id && n.auto);
+  const auto = numbers.filter((n) => n.auto).map((n) => `“${n.name}”`);
   const numberOf = (c: DeskChat) => (several ? numbers.find((n) => n.id === c.session_id)?.name : undefined);
   const waiting = chats.filter((c) => c.waiting).length;
   const open = chats.find((c) => c.id === openId);
@@ -42,7 +44,8 @@ export default function AdminDesk() {
   return (
     <div className="mt-6 space-y-6">
       <p className="max-w-prose text-ink-2">
-        People who write to your enquiry numbers appear here with a reply drafted from your class details. Nothing is sent until you press Send.
+        People who write to your enquiry numbers appear here with a reply drafted from your class details.{' '}
+        {auto.length ? `On ${auto.join(', ')}, AI sends replies your class details fully cover. The rest wait for you.` : 'Nothing is sent until you press Send.'}
       </p>
       {error && <Alert>New messages can’t be fetched right now. {error}</Alert>}
       {on && (!aiReady || !facts) && (
@@ -80,7 +83,7 @@ export default function AdminDesk() {
                         <span className="data shrink-0 text-xs text-ink-2">{when(c.last_at)}</span>
                       </span>
                       <span className="mt-0.5 block truncate text-ink-2">
-                        {c.last_from_me && 'You: '}
+                        {c.last_from_me && (c.last_by_ai ? 'AI: ' : 'You: ')}
                         {c.last_body}
                       </span>
                       <ChatNote c={c} number={numberOf(c)} />
@@ -91,7 +94,7 @@ export default function AdminDesk() {
             )}
           </div>
           {open ? (
-            <Chat key={open.id} c={open} number={numberOf(open)} drafting={drafts(open)} onClose={() => setOpenId(null)} />
+            <Chat key={open.id} c={open} number={numberOf(open)} drafting={drafts(open)} auto={sendsItself(open)} onClose={() => setOpenId(null)} />
           ) : (
             <p className="hidden place-items-center px-6 py-16 text-center text-ink-2 lg:grid">Pick a chat to read it and answer.</p>
           )}
@@ -117,7 +120,7 @@ function ChatNote({ c, number }: { c: DeskChat; number?: string }) {
 
 /* ── One chat ───────────────────────────────────────────────────────────── */
 
-function Chat({ c, number, drafting, onClose }: { c: DeskChat; number?: string; drafting: boolean; onClose: () => void }) {
+function Chat({ c, number, drafting, auto, onClose }: { c: DeskChat; number?: string; drafting: boolean; auto: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const [typed, setTyped] = useState<string | null>(null); // null = show the draft as it is
   const [confirm, setConfirm] = useState(false);
@@ -141,7 +144,7 @@ function Chat({ c, number, drafting, onClose }: { c: DeskChat; number?: string; 
     onSettled: refresh,
   });
   const change = useMutation({
-    mutationFn: (what: 'mute' | 'unmute' | 'done' | 'redraft') => proxmoxApi.changeDeskChat(c.id, what),
+    mutationFn: (what: 'mute' | 'unmute' | 'done' | 'redraft' | 'handover') => proxmoxApi.changeDeskChat(c.id, what),
     onSuccess: (_r, what) => what === 'redraft' && setTyped(null),
     onSettled: refresh,
   });
@@ -194,6 +197,16 @@ function Chat({ c, number, drafting, onClose }: { c: DeskChat; number?: string; 
           send.mutate(text.trim());
         }}
       >
+        {auto && !c.muted && (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm text-ink-2">
+            <p>{c.taken_over ? 'AI only drafts here, because someone replied by hand.' : 'AI answers here by itself. It stops when you reply.'}</p>
+            {c.taken_over && (
+              <Button type="button" disabled={change.isPending} onClick={() => change.mutate('handover')}>
+                Let AI answer again
+              </Button>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap items-baseline justify-between gap-x-4">
           <label htmlFor="desk-reply" className="field-label">
             {c.draft && typed === null ? 'Drafted reply' : 'Your reply'}
