@@ -136,6 +136,11 @@ function Attention({ setup, nodes }: { setup: ReadinessCheck[]; nodes: NodeInfo[
   const newWebEnq = enquiries.data?.filter((e) => e.status === 'new').length ?? 0;
   add(newWebEnq > 0 && { key: 'enquiries', text: `${plural(newWebEnq, 'course enquiry', 'course enquiries')} to call back`, to: '/admin/enquiries', action: 'Open enquiries' });
 
+  // Same rule as the Enquiries page: still open, follow-up date today (India) or earlier.
+  const todayIST = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
+  const dueEnq = enquiries.data?.filter((e) => ['new', 'contacted', 'demo'].includes(e.status) && e.follow_up !== null && e.follow_up <= todayIST) ?? [];
+  add(dueEnq.length > 0 && { key: 'enquiries-due', text: `${plural(dueEnq.length, 'enquiry follow-up', 'enquiry follow-ups')} due today or earlier`, detail: names(dueEnq.map((e) => e.name)), to: '/admin/enquiries', action: 'Follow up' });
+
   const openDoubts = doubts.data?.filter((d) => d.status === 'open').length ?? 0;
   add(openDoubts > 0 && { key: 'doubts', text: `${plural(openDoubts, 'student doubt')} waiting for an instructor`, to: '/admin/doubts', action: 'Answer doubts' });
 

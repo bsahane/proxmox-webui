@@ -1,14 +1,15 @@
 import { Suspense, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, Clock, IndianRupee, Loader2, MapPin, MonitorPlay, Phone } from 'lucide-react';
+import { useMutation } from '@tanstack/react-query';
+import { CheckCircle2, Clock, IndianRupee, Loader2, MapPin, MessageCircle, MonitorPlay, Phone } from 'lucide-react';
 import { BrandMark } from '@/components/brand-mark';
 import { MarkdownBody } from '@/components/notes';
 import { ThemeMenu } from '@/components/theme-menu';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading } from '@/components/ui/feedback';
-import { MODE_LABEL } from '@/lib/academy';
+import { MODE_LABEL, waLink } from '@/lib/academy';
 import { rupees } from '@/lib/fees';
+import { usePublicCourses } from '@/lib/lab';
 import { usePageTitle } from '@/lib/ui-store';
 import { APP_NAME, cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
@@ -17,9 +18,17 @@ import type { EnquiryInput, Institute, PublicCourse } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
+/** The institute's phone as wa.me wants it; a plain 10-digit Indian mobile gets 91. */
+const dialDigits = (phone: string) => {
+  const d = phone.replace(/\D/g, '').replace(/^00/, '');
+  return /^[6-9]\d{9}$/.test(d) ? `91${d}` : d;
+};
+
 /** The bar on pages anyone can open: the institute's name, and the way in for students. */
-export function PublicHeader({ institute }: { institute?: Institute }) {
+export function PublicHeader({ institute: given }: { institute?: Institute }) {
   const signedIn = useAuthStore((s) => s.username !== null);
+  const page = usePublicCourses();
+  const institute = given ?? page.data?.institute;
   return (
     <header className="border-b border-line bg-surface print:hidden">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:px-6">
@@ -28,16 +37,18 @@ export function PublicHeader({ institute }: { institute?: Institute }) {
           <span className="truncate">{institute?.name || APP_NAME}</span>
         </Link>
         <nav className="ml-auto flex shrink-0 items-center gap-1 text-sm" aria-label="Site">
-          <Link to="/courses" className="rounded-control px-2.5 py-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink">
+          <Link to="/courses" className="rounded-control px-2.5 py-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink max-sm:hidden">
             Courses
           </Link>
-          <Link to="/verify" className="rounded-control px-2.5 py-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink max-sm:hidden">
-            Verify a certificate
+          <Link to="/verify" className="whitespace-nowrap rounded-control px-2 py-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink sm:px-2.5">
+            <span className="sm:hidden">Verify</span>
+            <span className="max-sm:hidden">Verify a certificate</span>
           </Link>
-          <Link to={signedIn ? '/dashboard' : '/'} className="ml-1 whitespace-nowrap rounded-control bg-accent px-3 py-1.5 first-letter:uppercase font-medium text-on-accent hover:bg-accent-hover">
+          <Link to={signedIn ? '/dashboard' : '/login'} className="ml-1 whitespace-nowrap rounded-control bg-accent px-2.5 py-1.5 font-medium text-on-accent hover:bg-accent-hover sm:px-3">
             {signedIn ? 'My lab' : (
               <>
-                <span className="max-sm:hidden">Student </span>sign in
+                <span className="max-sm:hidden">Student sign-in</span>
+                <span className="sm:hidden">Sign in</span>
               </>
             )}
           </Link>
@@ -49,11 +60,13 @@ export function PublicHeader({ institute }: { institute?: Institute }) {
 }
 
 export default function Courses() {
-  usePageTitle('Courses');
-  const page = useQuery({ queryKey: ['public-courses'], queryFn: () => proxmoxApi.publicCourses(), staleTime: 60_000 });
+  const page = usePublicCourses();
   const [picked, setPicked] = useState<number | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
   const institute = page.data?.institute;
+  usePageTitle('Courses', institute?.name);
+  const phone = institute?.phone ? dialDigits(institute.phone) : ''; // for wa.me
+  const tel = institute?.phone ? `tel:${institute.phone.replace(/[^\d+]/g, '')}` : '';
 
   const enquire = (id: number) => {
     setPicked(id);
@@ -62,7 +75,7 @@ export default function Courses() {
   };
 
   return (
-    <div className="min-h-screen">
+    <div className={cn('min-h-screen', phone && 'max-sm:pb-16')}>
       <PublicHeader institute={institute} />
       <main className="mx-auto max-w-6xl px-4 pb-20 pt-8 sm:px-6 sm:pt-12">
         <div className="max-w-2xl">
@@ -78,7 +91,7 @@ export default function Courses() {
                 </span>
               )}
               {institute.phone && (
-                <a href={`tel:${institute.phone.replace(/[^\d+]/g, '')}`} className="inline-flex items-center gap-1.5 hover:text-ink">
+                <a href={tel} className="inline-flex items-center gap-1.5 hover:text-ink">
                   <Phone className="h-4 w-4 shrink-0" aria-hidden /> {institute.phone}
                 </a>
               )}
@@ -103,6 +116,44 @@ export default function Courses() {
           </div>
         </div>
       </main>
+      <footer className="border-t border-line bg-surface print:hidden">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-start justify-between gap-x-8 gap-y-3 px-4 py-6 text-sm text-ink-2 sm:px-6">
+          <div className="min-w-0 space-y-1">
+            <p className="font-medium text-ink">{institute?.name || APP_NAME}</p>
+            {institute?.address && <p>{institute.address}</p>}
+            {phone && (
+              <p>
+                <a href={tel} className="hover:text-ink">
+                  {institute!.phone}
+                </a>
+              </p>
+            )}
+          </div>
+          <nav className="flex flex-wrap gap-x-4 gap-y-1" aria-label="More">
+            <Link to="/verify" className="text-accent-ink underline underline-offset-2">
+              Verify a certificate
+            </Link>
+            <Link to="/login" className="text-accent-ink underline underline-offset-2">
+              Student sign-in
+            </Link>
+          </nav>
+        </div>
+      </footer>
+      {phone && (
+        // Thumb-reach contact on phones; the header and footer cover larger screens.
+        <div className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-2 gap-2 border-t border-line bg-surface p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:hidden print:hidden">
+          <Button asChild>
+            <a href={tel}>
+              <Phone aria-hidden /> Call
+            </a>
+          </Button>
+          <Button asChild variant="primary">
+            <a href={waLink(phone, `Hi, I'd like to know about your courses.`)} target="_blank" rel="noopener noreferrer">
+              <MessageCircle aria-hidden /> WhatsApp
+            </a>
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

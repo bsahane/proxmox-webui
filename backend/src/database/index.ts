@@ -365,6 +365,8 @@ export async function initDatabase(): Promise<void> {
         updated_by TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_enquiries_created ON enquiries (created_at DESC);
+      -- When the WhatsApp reply and staff alert were queued, so each enquiry gets them once.
+      ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ;
 
       -- A batch's timetable is its cohort's class sessions; attendance is one mark per student per session.
       CREATE TABLE IF NOT EXISTS class_sessions (
@@ -573,6 +575,8 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS grade_state TEXT CHECK (grade_state IN ('queued', 'running', 'done', 'error'));
       ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS grade JSONB;
       CREATE INDEX IF NOT EXISTS idx_exam_attempts_grading ON exam_attempts (grade_state) WHERE grade_state IN ('queued', 'running');
+      -- The student's Done/Review marks by task position (validated by readMarks: at most 200 entries).
+      ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS marks JSONB;
     `);
     client.release();
     logger.info('Database connection established successfully');

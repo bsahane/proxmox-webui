@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
@@ -28,7 +28,7 @@ import { Masthead } from '@/components/masthead';
 import { ActionError, ConfirmDialog, CopyBadge, MachineActions, MachineStatus, StatusDot } from '@/components/machine';
 import { DockedNotes, NotesToggle } from '@/components/notes';
 import { countMarks, examProgress, hm, saveExam, useExamSession, useMyExams, type ExamSession } from '@/lib/exam';
-import { parseTasks } from '@/lib/exam-tasks';
+import { localDeadline, parseTasks } from '@/lib/exam-tasks';
 import { notesForPool, useNoteBody, useNotes } from '@/lib/notes';
 import { ThemeMenu } from '@/components/theme-menu';
 import { Button } from '@/components/ui/button';
@@ -82,7 +82,8 @@ export default function Exam() {
   const [result, setResult] = useState<FinishedExam | null>(null);
   const [endedId, setEndedId] = useState<number>(); // its row may still say "running" until the save lands
   const save = useMutation({
-    mutationFn: ({ exam: e, tasks }: FinishedExam) => proxmoxApi.saveExamProgress(e.attemptId!, { ...examProgress(e, tasks.length), end: true }),
+    mutationFn: ({ exam: e, tasks }: FinishedExam) =>
+      proxmoxApi.saveExamProgress(e.attemptId!, { ...examProgress(e, tasks.length), marks: e.marks, end: true }),
     retry: (n, err) => n < 2 && !isClosed(err),
     onSettled: () => qc.invalidateQueries({ queryKey: ['exams'] }),
   });
@@ -155,7 +156,10 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
   const selectedLab = studentLabs.find((l) => l.pool === pool);
   const runningCount = all.filter(isUp).length;
   const now = useNow(runningCount > 0 ? 1000 : 15_000);
-  const elsewhere = useMyExams().data?.find((a) => a.id !== endedId && !a.ended_at && Date.parse(a.ends_at) > now);
+  const myExams = useMyExams();
+  // An attempt's deadline on this device's clock (the server's deadline is the one the grader follows).
+  const deadlineOf = (a: { ends_at: string; server_now?: string }) => localDeadline(a.ends_at, a.server_now, myExams.dataUpdatedAt);
+  const elsewhere = myExams.data?.find((a) => a.id !== endedId && !a.ended_at && deadlineOf(a) > now);
   const livePoints = computeLivePoints(fleet.data?.points, runningCount, fleet.dataUpdatedAt, now);
   const vmCountForExam = list.length || selectedLab?.planned_machines.length || 1;
   const neededPoints = Math.ceil((minutes / 15) * vmCountForExam);
@@ -182,40 +186,58 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
     if (pool === null) return;
     setStarting(true);
     setStartErr(null);
-    const shouldRebuild = Boolean(paper?.gradable && rebuildFirst && list.length > 0);
+    const gradable = Boolean(paper?.gradable);
+    const shouldRebuild = Boolean(gradable && rebuildFirst && list.length > 0);
     try {
-      const attemptId = await proxmoxApi
-        .startExam({
-          pool,
-          minutes,
-          paper: paper?.title,
-          noteId: paper?.id ?? null,
-          rebuilt: shouldRebuild,
-        })
-        .catch((err) => {
-          if (isAxiosError(err) && err.response && (err.response.status === 409 || err.response.status === 403 || err.response.status === 400)) {
-            throw err;
-          }
-          return undefined;
-        });
-
-      const prepare = async () => {
-        if (shouldRebuild) {
-          await Promise.allSettled(list.map((m) => proxmoxApi.rebuild(m)));
-          await Promise.allSettled(list.map((m) => proxmoxApi.power(m, 'start')));
-        } else if (bootAll) {
-          await Promise.allSettled(list.filter((m) => m.status === 'stopped').map((m) => proxmoxApi.power(m, 'start')));
-        }
-        // Keep the lab's auto-stop from firing mid-exam: push it past the end with 30 min to spare.
-        const sched = await proxmoxApi.schedules(list.map((m) => m.vmid)).catch(() => null);
-        if (sched?.enabled) {
-          await Promise.allSettled(list.map((m) => proxmoxApi.setAutoStop(m, minutes + 30)));
-        }
-        qc.invalidateQueries({ queryKey: ['machines'] });
-        qc.invalidateQueries({ queryKey: ['schedules'] });
+      // Machines first, then the record: the clock (the server's, which the grader follows) starts once they are ready.
+      const failed: string[] = [];
+      const each = async (ms: Machine[], run: (m: Machine) => Promise<unknown>) => {
+        const out = await Promise.allSettled(ms.map(run));
+        out.forEach((r, i) => r.status === 'rejected' && failed.push(`${ms[i].name}: ${explain(r.reason)}`));
       };
-      await Promise.race([prepare(), new Promise((done) => setTimeout(done, 12_000))]);
-      onStart({ endsAt: Date.now() + minutes * 60_000, minutes, pool, paperId: paper?.id, attemptId });
+      // A machine rolled back to a snapshot with memory is already running; that is fine.
+      const startUp = (m: Machine) =>
+        proxmoxApi.power(m, 'start').catch((err) => {
+          if (!/already running/i.test(explain(err))) throw err;
+        });
+      if (shouldRebuild) {
+        await each(list, (m) => proxmoxApi.rebuild(m));
+        if (!failed.length) await each(list, startUp);
+      } else if (bootAll) {
+        await each(list.filter((m) => m.status === 'stopped'), startUp);
+      }
+      qc.invalidateQueries({ queryKey: ['machines'] });
+      if (failed.length) {
+        setStartErr(
+          `${shouldRebuild ? 'The machines couldn’t be rebuilt and started' : 'Some machines didn’t start'}, so the exam hasn’t started. ${failed.join(' · ')}. ${
+            shouldRebuild ? 'Try again, or untick the rebuild option to use the machines as they are.' : 'Try again.'
+          }`,
+        );
+        return;
+      }
+
+      // Keep the lab's auto-stop from firing mid-exam: push it past the end with 30 min to spare.
+      const sched = await proxmoxApi.schedules(list.map((m) => m.vmid)).catch(() => null);
+      if (sched?.enabled) {
+        await Promise.allSettled(list.map((m) => proxmoxApi.setAutoStop(m, minutes + 30)));
+        qc.invalidateQueries({ queryKey: ['schedules'] });
+      }
+
+      const started = await proxmoxApi
+        .startExam({ pool, minutes, paper: paper?.title, noteId: paper?.id ?? null, rebuilt: shouldRebuild })
+        .catch((err) => {
+          if (isAxiosError(err) && err.response && err.response.status < 500) throw err; // the server said why
+          // A graded paper is only checked from its record, so it can't run without one.
+          if (gradable) throw new Error('The exam couldn’t be recorded on the server, so it couldn’t be graded. Check your connection and start again.');
+          return undefined; // ungraded: runs anyway, with a banner offering to save it
+        });
+      onStart({
+        endsAt: started ? localDeadline(started.endsAt, started.now, Date.now()) : Date.now() + minutes * 60_000,
+        minutes,
+        pool,
+        paperId: paper?.id,
+        attemptId: started?.id,
+      });
     } catch (err) {
       setStartErr(explain(err));
     } finally {
@@ -246,18 +268,19 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
             <p className="min-w-0 flex-1 basis-64">
               <span className="font-medium">You have an exam running on another computer or browser.</span>{' '}
               <span className="text-night-ink-2">
-                {formatDuration((Date.parse(elsewhere.ends_at) - now) / 1000)} left. Task marks stay on the computer where you made them.
+                {formatDuration((deadlineOf(elsewhere) - now) / 1000)} left.
               </span>
             </p>
             <Button
               variant="night"
               onClick={() =>
                 onStart({
-                  endsAt: Date.parse(elsewhere.ends_at),
+                  endsAt: deadlineOf(elsewhere),
                   minutes: elsewhere.minutes,
                   pool: elsewhere.pool,
                   attemptId: elsewhere.id,
                   paperId: notesForPool(notes, elsewhere.pool).find((n) => n.title === elsewhere.paper)?.id,
+                  marks: elsewhere.marks ?? undefined,
                   resumed: { tasksTotal: elsewhere.tasks_total, tasksDone: elsewhere.tasks_done, tasksReview: elsewhere.tasks_review },
                 })
               }
@@ -645,7 +668,49 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedEx
   const body = useNoteBody(paper).data;
   const tasks = useMemo(() => (body ? parseTasks(body) : []), [body]);
   const { done } = countMarks(exam.marks, tasks.length);
-  const finish = () => onEnd({ exam, endedAt: Date.now(), tasks });
+  const finish = useCallback(() => onEnd({ exam, endedAt: Date.now(), tasks }), [onEnd, exam, tasks]);
+  const gradable = Boolean(paper?.gradable);
+
+  // The server's deadline is the one that counts: follow it if this device's clock drifts or the session was restored.
+  const myExams = useMyExams();
+  const saved = exam.attemptId ? myExams.data?.find((a) => a.id === exam.attemptId) : undefined;
+  const serverEndsAt = saved ? localDeadline(saved.ends_at, saved.server_now, myExams.dataUpdatedAt) : undefined;
+  useEffect(() => {
+    if (serverEndsAt !== undefined && Math.abs(serverEndsAt - exam.endsAt) > 2000) saveExam({ ...exam, endsAt: serverEndsAt });
+  }, [serverEndsAt, exam]);
+  // At the deadline the grader restarts the machines; power buttons stay off until it has finished. Like the server
+  // (GRADING_LOCK_MAX_MINUTES), a grading still unfinished an hour after the attempt ended no longer locks anything.
+  const grading =
+    Boolean(exam.pool) &&
+    Boolean(
+      myExams.data?.some(
+        (a) =>
+          a.pool === exam.pool &&
+          (a.grade_state === 'queued' || a.grade_state === 'running') &&
+          now - Date.parse(a.ended_at ?? a.ends_at) <= 60 * 60_000,
+      ),
+    );
+
+  // An ungraded exam may run without a record (server unreachable at the start); offer to save it.
+  const [recording, setRecording] = useState(false);
+  const [recordErr, setRecordErr] = useState<string | null>(null);
+  const record = async () => {
+    setRecording(true);
+    setRecordErr(null);
+    try {
+      const s = await proxmoxApi.startExam({
+        pool: exam.pool ?? '',
+        minutes: Math.min(600, Math.max(10, Math.ceil(left / 60))),
+        paper: paper?.title,
+        noteId: gradable ? null : (paper?.id ?? null), // recorded this late, it can't be graded fairly
+      });
+      saveExam({ ...exam, attemptId: s.id });
+    } catch (err) {
+      setRecordErr(explain(err));
+    } finally {
+      setRecording(false);
+    }
+  };
 
   useEffect(() => {
     if (tasks.length && exam.tasksTotal !== tasks.length) saveExam({ ...exam, tasksTotal: tasks.length });
@@ -654,13 +719,15 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedEx
   // Keep the saved attempt close to the marks. A failed save is made good by the next one, or at the end.
   const { attemptId } = exam;
   const { tasksTotal, tasksDone, tasksReview } = examProgress(exam, tasks.length);
+  const marksJson = exam.marks ? JSON.stringify(exam.marks) : undefined; // stored on the attempt; localStorage is the offline copy
   useEffect(() => {
     if (!attemptId || !tasksTotal) return;
     const id = setTimeout(() => {
-      proxmoxApi.saveExamProgress(attemptId, { tasksTotal, tasksDone, tasksReview }).catch(() => {});
+      const marks = marksJson ? (JSON.parse(marksJson) as Record<string, 'done' | 'review'>) : undefined;
+      proxmoxApi.saveExamProgress(attemptId, { tasksTotal, tasksDone, tasksReview, marks }).catch(() => {});
     }, 1500);
     return () => clearTimeout(id);
-  }, [attemptId, tasksTotal, tasksDone, tasksReview]);
+  }, [attemptId, tasksTotal, tasksDone, tasksReview, marksJson]);
 
   usePageTitle(left === 0 ? 'Time’s up' : `${left > 300 ? hm(Math.ceil(left / 60)) : formatClock(left)} left`);
   const lastLeft = useRef(left);
@@ -668,9 +735,12 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedEx
     const crossed = WARN_AT.filter((s) => lastLeft.current > s && left <= s).pop(); // a laptop waking up crosses several
     lastLeft.current = left;
     if (crossed === undefined) return;
-    if (crossed === 0) pushToast({ title: 'Time’s up', detail: 'Your machines keep running.', tone: 'danger', durationMs: 10_000 });
+    if (crossed === 0 && gradable) {
+      pushToast({ title: 'Time’s up', detail: 'Your machines are restarting so your work can be checked.', tone: 'danger', durationMs: 10_000 });
+      finish(); // the debrief shows the checks as they run
+    } else if (crossed === 0) pushToast({ title: 'Time’s up', detail: 'Your machines keep running.', tone: 'danger', durationMs: 10_000 });
     else pushToast({ title: `${Math.ceil(left / 60)} minutes left`, tone: 'warn', durationMs: 6000 });
-  }, [left]);
+  }, [left, gradable, finish]);
 
   // Until the student chooses: a question paper starts open where it fits beside the console.
   const [notesChoice, setNotesChoice] = useState<boolean | null>(null);
@@ -826,6 +896,26 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedEx
         </Button>
       </header>
 
+      {!attemptId && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-night-line bg-night-danger-soft px-4 py-2 text-sm text-night-danger-ink"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">
+            This attempt isn’t saved: the server couldn’t be reached when it started, so it won’t be in your past exams.
+            {recordErr && ` ${recordErr}`}
+          </span>
+          <Button size="sm" variant="night" disabled={recording} onClick={record}>
+            {recording && <Loader2 className="animate-spin" />} Retry
+          </Button>
+        </div>
+      )}
+      {grading && (
+        <p role="status" className="shrink-0 border-b border-night-line bg-night-2 px-4 py-2 text-sm text-night-ink-2">
+          Your machines are restarting so your work can be checked. Power buttons are off until the checks finish.
+        </p>
+      )}
       <div className="relative flex min-h-0 flex-1">
         <div className="relative min-w-0 flex-1">
           {fleet.isLoading && (
@@ -858,6 +948,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedEx
                   onFullscreen={toggleFull}
                   pointsExhausted={Boolean(livePoints?.exhausted)}
                   notesOpen={notesOpen}
+                  locked={grading}
                 />
               );
             })}
@@ -872,7 +963,7 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedEx
         title="End the exam now?"
         body={`${formatClock(left)} is still on the clock${
           tasks.length && done < tasks.length ? `, and ${tasks.length - done} of ${tasks.length} tasks aren’t marked done` : ''
-        }. Your machines keep running either way.`}
+        }. ${gradable ? 'When you end it, your machines restart and your work is checked.' : 'Your machines keep running either way.'}`}
         confirmLabel="End exam"
         onConfirm={finish}
       />
@@ -891,6 +982,7 @@ function MachinePane({
   onFullscreen,
   pointsExhausted,
   notesOpen,
+  locked,
 }: {
   m: Machine;
   ip: string | null;
@@ -901,6 +993,8 @@ function MachinePane({
   onFullscreen: () => void;
   pointsExhausted: boolean;
   notesOpen: boolean;
+  /** The grader is restarting and checking this lab: a power change now would score the student 0. */
+  locked: boolean;
 }) {
   const act = useMachineAction(m);
   const up = m.status === 'running' || m.status === 'paused';
@@ -922,14 +1016,20 @@ function MachinePane({
             <MachineStatus m={m} pending={act.pending} className="hidden shrink-0 text-sm text-night-ink-2 sm:inline-flex" />
           </div>
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1 [@media(pointer:coarse)]:[&_button]:h-9 [@media(pointer:coarse)]:[&_button]:min-w-9">
-            <MachineActions
-              m={m}
-              act={act}
-              tone="night"
-              compact={notesOpen || 'sm'}
-              startDisabled={pointsExhausted}
-              startDisabledReason="0 points remaining — ask your instructor to add points"
-            />
+            {locked ? (
+              <span className="px-1 text-xs text-night-ink-2" title="Power buttons are off while your work is being checked">
+                Being checked
+              </span>
+            ) : (
+              <MachineActions
+                m={m}
+                act={act}
+                tone="night"
+                compact={notesOpen || 'sm'}
+                startDisabled={pointsExhausted}
+                startDisabledReason="0 points remaining — ask your instructor to add points"
+              />
+            )}
             <span className="mx-1 hidden h-5 w-px bg-night-line sm:inline-block" aria-hidden />
             <ConsoleZoomControls controller={zoom} disabled={!up} className="hidden sm:flex" />
             <span className="mx-1 h-5 w-px bg-night-line" aria-hidden />
@@ -986,7 +1086,7 @@ function MachinePane({
                 </span>
               )}
             </p>
-            <Button variant="night" disabled={act.pending !== null || pointsExhausted} onClick={() => act.run('start')}>
+            <Button variant="night" disabled={act.pending !== null || pointsExhausted || locked} onClick={() => act.run('start')}>
               {act.pending ? <Loader2 className="animate-spin" /> : <Play />}
               {act.pending ? 'Starting…' : `Start ${m.name}`}
             </Button>

@@ -317,7 +317,7 @@ export function CommandPalette() {
       icon: <LogOut className="h-4 w-4 text-night-danger" aria-hidden />,
       onSelect: () => {
         logout();
-        navigate('/');
+        navigate('/login');
       },
     });
 

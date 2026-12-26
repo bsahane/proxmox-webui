@@ -80,7 +80,7 @@ export function Masthead({ children }: { children?: ReactNode }) {
             type="button"
             onClick={() => {
               logout();
-              navigate('/');
+              navigate('/login');
             }}
             aria-label="Sign out"
             title="Sign out"

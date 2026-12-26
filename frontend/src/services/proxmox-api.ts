@@ -1,5 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
+import type { StartedExam } from '@/types/proxmox';
 import type { CourseInput, EnrolmentStatus, EnrolmentTerms, FeeBook, OwnerState, PaymentMethod } from '@/types/proxmox';
 import type {
   AdminExamBooking, AdminPlacementApplication, ApplicationStatus, AttendanceMark, BatchClasses, BookingResult, BookingStatus,
@@ -26,6 +27,8 @@ const SESSION_KEY = 'proxmox_session';
 const TICKET_LIFETIME = 2 * 60 * 60 * 1000; // Proxmox tickets expire after 2 h
 
 let ticket: Ticket | null = null;
+let renewedAt = 0;
+let renewing: Promise<void> | null = null;
 let onUnauthorized: () => void = () => {};
 
 const withCsrf = (config: InternalAxiosRequestConfig) => {
@@ -39,8 +42,20 @@ updatesApi.interceptors.request.use(withCsrf);
 messagingApi.interceptors.request.use(withCsrf);
 academyApi.interceptors.request.use(withCsrf);
 meApi.interceptors.request.use(withCsrf);
-pve.interceptors.response.use(undefined, (err: AxiosError) => {
-  if (err.response?.status === 401 && ticket && !err.config?.url?.startsWith('access/ticket')) onUnauthorized();
+// A 401 after a laptop sleep or a dropped connection is often only a stale ticket: renew once and retry before signing out.
+pve.interceptors.response.use(undefined, async (err: AxiosError) => {
+  const config = err.config as (InternalAxiosRequestConfig & { _renewed?: boolean }) | undefined;
+  if (err.response?.status !== 401 || !ticket || !config || config.url?.startsWith('access/ticket')) return Promise.reject(err);
+  if (!config._renewed) {
+    config._renewed = true;
+    try {
+      await proxmoxApi.renew();
+      return await pve.request(config);
+    } catch (retryErr) {
+      if (!(retryErr instanceof AxiosError) || retryErr.response?.status !== 401) return Promise.reject(retryErr);
+    }
+  }
+  onUnauthorized();
   return Promise.reject(err);
 });
 
@@ -61,9 +76,10 @@ export function explain(err: unknown, fallback = 'Something went wrong.'): strin
   return fallback;
 }
 
-function store(t: Ticket) {
+function store(t: Ticket, at = Date.now()) {
   ticket = t;
-  localStorage.setItem(SESSION_KEY, JSON.stringify({ ticket: t, timestamp: Date.now() }));
+  renewedAt = at; // a restored session keeps its real age, so renewIfStale and the 2 h check stay honest
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ ticket: t, timestamp: renewedAt }));
   // The console iframe and the auto-stop backend both authenticate with this cookie.
   Cookies.set('PVEAuthCookie', t.ticket, { path: '/', sameSite: 'Strict', secure: location.protocol === 'https:' });
 }
@@ -302,7 +318,7 @@ export const proxmoxApi = {
       if (!raw) return null;
       const s = JSON.parse(raw) as { ticket: Ticket; timestamp: number };
       if (Date.now() - s.timestamp < TICKET_LIFETIME) {
-        store(s.ticket);
+        store(s.ticket, s.timestamp);
         return s.ticket;
       }
     } catch {
@@ -355,14 +371,22 @@ export const proxmoxApi = {
     return t;
   },
 
-  /** Swap the current ticket for a fresh one so long exam sessions don't expire. */
+  /** Swap the current ticket for a fresh one so long exam sessions don't expire. Calls at the same moment share one renewal. */
   async renew(): Promise<void> {
     if (!ticket) return;
-    const res = await pve.post<{ data: Ticket }>('access/ticket', {
-      username: ticket.username,
-      password: ticket.ticket,
-    });
-    store(res.data.data);
+    const current = ticket;
+    renewing ??= pve
+      .post<{ data: Ticket }>('access/ticket', { username: current.username, password: current.ticket })
+      .then((res) => store(res.data.data))
+      .finally(() => {
+        renewing = null;
+      });
+    return renewing;
+  },
+
+  /** Renew when the last renewal is older than `maxAgeMs` (after the laptop wakes up or the network comes back). */
+  renewIfStale(maxAgeMs: number): Promise<void> {
+    return ticket && Date.now() - renewedAt > maxAgeMs ? proxmoxApi.renew() : Promise.resolve();
   },
 
   /** Unified student/admin labs and machines across all registered standalone Proxmox servers. */
@@ -380,8 +404,8 @@ export const proxmoxApi = {
     return (await labsApi.get<ExamAttempt[]>('exams')).data;
   },
 
-  async startExam(exam: { pool: string; minutes: number; paper?: string; tasksTotal?: number; noteId?: number | null; rebuilt?: boolean }): Promise<number> {
-    return (await labsApi.post<{ id: number }>('exams', exam, { timeout: 8000 })).data.id;
+  async startExam(exam: { pool: string; minutes: number; paper?: string; tasksTotal?: number; noteId?: number | null; rebuilt?: boolean }): Promise<StartedExam> {
+    return (await labsApi.post<StartedExam>('exams', exam, { timeout: 8000 })).data;
   },
 
   async regradeExam(id: number): Promise<void> {

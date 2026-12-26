@@ -8,6 +8,7 @@ import { checkStudentCanRunVm, listPointLedger, triggerPointsMeterNow } from '..
 import { visibleNoteBody, visibleNotes } from '../services/notes.js';
 import { settings } from '../services/settings.js';
 import { listExams, readExamProgress, readExamStart, startExam, updateExam } from '../services/exams.js';
+import { GRADING_BUSY, isLabBeingGraded } from '../services/grading.js';
 
 export const labsRouter = Router();
 
@@ -96,11 +97,11 @@ labsRouter.post('/exams', wrap(async (req: Request, res: Response) => {
     return;
   }
   const out = await startExam(caller.username, start, caller.isAdmin);
-  if (typeof out !== 'number') {
+  if ('error' in out) {
     res.status(out.status).json({ message: out.error });
     return;
   }
-  res.status(201).json({ id: out });
+  res.status(201).json(out);
 }));
 
 labsRouter.patch('/exams/:id', wrap(async (req: Request, res: Response) => {
@@ -156,6 +157,12 @@ labsRouter.post('/machines/:nodeSlug/:type/:vmid/power', wrap(async (req: Reques
     return;
   }
 
+  // ponytail: students on the primary node can also power their VMs through /api2 directly; only the exam UI lock covers that.
+  if (await isLabBeingGraded(access.pool)) {
+    res.status(409).json({ message: GRADING_BUSY });
+    return;
+  }
+
   if (!access.caller.isAdmin && (action === 'start' || action === 'reboot' || action === 'reset')) {
     const blocked = await checkStudentCanRunVm(access.caller.username, access.labId);
     if (blocked) {
@@ -194,6 +201,10 @@ labsRouter.post('/machines/:nodeSlug/:type/:vmid/rebuild', wrap(async (req: Requ
   const access = await authorizeGuestAccess(res.locals.ticket, nodeSlug, vmid, 'VM.Snapshot.Rollback', res.locals.csrf);
   if (!access || access.guest.type !== type) {
     res.status(403).json({ message: 'Your account isn’t allowed to rebuild this machine.' });
+    return;
+  }
+  if (await isLabBeingGraded(access.pool)) {
+    res.status(409).json({ message: GRADING_BUSY });
     return;
   }
 

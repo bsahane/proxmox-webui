@@ -8,14 +8,14 @@ export function useWhileOpen<T>(open: boolean, value: T): T {
   return last.current;
 }
 
-/** Names the browser tab while the page is open. */
-export function usePageTitle(title: string): void {
+/** Names the browser tab while the page is open. Public pages pass the institute's name as `brand`. */
+export function usePageTitle(title: string, brand: string = APP_NAME): void {
   useEffect(() => {
-    document.title = `${title} · ${APP_NAME}`;
+    document.title = `${title} · ${brand || APP_NAME}`;
     return () => {
       document.title = APP_NAME;
     };
-  }, [title]);
+  }, [title, brand]);
 }
 
 /* ── Toast store ────────────────────────────────────────────────────────── */

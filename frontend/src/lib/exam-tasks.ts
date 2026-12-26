@@ -32,3 +32,13 @@ export function parseTasks(markdown: string): ExamTask[] {
   }
   return tasks.length < 2 ? [] : tasks.map(({ line, title }) => ({ line, title }));
 }
+
+/**
+ * The exam's deadline on this device's clock. The server's deadline is what counts (the grader reboots the machines at
+ * it), so shift it by how far this device's clock is from the server's, measured when `serverNow` arrived.
+ */
+export function localDeadline(serverEndsAt: string, serverNow: string | undefined, receivedAt: number): number {
+  const ends = Date.parse(serverEndsAt);
+  const now = serverNow ? Date.parse(serverNow) : NaN;
+  return Number.isFinite(now) ? ends - (now - receivedAt) : ends;
+}

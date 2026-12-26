@@ -5,6 +5,7 @@ import { BadgeCheck, Printer, ShieldX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading } from '@/components/ui/feedback';
 import { plainDay, typedCode } from '@/lib/academy';
+import { useInstituteName } from '@/lib/lab';
 import { usePageTitle } from '@/lib/ui-store';
 import { APP_NAME, cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
@@ -15,7 +16,8 @@ const CODE_RE = /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
 
 /** Anyone can check a certificate by its code; the holder can print it from the same page. */
 export default function Verify() {
-  usePageTitle('Verify a certificate');
+  const brand = useInstituteName();
+  usePageTitle('Verify a certificate', brand);
   const { code: raw = '' } = useParams();
   const code = typedCode(raw);
   const navigate = useNavigate();

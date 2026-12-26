@@ -6,7 +6,8 @@ import { ConfirmDialog } from '@/components/machine';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import { useOwner } from '@/lib/admin-nav';
-import { day, METHOD_LABEL, receiptText, REMINDER, reminderText, requestKey, rupees, splitFee, typedAmount } from '@/lib/fees';
+import { day, METHOD_LABEL, receiptText, reminderTemplate, reminderText, requestKey, rupees, splitFee, typedAmount } from '@/lib/fees';
+import { useInstituteName } from '@/lib/lab';
 import { pushToast } from '@/lib/ui-store';
 import { formatDay, plural, useWhatsApp } from '@/lib/updates';
 import { cn, copyText } from '@/lib/utils';
@@ -316,6 +317,7 @@ function Detail({ e, today, mode, setMode }: { e: Enrolment; today: string; mode
 }
 
 function PaymentRow({ e, p }: { e: Enrolment; p: Payment }) {
+  const org = useInstituteName();
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState('');
   const cancel = useFeeChange(
@@ -343,7 +345,7 @@ function PaymentRow({ e, p }: { e: Enrolment; p: Payment }) {
             <Button
               size="sm"
               onClick={async () => {
-                const ok = await copyText(receiptText(e, p));
+                const ok = await copyText(receiptText(org, e, p));
                 pushToast(ok ? { title: `Receipt ${p.id} copied` } : { title: 'Couldn’t copy the receipt', tone: 'danger' });
               }}
             >
@@ -644,7 +646,9 @@ function EditForm({ e, today, onDone }: { e: Enrolment; today: string; onDone: (
 function RemindForm({ book, onDone }: { book: FeeBook; onDone: () => void }) {
   const wa = useWhatsApp();
   const contacts = useQuery({ queryKey: ['contacts'], queryFn: () => proxmoxApi.contacts() });
-  const [text, setText] = useState(book.reminder || REMINDER);
+  const org = useInstituteName();
+  const [typed, setText] = useState<string | null>(book.reminder || null);
+  const text = typed ?? reminderTemplate(org); // follows the institute's name until the owner edits it
   const [picked, setPicked] = useState('');
   const [changed, setChanged] = useState<Record<number, boolean>>({});
 

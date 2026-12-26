@@ -118,8 +118,15 @@ export interface Institute {
   phone: string;
   address: string;
   signatory: string; // who signs certificates, e.g. "Kishor Ahire, Director"
+  enquiryNumberId: string; // linked WhatsApp number that answers new enquiries; '' = none sent
+  enquiryReply: string; // sent to the visitor; '' = no reply, staff alerts only
+  staffPhones: string[]; // digits with country code, told about every new enquiry
 }
-export const EMPTY_INSTITUTE: Institute = { name: '', tagline: '', phone: '', address: '', signatory: '' };
+export const DEFAULT_ENQUIRY_REPLY = 'Hi {name}, thanks for asking about {course} at {institute}. We’ll call you soon. Reply here for quick answers.';
+export const EMPTY_INSTITUTE: Institute = { name: '', tagline: '', phone: '', address: '', signatory: '', enquiryNumberId: '', enquiryReply: DEFAULT_ENQUIRY_REPLY, staffPhones: [] };
+
+/** What visitors and students may see: never the staff numbers or WhatsApp set-up. */
+export const publicInstitute = ({ name, tagline, phone, address, signatory }: Institute) => ({ name, tagline, phone, address, signatory });
 
 // Env values are only the starting point; once an admin saves, the database row wins.
 let current: Settings = {

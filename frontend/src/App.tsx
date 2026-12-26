@@ -5,6 +5,7 @@ import { CommandPalette } from '@/components/command-palette';
 import { ToastViewport } from '@/components/ui/toast';
 import { useAuthStore } from '@/stores/auth-store';
 import { proxmoxApi } from '@/services/proxmox-api';
+import { usePublicSettings } from '@/lib/lab';
 import Login from '@/pages/Login';
 import Dashboard from '@/pages/Dashboard';
 
@@ -49,18 +50,38 @@ const queryClient = new QueryClient({
 function RequireAuth({ children }: { children: ReactElement }) {
   const signedIn = useAuthStore((s) => s.username !== null);
   const location = useLocation();
-  if (!signedIn) return <Navigate to="/" replace state={{ from: location.pathname + location.search }} />;
+  if (!signedIn) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
   return children;
+}
+
+/** "/": first-run setup and signed-in students go through Login (which redirects them); visitors get the course page. */
+function Home() {
+  const signedIn = useAuthStore((s) => s.username !== null);
+  const setup = usePublicSettings();
+  if (signedIn || setup.data?.configured === false) return <Login />;
+  if (setup.isLoading) return <div className="min-h-screen" aria-busy="true" />;
+  return <Courses />;
 }
 
 export default function App() {
   const signedIn = useAuthStore((s) => s.username !== null);
 
-  // Proxmox tickets expire after 2 h; exams run longer. Renew every 15 min while signed in.
+  // Proxmox tickets expire after 2 h; exams run longer. Renew every 15 min while signed in, and as soon as the tab is
+  // back or the network returns (timers don't run while a laptop sleeps), if the last renewal is over 5 min old.
   useEffect(() => {
     if (!signedIn) return;
-    const id = setInterval(() => proxmoxApi.renew().catch(() => {}), 15 * 60 * 1000);
-    return () => clearInterval(id);
+    const renew = () => proxmoxApi.renew().catch(() => {});
+    const wake = () => {
+      if (document.visibilityState === 'visible') proxmoxApi.renewIfStale(5 * 60 * 1000).catch(() => {});
+    };
+    const id = setInterval(renew, 15 * 60 * 1000);
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+    };
   }, [signedIn]);
 
   return (
@@ -68,7 +89,8 @@ export default function App() {
       <BrowserRouter>
         <Suspense fallback={<div className="min-h-screen" aria-busy="true" />}>
         <Routes>
-          <Route path="/" element={<Login />} />
+          <Route path="/" element={<Home />} />
+          <Route path="/login" element={<Login />} />
           <Route path="/courses" element={<Courses />} />
           <Route path="/verify" element={<Verify />} />
           <Route path="/verify/:code" element={<Verify />} />

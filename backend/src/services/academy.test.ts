@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { closePool, initDatabase, query } from '../database/index.js';
 import {
-  CODE_RE, addEnquiry, addSessions, attendanceSummary, catalogue, changeEnquiry, cohortAttendance, issueCertificate, myCourse, newCode, publicCertificate,
-  readCertificate, readEnquiry, readEnquiryChange, readMarks, readRepeat, readSession, revokeCertificate, saveMarks, sessionDates, visitorPhone,
+  CODE_RE, addEnquiry, addSessions, attendanceSummary, catalogue, changeEnquiry, cohortAttendance, deleteEnquiry, enquiryMessages, fillEnquiry, issueCertificate,
+  myCourse, newCode, publicCertificate, queueEnquiryAlerts, readCertificate, readEnquiry, readEnquiryChange, readInstitute, readMarks, readRepeat, readSession,
+  revokeCertificate, saveMarks, sessionDates, visitorPhone,
 } from './academy.js';
 import { saveCourse } from './fees.js';
+import { DEFAULT_ENQUIRY_REPLY, EMPTY_INSTITUTE, publicInstitute, type Institute } from './settings.js';
 
 test('visitorPhone: a plain Indian mobile gets +91; other numbers need their country code', () => {
   assert.equal(visitorPhone('98816 99810'), '919881699810');
@@ -77,6 +79,37 @@ test('certificates: codes are unambiguous and checked; issue dates are real and 
   assert.ok('error' in readCertificate({ userid: 'asha@pve', course: '', issuedOn: '2027-01-01' }, '2027-01-01'));
 });
 
+test('enquiry WhatsApp: templates fill in once; only a new enquiry with a chosen number sends anything', () => {
+  const words = { name: 'Asha {course}', course: 'RHCSA', institute: 'Skynet', mobile: '+919881699810', preference: 'Online' };
+  assert.equal(fillEnquiry('Hi {name}, {course} at {institute}. {unknown}', words), 'Hi Asha {course}, RHCSA at Skynet. {unknown}');
+
+  const cfg: Institute = { ...EMPTY_INSTITUTE, name: 'Skynet Linux Training Institute', enquiryNumberId: 'desk-1', staffPhones: ['919370603690'] };
+  const e = { id: 7, name: 'Asha Verma', phone: '919881699810', course: 'RHCSA', mode: 'offline' };
+  assert.deepEqual(enquiryMessages(cfg, e, true), [
+    {
+      userid: 'enquiry:7', name: 'Asha Verma', phone: '919881699810',
+      body: 'Hi Asha Verma, thanks for asking about RHCSA at Skynet Linux Training Institute. We’ll call you soon. Reply here for quick answers.',
+    },
+    { userid: 'staff:919370603690', name: 'Staff', phone: '919370603690', body: 'New enquiry: Asha Verma, +919881699810, RHCSA, Classroom' },
+  ]);
+  assert.deepEqual(enquiryMessages(cfg, e, false), [], 'the same number again within 10 minutes is an update, not a new enquiry');
+  assert.deepEqual(enquiryMessages({ ...cfg, enquiryNumberId: '' }, e, true), [], 'off until a number is chosen');
+  const staffOnly = enquiryMessages({ ...cfg, enquiryReply: ' ' }, { ...e, course: '', mode: '' }, true);
+  assert.deepEqual(staffOnly.map((m) => m.body), ['New enquiry: Asha Verma, +919881699810, no course picked, Either']);
+  assert.match(enquiryMessages({ ...cfg, staffPhones: [] }, { ...e, course: '' }, true)[0].body!, /about our courses at/);
+});
+
+test('readInstitute: enquiry settings are checked, staff numbers normalised, secrets kept off the public view', () => {
+  const ok = readInstitute({ name: 'Skynet', enquiryNumberId: 'desk-1', enquiryReply: DEFAULT_ENQUIRY_REPLY, staffPhones: '98816 99810, +91 98816-99810\n+44 7700 900123' });
+  assert.ok(!('error' in ok));
+  assert.deepEqual(ok.staffPhones, ['919881699810', '447700900123']);
+  assert.ok('error' in readInstitute({ name: 'Skynet', staffPhones: ['12345'] }));
+  assert.ok('error' in readInstitute({ name: 'Skynet', enquiryReply: 'Hi {nmae}' }));
+  assert.ok('error' in readInstitute({ name: 'Skynet', enquiryNumberId: 'bad id!' }));
+  assert.ok('error' in readInstitute({ name: 'Skynet', staffPhones: ['9881699810', '9881699811', '9881699812', '9881699813', '9881699814', '9881699815'] }));
+  assert.deepEqual(Object.keys(publicInstitute(ok)), ['name', 'tagline', 'phone', 'address', 'signatory']);
+});
+
 /* ── Against the database ─────────────────────────────────────────────── */
 
 const COHORT = 'zz-academy-test';
@@ -96,6 +129,7 @@ async function cleanUp() {
   await query('DELETE FROM class_sessions WHERE cohort = $1', [COHORT]);
   await query('DELETE FROM certificates WHERE userid = $1', [ME]);
   await query(`DELETE FROM enquiries WHERE phone = '919999900001'`);
+  await query(`DELETE FROM wa_broadcasts WHERE session_id = 'zz-academy-wa'`);
   await query(`DELETE FROM courses WHERE name = 'ZZ Academy RHCSA'`);
 }
 
@@ -112,12 +146,29 @@ test('catalogue: listed courses only, without the fee unless shown', async () =>
 
 test('enquiries: a quick second send updates the first instead of adding another', async () => {
   const e = readEnquiry({ name: 'ZZ Visitor', phone: '+91 99999 00001', courseId }) as Exclude<ReturnType<typeof readEnquiry>, { error: string }>;
-  const a = await addEnquiry(e);
-  const b = await addEnquiry({ ...e, message: 'Also weekends?' });
-  assert.equal(a, b);
+  const first = await addEnquiry(e);
+  const again = await addEnquiry({ ...e, message: 'Also weekends?' });
+  assert.deepEqual([first.isNew, again.isNew, again.id, again.course], [true, false, first.id, 'ZZ Academy RHCSA']);
+  const a = first.id;
   const row = (await query('SELECT course, message, status FROM enquiries WHERE id = $1', [a])).rows[0];
   assert.deepEqual(row, { course: 'ZZ Academy RHCSA', message: 'Also weekends?', status: 'new' });
+
+  // WhatsApp: queued once for the new enquiry, nothing for the update or a second call.
+  const cfg: Institute = { ...EMPTY_INSTITUTE, name: 'ZZ Institute', enquiryNumberId: 'zz-academy-wa', staffPhones: ['919999900002'] };
+  const fakeSender = async () => ({ id: 'zz-academy-wa', name: 'ZZ Desk', status: 'ready' as const, phone: '919999900003', qr: null });
+  const saved = { id: a, name: e.name, phone: e.phone, course: first.course, mode: e.mode };
+  assert.equal(await queueEnquiryAlerts(saved, false, cfg, fakeSender), 0);
+  assert.equal(await queueEnquiryAlerts(saved, true, cfg, fakeSender), 2);
+  assert.equal(await queueEnquiryAlerts(saved, true, cfg, fakeSender), 0);
+  const sent = (
+    await query(`SELECT m.userid, m.phone, m.status, m.body FROM wa_messages m JOIN wa_broadcasts b ON b.id = m.broadcast_id WHERE b.session_id = 'zz-academy-wa' ORDER BY m.id`)
+  ).rows;
+  assert.deepEqual(sent.map((m) => [m.userid, m.phone, m.status]), [[`enquiry:${a}`, '919999900001', 'queued'], ['staff:919999900002', '919999900002', 'queued']]);
+  assert.match(sent[0].body, /^Hi ZZ Visitor, thanks for asking about ZZ Academy RHCSA at ZZ Institute\./);
+
   assert.equal(await changeEnquiry(a, { status: 'demo', note: 'Saturday 11am', followUp: '2027-01-09' }, 'root@pam'), 'ZZ Visitor');
+  assert.equal(await deleteEnquiry(a), 'ZZ Visitor');
+  assert.equal((await query('SELECT 1 FROM wa_messages WHERE userid = $1', [`enquiry:${a}`])).rowCount, 0, 'deleting an enquiry forgets its WhatsApp reply');
 });
 
 test('attendance and a student’s own page', async () => {

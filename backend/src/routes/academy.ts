@@ -15,7 +15,7 @@ import {
   savePlacementJob, saveStudentProfile, sendAbsenceAlertsForSession, setBatchCourse, setDoubtStatus, submitSurveyResponse,
   toggleSurvey, toggleSyllabusItem, updateExamBooking, updatePlacementApplication,
 } from '../services/institute.js';
-import { saveSettings, settings } from '../services/settings.js';
+import { publicInstitute, saveSettings, settings } from '../services/settings.js';
 import { asAdmin, authCookie, verifyTicketIdentity } from '../services/proxmox.js';
 import { COHORT_PREFIX, COHORT_RE, USERID_RE, groupList, listStudents } from '../services/students.js';
 
@@ -37,7 +37,7 @@ academyRouter.put('/institute', wrap(async (req, res) => {
   const i = readInstitute(req.body);
   if ('error' in i) return bad(res, i.error);
   await saveSettings({ institute: i });
-  await audit(res.locals.admin, 'settings.institute', i.name);
+  await audit(res.locals.admin, 'settings.institute', i.name, { enquiryNumberId: i.enquiryNumberId, enquiryReply: Boolean(i.enquiryReply), staffPhones: i.staffPhones.length });
   res.json(i);
 }));
 
@@ -403,7 +403,7 @@ meRouter.get('/course', wrap(async (req, res) => {
   ]);
   res.json({
     cohorts: me.cohorts,
-    institute: settings().institute,
+    institute: publicInstitute(settings().institute),
     ...base,
     syllabi: syllabi.filter((x) => x !== null),
     surveys,

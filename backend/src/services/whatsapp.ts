@@ -76,6 +76,7 @@ export interface Recipient {
   userid: string;
   name: string;
   phone: string;
+  body?: string; // this recipient's own finished text, instead of the broadcast's with {name}
 }
 
 export const personalise = (body: string, name: string) => body.replaceAll('{name}', () => name);
@@ -97,9 +98,9 @@ export async function createBroadcast(from: Pick<WaNumber, 'id' | 'name'>, body:
       await client.query('INSERT INTO wa_broadcasts (session_id, session_name, body, created_by) VALUES ($1, $2, $3, $4) RETURNING id', [from.id, from.name, body, actor])
     ).rows[0].id;
     await client.query(
-      `INSERT INTO wa_messages (broadcast_id, userid, name, phone)
-       SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[])`,
-      [id, to.map((r) => r.userid), to.map((r) => r.name), to.map((r) => r.phone)],
+      `INSERT INTO wa_messages (broadcast_id, userid, name, phone, body)
+       SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[], $5::text[])`,
+      [id, to.map((r) => r.userid), to.map((r) => r.name), to.map((r) => r.phone), to.map((r) => r.body ?? null)],
     );
     await client.query('COMMIT');
     return id;

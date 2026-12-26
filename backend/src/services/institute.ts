@@ -8,7 +8,7 @@ import { isDay, today } from './fees.js';
 import { asNodeToken, getPrimaryNode, nodeDecryptedToken } from './nodes.js';
 import { NUMBER_ID_RE } from './openwa.js';
 import { visibleNoteBody } from './notes.js';
-import { settings, type ClassAlerts } from './settings.js';
+import { publicInstitute, settings, type ClassAlerts } from './settings.js';
 import { COHORT_RE, USERID_RE, listStudents } from './students.js';
 import { createBroadcast, listContacts, personalise, readySender, type Recipient } from './whatsapp.js';
 
@@ -1127,7 +1127,7 @@ export async function publicCorporateReport(code: string) {
   ).rows[0];
   if (!row) return null;
   const roster = await defaultRosterLoader().catch(() => undefined);
-  return { ...(await buildCorporateReport(row, roster)), institute: settings().institute };
+  return { ...(await buildCorporateReport(row, roster)), institute: publicInstitute(settings().institute) };
 }
 
 /* ── Student deletion cleanup ─────────────────────────────────────────── */

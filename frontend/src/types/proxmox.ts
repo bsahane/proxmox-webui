@@ -503,6 +503,10 @@ export interface ExamAttempt {
   tasks_total: number;
   tasks_done: number;
   tasks_review: number;
+  /** The student's own Done/Review marks by task position; null on attempts saved before marks were stored. */
+  marks?: Record<string, 'done' | 'review'> | null;
+  /** The server's clock when the list was read, to count down against the server's deadline. */
+  server_now?: string;
 }
 
 export interface ExamProgress {
@@ -510,6 +514,14 @@ export interface ExamProgress {
   tasksDone: number;
   tasksReview: number;
   end?: boolean;
+  marks?: Record<string, 'done' | 'review'>;
+}
+
+/** POST /api/labs/exams: the new attempt and its deadline, by the server's clock. */
+export interface StartedExam {
+  id: number;
+  endsAt: string;
+  now: string;
 }
 
 /** GET /api/admin/audit: one admin action, newest first. */
@@ -807,6 +819,10 @@ export interface Institute {
   phone: string;
   address: string;
   signatory: string;
+  /** Settings → Institute only; never sent to visitors. */
+  enquiryNumberId?: string;
+  enquiryReply?: string;
+  staffPhones?: string[];
 }
 
 export interface PublicCourse {

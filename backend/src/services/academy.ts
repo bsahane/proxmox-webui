@@ -1,9 +1,11 @@
 import { randomInt } from 'node:crypto';
 import { getClient, query } from '../database/index.js';
+import { logger } from '../utils/logger.js';
 import { isDay, standing, today, type Instalment } from './fees.js';
+import { NUMBER_ID_RE } from './openwa.js';
 import { COHORT_RE, USERID_RE } from './students.js';
-import { normalizePhone } from './whatsapp.js';
-import type { Institute } from './settings.js';
+import { createBroadcast, normalizePhone, readySender, type Recipient } from './whatsapp.js';
+import { settings, type Institute } from './settings.js';
 
 /**
  * The institute side of the app: the public course page and its enquiries, each batch's timetable and
@@ -30,7 +32,20 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export function readInstitute(raw: any): Institute | { error: string } {
   const i = { name: text(raw?.name, 100), tagline: text(raw?.tagline, 200), phone: text(raw?.phone, 40), address: text(raw?.address, 300), signatory: text(raw?.signatory, 100) };
   if (!i.name) return { error: 'Give the institute’s name. It heads the course page and every certificate.' };
-  return i;
+  const enquiryNumberId = text(raw?.enquiryNumberId, 80);
+  if (enquiryNumberId && !NUMBER_ID_RE.test(enquiryNumberId)) return { error: 'Pick the WhatsApp number that answers enquiries from the list.' };
+  const enquiryReply = text(raw?.enquiryReply, 1000);
+  const wrong = [...enquiryReply.matchAll(/\{([^{}]*)\}/g)].find((m) => !ENQUIRY_WORDS.includes(m[1]));
+  if (wrong) return { error: `The reply can fill in {name}, {course}, {institute}, {mobile} and {preference}, not “{${wrong[1]}}”.` };
+  const typed: unknown[] = Array.isArray(raw?.staffPhones) ? raw.staffPhones : String(raw?.staffPhones ?? '').split(/[,\n]/);
+  const staffPhones: string[] = [];
+  for (const t of typed.map((x) => String(x ?? '').trim()).filter(Boolean)) {
+    const p = visitorPhone(t);
+    if (!p) return { error: `“${t.slice(0, 40)}” isn’t a number WhatsApp can reach. Write it like 98000 00000 or +91 98000 00000.` };
+    if (!staffPhones.includes(p)) staffPhones.push(p);
+  }
+  if (staffPhones.length > 5) return { error: 'Alert up to 5 staff numbers.' };
+  return { ...i, enquiryNumberId, enquiryReply, staffPhones };
 }
 
 /** Courses the owner chose to list. The fee only when they chose to show it. */
@@ -73,8 +88,11 @@ export function readEnquiry(raw: any): EnquiryInput | { error: string } {
   return { name, phone, email, courseId, mode, message: text(raw.message, 1000) };
 }
 
-/** Saves an enquiry. The same number again within 10 minutes is a double send, so it updates the first one instead. */
-export async function addEnquiry(e: EnquiryInput): Promise<number> {
+/**
+ * Saves an enquiry. The same number again within 10 minutes is a double send, so it updates the first one instead.
+ * `isNew` is false for that update: only a new enquiry is answered and announced on WhatsApp.
+ */
+export async function addEnquiry(e: EnquiryInput): Promise<{ id: number; isNew: boolean; course: string }> {
   const course = e.courseId === null ? null : (await query('SELECT id, name FROM courses WHERE id = $1 AND active AND listed', [e.courseId])).rows[0];
   const again = await query(
     `UPDATE enquiries SET name = $2, email = $3, course_id = $4, course = $5, mode = $6, message = $7, updated_at = NOW()
@@ -82,13 +100,62 @@ export async function addEnquiry(e: EnquiryInput): Promise<number> {
      RETURNING id`,
     [e.phone, e.name, e.email, course?.id ?? null, course?.name ?? '', e.mode, e.message],
   );
-  if (again.rows[0]) return again.rows[0].id;
-  return (
+  if (again.rows[0]) return { id: again.rows[0].id, isNew: false, course: course?.name ?? '' };
+  const id: number = (
     await query(
       'INSERT INTO enquiries (name, phone, email, course_id, course, mode, message) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
       [e.name, e.phone, e.email, course?.id ?? null, course?.name ?? '', e.mode, e.message],
     )
   ).rows[0].id;
+  return { id, isNew: true, course: course?.name ?? '' };
+}
+
+/* Enquiry WhatsApp: a reply to the visitor and an alert to staff, through the outbox. */
+
+const ENQUIRY_WORDS = ['name', 'course', 'institute', 'mobile', 'preference'];
+export const STAFF_ALERT = 'New enquiry: {name}, {mobile}, {course}, {preference}';
+const PREFERENCE: Record<string, string> = { online: 'Online', offline: 'Classroom' };
+
+/** One pass, so a visitor who types "{course}" as their name gets it back as written. */
+export const fillEnquiry = (template: string, words: Record<string, string>) =>
+  template.replace(/\{(name|course|institute|mobile|preference)\}/g, (_, w: string) => words[w] ?? '');
+
+export interface SavedEnquiry {
+  id: number;
+  name: string;
+  phone: string;
+  course: string;
+  mode: string;
+}
+
+/** Who gets what about one enquiry. Nothing for an update of a recent one, or when no number is chosen. */
+export function enquiryMessages(cfg: Institute, e: SavedEnquiry, isNew: boolean): Recipient[] {
+  if (!isNew || !cfg.enquiryNumberId) return [];
+  const words = { name: e.name, mobile: `+${e.phone}`, preference: PREFERENCE[e.mode] ?? 'Either', institute: cfg.name || 'our institute' };
+  const out: Recipient[] = [];
+  if (cfg.enquiryReply.trim()) out.push({ userid: `enquiry:${e.id}`, name: e.name, phone: e.phone, body: fillEnquiry(cfg.enquiryReply, { ...words, course: e.course || 'our courses' }) });
+  for (const p of cfg.staffPhones) out.push({ userid: `staff:${p}`, name: 'Staff', phone: p, body: fillEnquiry(STAFF_ALERT, { ...words, course: e.course || 'no course picked' }) });
+  return out;
+}
+
+/**
+ * Queues the enquiry's WhatsApp messages, once: `alerted_at` is stamped first, so a repeat call sends nothing.
+ * Callers don't await it for the visitor; a WhatsApp problem is logged, never shown to them.
+ */
+export async function queueEnquiryAlerts(e: SavedEnquiry, isNew: boolean, cfg = settings().institute, resolveSender = readySender): Promise<number> {
+  let to = enquiryMessages(cfg, e, isNew);
+  if (!to.length) return 0;
+  if (!(await query('UPDATE enquiries SET alerted_at = NOW() WHERE id = $1 AND alerted_at IS NULL', [e.id])).rowCount) return 0;
+  const sender = await resolveSender(cfg.enquiryNumberId);
+  if ('error' in sender) {
+    logger.warn(`Enquiry ${e.id}: no WhatsApp sent. ${sender.error}`);
+    return 0;
+  }
+  // ponytail: visitors have no stop switch of their own; a student who stopped messages erased their number, so this rarely matches.
+  if ((await query('SELECT 1 FROM student_contacts WHERE phone = $1 AND opted_out', [e.phone])).rowCount) to = to.filter((r) => !r.userid.startsWith('enquiry:'));
+  if (!to.length) return 0;
+  await createBroadcast(sender, cfg.enquiryReply.trim() || STAFF_ALERT, to, 'Exam Lab (enquiry)');
+  return to.length;
 }
 
 // ponytail: the newest 1,000; page by month when a year of enquiries outgrows that.
@@ -120,7 +187,12 @@ export const changeEnquiry = async (id: number, c: EnquiryChange, by: string) =>
     ])
   ).rows[0]?.name as string | undefined;
 
-export const deleteEnquiry = async (id: number) => (await query('DELETE FROM enquiries WHERE id = $1 RETURNING name', [id])).rows[0]?.name as string | undefined;
+/** Also forgets the WhatsApp copies of its reply. */
+export async function deleteEnquiry(id: number) {
+  const name = (await query('DELETE FROM enquiries WHERE id = $1 RETURNING name', [id])).rows[0]?.name as string | undefined;
+  if (name !== undefined) await query('DELETE FROM wa_messages WHERE userid = $1', [`enquiry:${id}`]);
+  return name;
+}
 
 /* ── Timetable ────────────────────────────────────────────────────────── */
 

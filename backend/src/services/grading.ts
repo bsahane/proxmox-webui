@@ -233,19 +233,27 @@ async function pingAgent(api: Pve, pveNode: string, vmid: number): Promise<boole
   }
 }
 
-/** Ping each VM's guest agent when an exam begins, so we can tell a broken /etc/fstab apart from a template without an agent. */
+/**
+ * Ping each VM's guest agent when an exam begins, so we can tell a broken /etc/fstab apart from a template without an agent.
+ * The machines were usually just started (or rebuilt), so keep asking the silent ones for up to 3 minutes while they boot.
+ */
 export async function recordStartAgentPing(attemptId: number, userid: string, pool: string): Promise<void> {
   try {
     if (!pool) return;
     const ctx = await resolveLabForAttempt(userid, pool);
     if (!ctx) return;
     const api = asNodeToken(ctx.node);
-    const guests = (await guestsByPool(api)).get(pool) ?? [];
-    const labVms = guests.filter((g) => tagged(g) && g.type === 'qemu');
-    const results = await Promise.all(
-      labVms.map(async (g) => [g.name, g.status === 'running' ? await pingAgent(api, g.node || ctx.node.pve_node, g.vmid) : false] as const),
-    );
-    await query('UPDATE exam_attempts SET agent_ok = $2 WHERE id = $1', [attemptId, Object.fromEntries(results)]);
+    const ok: Record<string, boolean> = {};
+    const deadline = Date.now() + 3 * 60_000;
+    for (;;) {
+      const guests = ((await guestsByPool(api)).get(pool) ?? []).filter((g) => tagged(g) && g.type === 'qemu');
+      for (const g of guests) {
+        if (!ok[g.name]) ok[g.name] = g.status === 'running' && (await pingAgent(api, g.node || ctx.node.pve_node, g.vmid));
+      }
+      await query('UPDATE exam_attempts SET agent_ok = $2 WHERE id = $1', [attemptId, ok]);
+      if (Object.values(ok).every(Boolean) || Date.now() > deadline) return;
+      await sleep(10_000);
+    }
   } catch (e) {
     logger.debug(`Initial agent ping skipped for attempt ${attemptId}: ${(e as Error).message}`);
   }
@@ -308,12 +316,39 @@ async function execViaAgent(api: Pve, pveNode: string, vmid: number, script: str
 const activeAttempts = new Set<number>();
 let graderTimer: NodeJS.Timeout | null = null;
 
-export async function isLabBeingGraded(pool: string): Promise<boolean> {
-  if (!pool) return false;
-  return (
-    (await query(`SELECT 1 FROM exam_attempts WHERE pool = $1 AND grade_state IN ('queued', 'running') LIMIT 1`, [pool])).rowCount === 1
-  );
+/**
+ * Lab pools whose exam is queued for or in grading. The grader reboots those machines and runs the checks, so a shutdown,
+ * power change or rollback there makes it blame the student ("didn't start again"). Every automatic power path skips them.
+ */
+export async function gradingPools(nowMs = Date.now()): Promise<Set<string>> {
+  const rows = (
+    await query(
+      `SELECT pool, COALESCE(ended_at, started_at + minutes * interval '1 minute') AS ended_at
+       FROM exam_attempts WHERE pool <> '' AND grade_state IN ('queued', 'running')`,
+    )
+  ).rows;
+  return lockedPools(rows.map((r) => ({ pool: String(r.pool), endedAtMs: new Date(r.ended_at).getTime() })), nowMs);
 }
+
+/** Auto-pickup window (30) + one grading run (reboot 2 + agent 5 + checks 10) + slack. */
+export const GRADING_LOCK_MAX_MINUTES = 60;
+
+/**
+ * Pools still locked for grading. A grading that has gone on this long past the attempt's end is wedged (grader stuck,
+ * node token missing, a bug), so it stops locking the lab: power, auto-stop, points shutdowns and reclaim work again.
+ * ponytail: measured from the attempt's end, so an admin's Grade again on an attempt older than this isn't protected from
+ * power changes; a `grade_queued_at` column would fix that.
+ */
+export function lockedPools(rows: { pool: string; endedAtMs: number }[], nowMs: number): Set<string> {
+  const cap = GRADING_LOCK_MAX_MINUTES * 60_000;
+  return new Set(rows.filter((r) => Number.isFinite(r.endedAtMs) && nowMs - r.endedAtMs <= cap).map((r) => r.pool));
+}
+
+export async function isLabBeingGraded(pool: string | null | undefined): Promise<boolean> {
+  return Boolean(pool) && (await gradingPools()).has(pool!);
+}
+
+export const GRADING_BUSY = 'Your exam is being checked on these machines right now. Wait for the result, then try again.';
 
 export async function regradeAttempt(attemptId: number): Promise<{ ok: true } | { error: string; status?: number }> {
   const row = (

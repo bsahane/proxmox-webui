@@ -62,6 +62,14 @@ export function usePublicSettings() {
   return useQuery({ queryKey: ['publicSettings'], queryFn: () => proxmoxApi.publicSettings(), staleTime: 60_000 });
 }
 
+/** The public course page: its courses, and the institute's name and contacts (Settings → Institute). */
+export function usePublicCourses() {
+  return useQuery({ queryKey: ['public-courses'], queryFn: () => proxmoxApi.publicCourses(), staleTime: 60_000 });
+}
+
+/** '' until loaded or when not set; callers fall back to APP_NAME or leave it out. */
+export const useInstituteName = () => usePublicCourses().data?.institute.name ?? '';
+
 /** Keyed by user so signing out and in as a student never shows a cached "admin". */
 export function useIsAdmin() {
   const username = useAuthStore((s) => s.username);

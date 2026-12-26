@@ -1,7 +1,7 @@
 // Run with `npm test` (Node strips the types itself).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseTasks } from './exam-tasks.ts';
+import { localDeadline, parseTasks } from './exam-tasks.ts';
 
 const titles = (md) => parseTasks(md).map((t) => t.title);
 
@@ -22,4 +22,16 @@ test('nothing to track when there are no headings, or only one', () => {
 
 test('a longer fence is not closed by a shorter one inside it', () => {
   assert.deepEqual(titles('````\n```\n### 1. no\n```\n````\n### 1. a\n### 2. b'), ['1. a', '2. b']);
+});
+
+test('the countdown follows the server deadline, whatever the device clock says', () => {
+  const ends = '2026-12-26T12:00:00.000Z';
+  const serverNow = '2026-12-26T10:00:00.000Z';
+  // Device clock 90 s fast: the local deadline is 90 s later on that clock, so the same time is left.
+  const fast = Date.parse(serverNow) + 90_000;
+  assert.equal(localDeadline(ends, serverNow, fast) - fast, 2 * 3600_000);
+  const slow = Date.parse(serverNow) - 300_000;
+  assert.equal(localDeadline(ends, serverNow, slow) - slow, 2 * 3600_000);
+  // No server time (old answer): fall back to the deadline as given.
+  assert.equal(localDeadline(ends, undefined, fast), Date.parse(ends));
 });

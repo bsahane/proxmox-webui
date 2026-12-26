@@ -8,6 +8,7 @@ import { proposeJob } from './jobs.js';
 import { audit } from './audit.js';
 import { END_GRACE_DAYS, claimLabs, endedLabs, expiredLabs, guestsByPool, tagged } from './labs.js';
 import { sendDueClassReminders } from './institute.js';
+import { gradingPools } from './grading.js';
 
 let schedulerTask: cron.ScheduledTask | null = null;
 
@@ -24,12 +25,18 @@ async function resolveScheduleNode(s: Pick<AutoStopSchedule, 'node_id' | 'node_s
   return all.find((n) => n.pve_node === s.node_name) ?? getPrimaryNode();
 }
 
-async function stopVM(schedule: AutoStopSchedule): Promise<boolean> {
+/** `'graded'`: the VM's lab is being auto-graded right now, so the stop waits (the grader pushes `stop_at` an hour ahead). */
+async function stopVM(schedule: AutoStopSchedule, busyPools: Set<string>): Promise<boolean | 'graded'> {
   try {
     const node = await resolveScheduleNode(schedule);
     if (!node || !nodeDecryptedToken(node)) return false;
     if (node.power_state === 'offline') return true; // host is already powered off
     const api = asNodeToken(node);
+    if (busyPools.size) {
+      // ponytail: a narrow auto-stop token can't see pool membership, so then this check can't tell and the stop goes ahead.
+      const pool = [...(await guestsByPool(api))].find(([, gs]) => gs.some((g) => g.vmid === schedule.vmid))?.[0];
+      if (pool && busyPools.has(pool)) return 'graded';
+    }
     await shutdownVmOn(api, schedule.node_name || node.pve_node, schedule.vm_type, schedule.vmid);
     logger.info(`Shutdown sent to ${schedule.vm_type} ${schedule.vmid} on ${node.slug} (${schedule.node_name})`);
     return true;
@@ -49,6 +56,7 @@ async function processPendingSchedules() {
     if (!nodes.some((n) => Boolean(nodeDecryptedToken(n)))) return; // no node token set yet; keep schedules pending
 
     logger.info(`Processing ${pendingSchedules.length} pending auto-stop schedule(s)`);
+    const busyPools = await gradingPools();
 
     for (const schedule of pendingSchedules) {
       try {
@@ -56,9 +64,11 @@ async function processPendingSchedules() {
           `Executing auto-stop for VM ${schedule.vmid} (${schedule.vm_name}) on ${schedule.node_slug || schedule.node_name}`,
         );
 
-        const success = await stopVM(schedule);
+        const success = await stopVM(schedule, busyPools);
 
-        if (success) {
+        if (success === 'graded') {
+          logger.info(`Auto-stop for VM ${schedule.vmid} waits: its exam is being graded`);
+        } else if (success) {
           await AutoStopScheduleModel.markAsExecuted(schedule.id);
           logger.info(`Successfully executed auto-stop for VM ${schedule.vmid}`);
         } else {
@@ -88,7 +98,9 @@ async function processEndedLabs() {
   try {
     const labs = await endedLabs();
     if (!labs.length) return;
-    const { toStop, toDelete } = expiredLabs(labs, Date.now(), END_GRACE_DAYS);
+    const { toStop: ended, toDelete } = expiredLabs(labs, Date.now(), END_GRACE_DAYS);
+    const busyPools = ended.length ? await gradingPools() : new Set<string>();
+    const toStop = ended.filter((l) => !busyPools.has(l.pool)); // stopped on a later tick, once grading is over
 
     if (toStop.length) {
       const nodes = await listNodes();

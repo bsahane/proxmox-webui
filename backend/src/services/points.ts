@@ -4,6 +4,7 @@ import { logger } from '../utils/logger.js';
 import { audit } from './audit.js';
 import type { BlueprintSpec } from './blueprints.js';
 import { guestsByPool } from './labs.js';
+import { gradingPools } from './grading.js';
 import { asNodeToken, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
 import { pveError, shutdownVmOn } from './proxmox.js';
 import { DEFAULT_HOURS_PER_VM, settings } from './settings.js';
@@ -649,8 +650,11 @@ export async function runPointsMeterTick(): Promise<void> {
       client.release();
     }
 
-    // Dispatch automatic shutdowns outside the DB transaction
+    // Dispatch automatic shutdowns outside the DB transaction. A lab being auto-graded is left alone until grading ends:
+    // shutting it down mid-check would score the student 0.
+    const busyPools = shutdownQueue.length ? await gradingPools() : new Set<string>();
     for (const { userid, vm, reason } of shutdownQueue) {
+      if (vm.pool && busyPools.has(vm.pool)) continue;
       const key = `${vm.nodeSlug}:${vm.vmid}`;
       if (nowMs - (recentShutdowns.get(key) ?? 0) < SHUTDOWN_RESEND_MS) continue;
       const node = nodeById.get(vm.nodeId);

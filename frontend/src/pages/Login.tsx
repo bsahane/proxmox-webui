@@ -9,7 +9,8 @@ import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { Button } from '@/components/ui/button';
 import { Loading } from '@/components/ui/feedback';
 import { APP_NAME, cn } from '@/lib/utils';
-import { usePublicSettings } from '@/lib/lab';
+import { usePublicCourses, usePublicSettings } from '@/lib/lab';
+import { usePageTitle } from '@/lib/ui-store';
 
 // Only a brand-new server shows this, so it stays with the admin code.
 const HostForm = lazy(() => import('@/pages/Admin').then((m) => ({ default: m.HostForm })));
@@ -35,6 +36,9 @@ export default function Login() {
   const qc = useQueryClient();
   const setup = usePublicSettings();
   const configured = setup.data?.configured ?? true;
+  // Visitors and students see the institute, not the product name.
+  const institute = usePublicCourses().data?.institute;
+  usePageTitle('Sign in', institute?.name);
   const realms = useQuery({
     queryKey: ['realms'],
     queryFn: () => proxmoxApi.realms(),
@@ -76,14 +80,14 @@ export default function Login() {
       <div className="w-full max-w-sm">
         <div className="mb-8">
           <div className="mb-6 flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2 font-display font-extrabold tracking-tight">
+            <span className="flex min-w-0 items-center gap-2 font-display font-extrabold tracking-tight">
               <BrandMark size="md" />
-              {APP_NAME}
+              <span className="min-w-0 truncate">{institute?.name || APP_NAME}</span>
             </span>
             <ThemeMenu tone="day" />
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight">Sign in to your lab</h1>
-          <p className="mt-1.5 text-ink-2">Use the lab account your instructor gave you.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Student sign-in</h1>
+          <p className="mt-1.5 text-ink-2">Sign in with the account your institute gave you.</p>
         </div>
 
         <form onSubmit={submit} className="space-y-5 rounded-lg border border-line bg-surface p-6 shadow-panel">
@@ -144,7 +148,7 @@ export default function Login() {
           {(realms.data?.length ?? 0) > 1 && !username.includes('@') && (
             <div>
               <label htmlFor="realm" className="field-label">
-                Sign-in realm
+                Account type
               </label>
               <select id="realm" className="field" value={realm} onChange={(e) => setRealm(e.target.value)}>
                 {realms.data!.map((r) => (
@@ -237,7 +241,7 @@ export default function Login() {
           </Button>
         </form>
 
-        <p className="mt-6 text-center text-sm text-ink-2">RHCSA and RHCE practice environment on Proxmox VE</p>
+        <p className="mt-6 text-center text-sm text-ink-2">{institute?.tagline || 'Hands-on practice labs for RHCSA, RHCE and more'}</p>
         <p className="mt-2 text-center text-sm">
           <Link to="/courses" className="font-medium text-accent-ink underline underline-offset-2">
             Not a student yet? See our courses

@@ -7,6 +7,7 @@ import { asNodeToken, getNode, getPrimaryNode, hasControllerPrivs, listNodes, no
 import { LAB_ROLE, LAB_ZONE, fixRole, fleetInventory, QEMU_DISK, inventory, type NodeInfo, type TemplateInfo } from './readiness.js';
 import { allocateSubnetIndex, labMemoryMiB, matchAnyTemplate, matchTemplateOnNode, resolveLabNetwork, type BlueprintSpec, type Machine } from './blueprints.js';
 import { checkStudentCanRunVm, getStudentPoints, triggerPointsMeterNow } from './points.js';
+import { gradingPools } from './grading.js';
 import { settings } from './settings.js';
 
 /**
@@ -1188,8 +1189,10 @@ export async function syncStoppedAndReclaimIdleLabs(reclaimAfterMinutes: number)
   }
 
   const toReclaim = pickLabsToReclaim(updatedCandidates, nowMs, reclaimAfterMinutes);
+  const busyPools = toReclaim.length ? await gradingPools() : new Set<string>();
   let reclaimed = 0;
   for (const lab of toReclaim) {
+    if (busyPools.has(lab.pool)) continue; // the grader is about to start these machines; reclaiming would delete them
     try {
       await reclaimLabToAssigned(lab.id);
       reclaimed++;

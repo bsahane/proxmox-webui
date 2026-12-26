@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   buildMachineScript,
+  GRADING_LOCK_MAX_MINUTES,
+  lockedPools,
   parseChecks,
   parseMachineOutput,
   passThreshold,
@@ -83,4 +85,17 @@ test('shouldAutoGradeAttempt: enforces ended, < 30m window, hasChecks, ungraded,
   assert.equal(shouldAutoGradeAttempt({ ...base, isNewestForLab: false }, now), false);
   assert.equal(shouldAutoGradeAttempt({ ...base, endedAtMs: now + 5000 }, now), false);
   assert.equal(shouldAutoGradeAttempt({ ...base, endedAtMs: now - 31 * 60_000 }, now), false);
+});
+
+test('a grading lock expires once it has gone on too long past the attempt end', () => {
+  const now = Date.parse('2026-12-26T12:00:00Z');
+  const min = 60_000;
+  const rows = [
+    { pool: 'fresh', endedAtMs: now - 5 * min },
+    { pool: 'edge', endedAtMs: now - GRADING_LOCK_MAX_MINUTES * min },
+    { pool: 'wedged', endedAtMs: now - (GRADING_LOCK_MAX_MINUTES + 1) * min },
+    { pool: 'bad-date', endedAtMs: NaN },
+  ];
+  assert.deepEqual([...lockedPools(rows, now)].sort(), ['edge', 'fresh']);
+  assert.equal(lockedPools([], now).size, 0);
 });

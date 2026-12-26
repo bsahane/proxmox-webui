@@ -9,6 +9,7 @@ import { Alert, Loading, Section } from '@/components/ui/feedback';
 import { ADMIN_NAV, useAdminNav } from '@/lib/admin-nav';
 import { useIsAdmin } from '@/lib/lab';
 import { pushToast, usePageTitle } from '@/lib/ui-store';
+import { useWhatsApp } from '@/lib/updates';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
 import { cn, copyText } from '@/lib/utils';
@@ -182,7 +183,7 @@ function HostSection({ s }: { s: Settings }) {
         submitLabel="Check and switch"
         onDone={() => {
           logout();
-          navigate('/', { replace: true });
+          navigate('/login', { replace: true });
         }}
       />
     </Section>
@@ -406,7 +407,7 @@ function InstituteSection() {
     <Section
       title="Institute"
       current={current.data?.name || 'Not set'}
-      help="Heads the public course page and every certificate. The signatory is printed under the signature line."
+      help="Heads the public course page, the sign-in page, receipts and every certificate. The signatory is printed under the signature line. New enquiries can be answered and announced on WhatsApp."
     >
       {current.isError ? <Alert>{explain(current.error)}</Alert> : !current.data ? <Loading>Loading…</Loading> : <InstituteForm initial={current.data} />}
     </Section>
@@ -415,15 +416,19 @@ function InstituteSection() {
 
 function InstituteForm({ initial }: { initial: Institute }) {
   const [f, setF] = useState(initial);
+  const [staff, setStaff] = useState((initial.staffPhones ?? []).map((p) => `+${p}`).join(', '));
+  const wa = useWhatsApp();
+  const numbers = wa.data?.numbers ?? [];
   const qc = useQueryClient();
   const save = useMutation({
-    mutationFn: () => proxmoxApi.saveInstitute(f),
+    mutationFn: () => proxmoxApi.saveInstitute({ ...f, staffPhones: staff.split(/[,\n]/).map((s) => s.trim()).filter(Boolean) }),
     onSuccess: (data) => {
       qc.setQueryData(['institute'], data);
+      setStaff((data.staffPhones ?? []).map((p) => `+${p}`).join(', '));
       qc.invalidateQueries({ queryKey: ['public-courses'] });
     },
   });
-  const fields: { key: keyof Institute; label: string; placeholder: string; wide?: boolean }[] = [
+  const fields: { key: 'name' | 'signatory' | 'tagline' | 'phone' | 'address'; label: string; placeholder: string; wide?: boolean }[] = [
     { key: 'name', label: 'Name', placeholder: 'Skynet Linux Training Institute' },
     { key: 'signatory', label: 'Signatory', placeholder: 'Kishor Ahire, Director' },
     { key: 'tagline', label: 'Tagline on the course page', placeholder: 'Red Hat, AWS and DevOps training with real lab machines', wide: true },
@@ -448,6 +453,60 @@ function InstituteForm({ initial }: { initial: Institute }) {
           </div>
         ))}
       </div>
+      <fieldset className="space-y-4 border-t border-line pt-4">
+        <legend className="float-left mb-1 w-full font-medium">New enquiries on WhatsApp</legend>
+        <p className="clear-left text-sm text-ink-2">
+          When someone sends an enquiry from the course page, the number you choose replies to them and tells your staff. Each enquiry gets this once; sending the form again within 10 minutes doesn’t repeat it.
+        </p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="inst-enq-number" className="field-label">
+              Send from
+            </label>
+            <select id="inst-enq-number" className="field" value={f.enquiryNumberId ?? ''} onChange={(e) => setF({ ...f, enquiryNumberId: e.target.value })}>
+              <option value="">Don’t send WhatsApp messages</option>
+              {numbers.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.name}
+                  {n.on ? '' : ' (switched off)'}
+                </option>
+              ))}
+              {f.enquiryNumberId && !numbers.some((n) => n.id === f.enquiryNumberId) && <option value={f.enquiryNumberId}>A number that isn’t linked now</option>}
+            </select>
+            {numbers.length === 0 && (
+              <p className="mt-1 text-xs text-ink-2">
+                No linked numbers. Link one under{' '}
+                <Link to="/admin/whatsapp" className="text-accent-ink underline underline-offset-2">
+                  WhatsApp
+                </Link>
+                .
+              </p>
+            )}
+          </div>
+          <div>
+            <label htmlFor="inst-enq-staff" className="field-label">
+              Staff to alert
+            </label>
+            <input id="inst-enq-staff" className="field" inputMode="tel" placeholder="98000 00000, +91 98000 00001" value={staff} onChange={(e) => setStaff(e.target.value)} />
+            <p className="mt-1 text-xs text-ink-2">Up to 5, separated by commas. Each gets “New enquiry: name, mobile, course, preference”.</p>
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="inst-enq-reply" className="field-label">
+              Reply to the visitor
+            </label>
+            <textarea
+              id="inst-enq-reply"
+              className="field min-h-20 resize-y"
+              maxLength={1000}
+              value={f.enquiryReply ?? ''}
+              onChange={(e) => setF({ ...f, enquiryReply: e.target.value })}
+            />
+            <p className="mt-1 text-xs text-ink-2">
+              {'{name}'}, {'{course}'} and {'{institute}'} are filled in. Leave it empty to alert staff only.
+            </p>
+          </div>
+        </div>
+      </fieldset>
       {save.isError ? (
         <Alert>{explain(save.error)}</Alert>
       ) : (

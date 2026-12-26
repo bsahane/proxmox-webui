@@ -10,6 +10,7 @@ import { formatDuration, isUp, useBulkPower, useMyFleet, useNow } from '@/lib/la
 import { plural } from '@/lib/updates';
 import { cn } from '@/lib/utils';
 import { explain } from '@/services/proxmox-api';
+import type { ExamGrade } from '@/types/proxmox';
 
 export interface FinishedExam {
   exam: ExamSession;
@@ -73,43 +74,7 @@ export function ExamDebrief({
           </section>
         )}
 
-        {gradeState === 'done' && grade && (
-          <section className="mt-6 overflow-hidden rounded-lg border border-night-line bg-night-2" aria-label="Auto-graded score">
-            <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-night-line px-4 py-4 sm:px-5">
-              <div>
-                <p className="data text-2xl font-semibold">
-                  {grade.score} / {grade.maxScore}
-                </p>
-                <p className="mt-0.5 text-xs text-night-ink-2">
-                  Pass mark: {grade.passScore}
-                  {savedAttempt?.rebuilt === false && ' · Not from a clean lab'}
-                </p>
-              </div>
-              <span className={cn('rounded-control border px-2.5 py-1 text-sm font-semibold', grade.passed ? 'border-ok/45 text-ok' : 'border-night-danger text-night-danger-ink')}>
-                {grade.passed ? 'Passed' : 'Did not pass'}
-              </span>
-            </div>
-            {Object.values(grade.machineNotes ?? {}).map((note) => (
-              <p key={note} className="border-b border-night-line bg-night-danger-soft px-4 py-2.5 text-sm text-night-danger-ink sm:px-5">
-                {note}
-              </p>
-            ))}
-            <ul className="divide-y divide-night-line">
-              {grade.checks.map((c, idx) => (
-                <li key={idx} className="flex items-start justify-between gap-4 px-4 py-2.5 text-sm sm:px-5">
-                  <span className="min-w-0">
-                    <span className="data text-xs text-night-ink-2">Task {c.task} · {c.machine}</span>
-                    <span className="block [overflow-wrap:anywhere]">{c.label}</span>
-                  </span>
-                  <span className={cn('data inline-flex shrink-0 items-center gap-1.5 text-xs font-medium', c.passed ? 'text-ok' : 'text-night-danger-ink')}>
-                    {c.passed ? <Check className="h-3.5 w-3.5" aria-hidden /> : <X className="h-3.5 w-3.5" aria-hidden />}
-                    {c.earned} / {c.points}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        {gradeState === 'done' && grade && <GradeResult grade={grade} rebuilt={savedAttempt?.rebuilt} className="mt-6" />}
 
         {listed && (
           <section className="mt-6 overflow-hidden rounded-lg border border-night-line bg-night-2" aria-label="Tasks">
@@ -160,7 +125,7 @@ export function ExamDebrief({
           <Button variant="primary" onClick={onAgain}>
             <RotateCw /> Practice again
           </Button>
-          <ShutDownLab pool={exam.pool} />
+          <ShutDownLab pool={exam.pool} checking={gradeState === 'queued' || gradeState === 'running'} />
           <Button variant="night-ghost" asChild>
             <Link to="/dashboard">
               <ArrowLeft aria-hidden /> Back to the lab
@@ -172,12 +137,55 @@ export function ExamDebrief({
   );
 }
 
-function ShutDownLab({ pool }: { pool: string | undefined }) {
+/** The auto-graded score and every check, passed or failed. Never the check commands. */
+function GradeResult({ grade, rebuilt, className }: { grade: ExamGrade; rebuilt?: boolean; className?: string }) {
+  return (
+    <section className={cn('overflow-hidden rounded-lg border border-night-line bg-night-2', className)} aria-label="Auto-graded score">
+      <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-night-line px-4 py-4 sm:px-5">
+        <div>
+          <p className="data text-2xl font-semibold">
+            {grade.score} / {grade.maxScore}
+          </p>
+          <p className="mt-0.5 text-xs text-night-ink-2">
+            Pass mark: {grade.passScore}
+            {rebuilt === false && ' · Not from a clean lab'}
+          </p>
+        </div>
+        <span className={cn('rounded-control border px-2.5 py-1 text-sm font-semibold', grade.passed ? 'border-ok/45 text-ok' : 'border-night-danger text-night-danger-ink')}>
+          {grade.passed ? 'Passed' : 'Did not pass'}
+        </span>
+      </div>
+      {Object.values(grade.machineNotes ?? {}).map((note) => (
+        <p key={note} className="border-b border-night-line bg-night-danger-soft px-4 py-2.5 text-sm text-night-danger-ink sm:px-5">
+          {note}
+        </p>
+      ))}
+      <ul className="divide-y divide-night-line">
+        {grade.checks.map((c, idx) => (
+          <li key={idx} className="flex items-start justify-between gap-4 px-4 py-2.5 text-sm sm:px-5">
+            <span className="min-w-0">
+              <span className="data text-xs text-night-ink-2">Task {c.task} · {c.machine}</span>
+              <span className="block [overflow-wrap:anywhere]">{c.label}</span>
+            </span>
+            <span className={cn('data inline-flex shrink-0 items-center gap-1.5 text-xs font-medium', c.passed ? 'text-ok' : 'text-night-danger-ink')}>
+              {c.passed ? <Check className="h-3.5 w-3.5" aria-hidden /> : <X className="h-3.5 w-3.5" aria-hidden />}
+              {c.earned} / {c.points}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function ShutDownLab({ pool, checking }: { pool: string | undefined; checking: boolean }) {
   const fleet = useMyFleet();
   const machines = pool ? (fleet.data?.machines ?? []).filter((m) => m.pool === pool) : [];
   const up = machines.filter(isUp);
   const bulk = useBulkPower(machines);
   const [confirm, setConfirm] = useState(false);
+  // The checks run on the restarted machines; shutting them down now would fail every check.
+  if (checking) return <p className="text-sm text-night-ink-2">You can shut the machines down once the checks have finished.</p>;
   if (!up.length && !bulk.isError) return null;
   return (
     <>
@@ -209,6 +217,7 @@ export function PastExams() {
   const exams = useMyExams();
   const now = useNow(60_000);
   const [all, setAll] = useState(false);
+  const [opened, setOpened] = useState<number | null>(null);
   const past = (exams.data ?? []).filter((a) => !attemptTime(a, now).live);
   if (!past.length) return null;
   return (
@@ -231,7 +240,21 @@ export function PastExams() {
               <p className="mt-0.5">
                 {formatDuration(attemptTime(a, now).usedSeconds)} of {formatDuration(a.minutes * 60)}
               </p>
+              {(a.grade_state === 'done' || a.grade_state === 'error') && a.grade && (
+                <Button size="sm" variant="night-ghost" className="mt-1" aria-expanded={opened === a.id} onClick={() => setOpened(opened === a.id ? null : a.id)}>
+                  {opened === a.id ? 'Hide result' : 'Show result'}
+                </Button>
+              )}
             </div>
+            {opened === a.id && a.grade && (
+              <div className="w-full basis-full pt-2">
+                {a.grade_state === 'done' ? (
+                  <GradeResult grade={a.grade} rebuilt={a.rebuilt} />
+                ) : (
+                  <p className="text-night-ink-2">{a.grade.error ?? 'This attempt couldn’t be auto-graded.'}</p>
+                )}
+              </div>
+            )}
           </li>
         ))}
       </ul>
