@@ -1,11 +1,12 @@
-import { Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, FileText, FlaskConical, Loader2, RotateCcw, Search, Send, Sparkles } from 'lucide-react';
+import { DoubtAttachmentPicker, DoubtMessageAttachment } from '@/components/doubt-attachment';
 import { MarkdownBody } from '@/components/notes';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading } from '@/components/ui/feedback';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { DOUBT_LABEL } from '@/lib/academy';
+import { DOUBT_LABEL, handleDoubtPaste } from '@/lib/academy';
 import { pushToast } from '@/lib/ui-store';
 import { formatDay, plural } from '@/lib/updates';
 import { cn } from '@/lib/utils';
@@ -18,6 +19,7 @@ type Filter = 'open' | 'answered' | 'resolved' | 'all';
 /** Student lab and note doubts, with AI-drafted step-by-step replies under the instructor's review. */
 export default function AdminDoubts() {
   const doubts = useQuery({ queryKey: ['admin-doubts'], queryFn: () => proxmoxApi.adminDoubts(), refetchInterval: 30_000 });
+  const threadAnchor = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState<Filter>('open');
   const [find, setFind] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -92,10 +94,24 @@ export default function AdminDoubts() {
         <div className="grid gap-6 lg:grid-cols-[20rem_minmax(0,1fr)] lg:items-start">
           <ul className={cn(panel, 'max-h-[72vh] divide-y divide-line overflow-y-auto')} aria-label="Doubts">
             {shown.map((d) => (
-              <DoubtListItem key={d.id} d={d} active={d.id === selectedId} onSelect={() => setSelectedId(d.id)} />
+              <DoubtListItem
+                key={d.id}
+                d={d}
+                active={d.id === selectedId}
+                onSelect={() => {
+                  setSelectedId(d.id);
+                  if (window.innerWidth < 1024) {
+                    requestAnimationFrame(() => {
+                      threadAnchor.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    });
+                  }
+                }}
+              />
             ))}
           </ul>
-          {selectedId !== null && <DoubtDetail key={selectedId} id={selectedId} />}
+          <div ref={threadAnchor} className="min-w-0 scroll-mt-16">
+            {selectedId !== null && <DoubtDetail key={selectedId} id={selectedId} />}
+          </div>
         </div>
       )}
     </div>
@@ -149,6 +165,9 @@ function DoubtDetail({ id }: { id: number }) {
   const qc = useQueryClient();
   const thread = useQuery({ queryKey: ['admin-doubt', id], queryFn: () => proxmoxApi.adminDoubtThread(id) });
   const [reply, setReply] = useState('');
+  const [attachment, setAttachment] = useState<string | null>(null);
+  const [pasteBusy, setPasteBusy] = useState(false);
+  const [pasteErr, setPasteErr] = useState<string | null>(null);
   const [seededDraft, setSeededDraft] = useState<string | null>(null);
 
   useEffect(() => {
@@ -164,9 +183,11 @@ function DoubtDetail({ id }: { id: number }) {
   };
 
   const send = useMutation({
-    mutationFn: () => proxmoxApi.replyAdminDoubt(id, reply),
+    mutationFn: () => proxmoxApi.replyAdminDoubt(id, reply, attachment),
     onSuccess: () => {
       setReply('');
+      setAttachment(null);
+      setPasteErr(null);
       pushToast({ title: 'Reply sent to student', tone: 'ok' });
       refresh();
     },
@@ -256,6 +277,9 @@ function DoubtDetail({ id }: { id: number }) {
             <Suspense fallback={<p className="whitespace-pre-wrap">{m.body}</p>}>
               <MarkdownBody text={m.body} />
             </Suspense>
+            {(m.attachment ?? m.attachment_data) && (
+              <DoubtMessageAttachment src={(m.attachment ?? m.attachment_data)!} />
+            )}
           </li>
         ))}
       </ol>
@@ -281,17 +305,19 @@ function DoubtDetail({ id }: { id: number }) {
           name="reply"
           className="field min-h-32 font-mono text-sm"
           maxLength={8000}
-          placeholder="Explain the root cause and the exact command or config file to check…"
+          placeholder="Explain the root cause and the exact command or config file to check (paste screenshots with Ctrl+V / ⌘V)…"
           value={reply}
           onChange={(e) => setReply(e.target.value)}
+          onPaste={(e) => handleDoubtPaste(e, setAttachment, setPasteBusy, setPasteErr)}
           required
         />
+        <DoubtAttachmentPicker value={attachment} onChange={setAttachment} busy={pasteBusy} error={pasteErr} />
         {(send.isError || draftAi.isError || toggleStatus.isError) && (
           <Alert>{explain(send.error ?? draftAi.error ?? toggleStatus.error)}</Alert>
         )}
         {t.draft_error && !draftAi.isError && <p className="text-xs text-warn-ink">Last AI draft attempt: {t.draft_error}</p>}
         <div className="flex items-center gap-2">
-          <Button type="submit" variant="primary" disabled={send.isPending || !reply.trim()}>
+          <Button type="submit" variant="primary" disabled={send.isPending || pasteBusy || !reply.trim()}>
             {send.isPending ? <Loader2 className="animate-spin" /> : <Send aria-hidden />}
             Send reply
           </Button>

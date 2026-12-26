@@ -68,8 +68,10 @@ import {
   deleteStudentPoints,
   ensureStudentPoints,
   getStudentPoints,
+  listDailyPointUsage,
   listPointLedger,
   pointsToSeconds,
+  renewStudentPoints,
   secondsToHours,
   secondsToPoints,
   setLabsQuota,
@@ -425,8 +427,12 @@ adminRouter.post('/students', requirePveAdmin, wrap(async (req, res) => {
 adminRouter.get('/students/:userid/points', canOwnerOrLab, wrap(async (req, res) => {
   const s = await findRosterStudent(res, req.params.userid);
   if (!s) return;
-  const [points, ledger] = await Promise.all([getStudentPoints(s.userid), listPointLedger(s.userid, 50)]);
-  res.json({ points, ledger });
+  const [points, ledger, dailyUsage] = await Promise.all([
+    getStudentPoints(s.userid),
+    listPointLedger(s.userid, 50),
+    listDailyPointUsage(s.userid, 30),
+  ]);
+  res.json({ points, ledger, dailyUsage });
 }));
 
 adminRouter.post('/students/points', requirePveAdmin, wrap(async (req, res) => {
@@ -472,12 +478,12 @@ adminRouter.post('/students/points', requirePveAdmin, wrap(async (req, res) => {
 }));
 
 adminRouter.patch('/students', requirePveAdmin, wrap(async (req, res) => {
-  const { userids, enable, expire, cohort } = req.body ?? {};
+  const { userids, enable, expire, cohort, renewPoints } = req.body ?? {};
   const change: { enable?: boolean; expire?: number; cohort?: string } = {};
   if (enable !== undefined) change.enable = enable === true;
   if (expire !== undefined) change.expire = expire;
   if (cohort !== undefined) change.cohort = cohort;
-  if (!Array.isArray(userids) || !userids.length || userids.length > MAX_IMPORT || !Object.keys(change).length) {
+  if (!Array.isArray(userids) || !userids.length || userids.length > MAX_IMPORT || (!Object.keys(change).length && renewPoints !== true)) {
     res.status(400).json({ message: 'Expected userids and at least one of enable, expire, cohort.' });
     return;
   }
@@ -485,13 +491,19 @@ adminRouter.patch('/students', requirePveAdmin, wrap(async (req, res) => {
     res.status(400).json({ message: 'Expiry must be a date or empty.' });
     return;
   }
+  if (renewPoints !== undefined && typeof renewPoints !== 'boolean') {
+    res.status(400).json({ message: 'renewPoints must be true or false.' });
+    return;
+  }
   if (cohort !== undefined && !(await listCohorts(pve(res))).some((c) => c.id === cohort)) {
     res.status(400).json({ message: 'Pick an existing cohort.' });
     return;
   }
 
+  const nowSec = Math.floor(Date.now() / 1000);
   const byId = new Map((await listStudents(pve(res))).map((s) => [s.userid, s]));
   const updated: string[] = [];
+  const renewTargets: string[] = [];
   const failed: { userid: string; error: string }[] = [];
   for (const id of userids.map(String)) {
     const s = byId.get(id);
@@ -500,15 +512,35 @@ adminRouter.patch('/students', requirePveAdmin, wrap(async (req, res) => {
       continue;
     }
     try {
-      await updateStudent(pve(res), s, change);
-      await updatePersonInDb(id, change);
+      if (Object.keys(change).length) {
+        await updateStudent(pve(res), s, change);
+        await updatePersonInDb(id, {
+          ...change,
+          ...(change.expire !== undefined && change.expire > nowSec ? { is_alumni: false } : {}),
+        });
+      }
       updated.push(id);
+      const prevExpire = Number(s.expire ?? 0);
+      const extendedFromExpired =
+        change.expire !== undefined && change.expire > nowSec && prevExpire > 0 && prevExpire <= nowSec;
+      if (renewPoints === true || (renewPoints !== false && extendedFromExpired)) {
+        renewTargets.push(id);
+      }
     } catch (e) {
       failed.push({ userid: id, error: pveError(e) });
     }
   }
-  await audit(res.locals.admin, 'student.update', null, { change, updated, failed });
-  res.json({ updated, failed });
+  if (renewTargets.length) {
+    await renewStudentPoints(renewTargets, res.locals.admin);
+    triggerPointsMeterNow();
+  }
+  await audit(res.locals.admin, 'student.update', null, {
+    change,
+    updated,
+    failed,
+    ...(renewTargets.length ? { renewedPoints: renewTargets } : {}),
+  });
+  res.json({ updated, failed, renewedPoints: renewTargets });
 }));
 
 adminRouter.post('/students/:userid/password', requirePveAdmin, wrap(async (req, res) => {

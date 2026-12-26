@@ -3,6 +3,7 @@ import { query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { resolveLabNetwork, type BlueprintSpec } from './blueprints.js';
 import { guestsByPool, tagged } from './labs.js';
+import { autoCompleteLessonsForObjectives, OBJECTIVE_SLUG_RE } from './learning.js';
 import { asNodeToken, getNode, getPrimaryNode, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
 import { notify } from './notify.js';
 import { pveError, waitTask, type Pve } from './proxmox.js';
@@ -21,6 +22,7 @@ export interface GradeCheck {
   task: number;
   machine: string;
   points: number;
+  objective?: string;
   label: string;
   script: string;
 }
@@ -31,6 +33,7 @@ export interface GradeCheckResult {
   points: number;
   earned: number;
   passed: boolean;
+  objective?: string;
   label: string;
 }
 
@@ -46,20 +49,34 @@ export interface ExamGrade {
 }
 
 const HEADER_RE = /^##\s+(\d+)\s+([A-Za-z0-9][A-Za-z0-9_-]{0,31})\s+(\d+)\s+(.+?)\s*$/;
+const PARAM_DIRECTIVE_RE = /^\s*#\s*@param\b(.*)$/;
+const PARAM_NAME_RE = /^[A-Z][A-Z0-9_]{0,31}$/;
+const PARAM_VALUE_RE = /^[A-Za-z0-9._:/@-]{1,64}$/;
 const MAX_STDIN_BYTES = 60 * 1024; // Proxmox caps agent/exec input-data at 64 KiB
 const PASS_RATIO = 0.7; // 210 / 300 on standard Red Hat exams
 const MAX_CONCURRENT_GRADES = 5;
 const GRADE_WINDOW_MINUTES = 30;
 
-/* ── Pure parser, script builder & output parser (unit-tested) ────────── */
+/* ── Pure parser, parameterized templates, script builder & output parser ─ */
 
-export function parseChecks(raw: string | null | undefined): { checks: GradeCheck[]; maxScore: number } | { error: string; line: number } {
+export function parseChecks(
+  raw: string | null | undefined,
+): { checks: GradeCheck[]; maxScore: number; paramsSpec: Record<string, string[]> } | { error: string; line: number } {
   const src = typeof raw === 'string' ? raw : '';
-  if (!src.trim()) return { checks: [], maxScore: 0 };
+  if (!src.trim()) return { checks: [], maxScore: 0, paramsSpec: {} };
 
   const lines = src.split(/\r?\n/);
   const checks: GradeCheck[] = [];
-  let cur: { headerLine: number; task: number; machine: string; points: number; label: string; body: string[] } | null = null;
+  const paramsSpec: Record<string, string[]> = {};
+  let cur: {
+    headerLine: number;
+    task: number;
+    machine: string;
+    points: number;
+    objective?: string;
+    label: string;
+    body: string[];
+  } | null = null;
 
   const flush = (): { error: string; line: number } | null => {
     if (!cur) return null;
@@ -70,6 +87,7 @@ export function parseChecks(raw: string | null | undefined): { checks: GradeChec
       task: cur.task,
       machine: cur.machine,
       points: cur.points,
+      ...(cur.objective ? { objective: cur.objective } : {}),
       label: cur.label,
       script: cur.body.join('\n').trim(),
     });
@@ -85,20 +103,53 @@ export function parseChecks(raw: string | null | undefined): { checks: GradeChec
       if (err) return err;
       const m = line.match(HEADER_RE);
       if (!m) {
-        return { error: 'Header must look like "## <task> <machine> <points> <label>".', line: lineNo };
+        return { error: 'Header must look like "## <task> <machine> <points> [objective] <label>".', line: lineNo };
       }
       const task = Number(m[1]);
       const machine = m[2];
       const points = Number(m[3]);
-      const label = m[4].trim();
+      let rest = m[4].trim();
+      let objective: string | undefined;
+      if (rest.startsWith('[')) {
+        const tagMatch = rest.match(/^\[([^\]]*)\]\s*(.*)$/);
+        if (!tagMatch || !OBJECTIVE_SLUG_RE.test(tagMatch[1]) || !tagMatch[2].trim()) {
+          return {
+            error: 'Objective tag must look like "[objective-slug]" followed by the check label.',
+            line: lineNo,
+          };
+        }
+        objective = tagMatch[1];
+        rest = tagMatch[2].trim();
+      }
+      const label = rest;
       if (task < 1 || task > 200) return { error: 'Task number must be between 1 and 200.', line: lineNo };
       if (points < 1 || points > 300) return { error: 'Points must be between 1 and 300.', line: lineNo };
       if (label.length > 200) return { error: 'Keep the check label under 200 characters.', line: lineNo };
-      cur = { headerLine: lineNo, task, machine, points, label, body: [] };
+      cur = { headerLine: lineNo, task, machine, points, objective, label, body: [] };
       continue;
     }
 
     if (!cur) {
+      const pm = line.match(PARAM_DIRECTIVE_RE);
+      if (pm) {
+        const tokens = pm[1].trim().split(/\s+/).filter(Boolean);
+        if (tokens.length !== 2 || !PARAM_NAME_RE.test(tokens[0])) {
+          return { error: 'Parameter directive must look like "# @param NAME val1|val2".', line: lineNo };
+        }
+        const [name, rawChoices] = tokens;
+        if (Object.hasOwn(paramsSpec, name)) {
+          return { error: `Duplicate @param "${name}".`, line: lineNo };
+        }
+        const choices = rawChoices.split('|').map((v) => v.trim());
+        if (!choices.length || choices.length > 32 || choices.some((v) => !PARAM_VALUE_RE.test(v))) {
+          return {
+            error: `Values for @param ${name} must be 1–32 pipe-separated safe tokens (letters, digits, . _ : / @ -).`,
+            line: lineNo,
+          };
+        }
+        paramsSpec[name] = choices;
+        continue;
+      }
       if (!line.trim() || line.trim().startsWith('#')) continue;
       return { error: 'Expected a "## <task> <machine> <points> <label>" header before commands.', line: lineNo };
     }
@@ -107,10 +158,36 @@ export function parseChecks(raw: string | null | undefined): { checks: GradeChec
 
   const err = flush();
   if (err) return err;
-  if (!checks.length) return { checks: [], maxScore: 0 };
+  if (!checks.length) return { checks: [], maxScore: 0, paramsSpec };
 
   const maxScore = checks.reduce((sum, c) => sum + c.points, 0);
-  return { checks, maxScore };
+  return { checks, maxScore, paramsSpec };
+}
+
+/** Pick one value per `# @param NAME val1|val2|...` definition for a newly started exam attempt. */
+export function chooseAttemptParams(
+  paramsSpec: Record<string, string[]>,
+  rng: () => number = Math.random,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, choices] of Object.entries(paramsSpec)) {
+    if (!Array.isArray(choices) || !choices.length) continue;
+    const r = rng();
+    const idx = Math.min(choices.length - 1, Math.max(0, Math.floor((Number.isFinite(r) ? r : 0) * choices.length)));
+    out[name] = choices[idx];
+  }
+  return out;
+}
+
+/** Substitute `{{NAME}}` placeholders in a question paper's Markdown with the attempt's chosen parameters. */
+export function applyTemplateParams(
+  markdown: string,
+  params: Record<string, string> | null | undefined,
+): string {
+  if (!params) return markdown;
+  return String(markdown ?? '').replace(/\{\{([A-Z][A-Z0-9_]{0,31})\}\}/g, (full, key: string) =>
+    Object.hasOwn(params, key) ? String(params[key]) : full,
+  );
 }
 
 /**
@@ -122,6 +199,7 @@ export function buildMachineScript(
   machineChecks: Pick<GradeCheck, 'index' | 'script'>[],
   ips: Record<string, string>,
   nonce: string,
+  params?: Record<string, string> | null,
 ): string {
   if (!/^[A-Za-z0-9_-]{6,40}$/.test(nonce)) throw new Error('Invalid grading nonce.');
   const parts: string[] = [
@@ -133,6 +211,13 @@ export function buildMachineScript(
     const safeVar = host.replace(/[^A-Za-z0-9_]/g, '_');
     const safeIp = ip.replace(/[^0-9A-Fa-f.:]/g, '');
     parts.push(`export EL_IP_${safeVar}='${safeIp}'`);
+  }
+  if (params) {
+    for (const [key, val] of Object.entries(params)) {
+      if (!PARAM_NAME_RE.test(key) || typeof val !== 'string') continue;
+      const safeVal = val.replace(/[^A-Za-z0-9._:/@-]/g, '');
+      parts.push(`export EL_PARAM_${key}='${safeVal}'`);
+    }
   }
 
   for (const c of machineChecks) {
@@ -373,7 +458,7 @@ export async function regradeAttempt(attemptId: number): Promise<{ ok: true } | 
 async function gradeOneAttempt(attemptId: number): Promise<void> {
   const row = (
     await query(
-      `SELECT a.id, a.userid, a.pool, a.course, a.paper, a.agent_ok, n.title AS note_title, n.checks
+      `SELECT a.id, a.userid, a.pool, a.course, a.paper, a.agent_ok, a.params, n.title AS note_title, n.checks
        FROM exam_attempts a JOIN notes n ON n.id = a.note_id
        WHERE a.id = $1`,
       [attemptId],
@@ -448,7 +533,11 @@ async function gradeOneAttempt(attemptId: number): Promise<void> {
       }
 
       const nonce = randomBytes(8).toString('hex');
-      const script = buildMachineScript(mChecks, ips, nonce);
+      const attemptParams =
+        row.params && typeof row.params === 'object' && !Array.isArray(row.params)
+          ? (row.params as Record<string, string>)
+          : null;
+      const script = buildMachineScript(mChecks, ips, nonce, attemptParams);
       try {
         const stdout = await execViaAgent(api, pveNode, guest.vmid, script);
         const map = stdout !== null ? parseMachineOutput(stdout, mChecks.map((c) => c.index), nonce) : null;
@@ -476,6 +565,7 @@ async function gradeOneAttempt(attemptId: number): Promise<void> {
       points: c.points,
       earned: passed ? c.points : 0,
       passed,
+      ...(c.objective ? { objective: c.objective } : {}),
       label: c.label,
     };
   });
@@ -491,6 +581,13 @@ async function gradeOneAttempt(attemptId: number): Promise<void> {
     machineNotes,
   };
   await query(`UPDATE exam_attempts SET grade_state = 'done', grade = $2 WHERE id = $1`, [attemptId, grade]);
+
+  const passedObjectives = results.filter((r) => r.passed && r.objective).map((r) => r.objective!);
+  if (passedObjectives.length) {
+    await autoCompleteLessonsForObjectives(String(row.userid), passedObjectives).catch((e) =>
+      logger.warn(`Auto-completing lessons after exam ${attemptId} failed: ${(e as Error).message}`),
+    );
+  }
 
   const examLabel = [row.course, row.paper || row.note_title].filter(Boolean).join(' — ') || 'Practice exam';
   const verdict = grade.passed ? 'Passed' : 'Below pass mark';

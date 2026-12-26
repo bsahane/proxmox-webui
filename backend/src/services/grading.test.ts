@@ -29,7 +29,7 @@ test('parseChecks: parses all 27 checks and 300 points of rhcsa-practice-1.check
 });
 
 test('parseChecks: reports exact line number on malformed headers or empty check bodies', () => {
-  assert.deepEqual(parseChecks('   \n  '), { checks: [], maxScore: 0 });
+  assert.deepEqual(parseChecks('   \n  '), { checks: [], maxScore: 0, paramsSpec: {} });
   const beforeHeader = parseChecks('echo stray\n## 1 node1 10 Title\ntrue');
   assert.ok('error' in beforeHeader && beforeHeader.line === 1);
 

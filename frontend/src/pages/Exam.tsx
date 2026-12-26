@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { flushSync } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -19,7 +19,9 @@ import {
   RefreshCw,
   Search,
   Server,
+  Target,
   Timer,
+  Zap,
 } from 'lucide-react';
 import { BrandMark } from '@/components/brand-mark';
 import { ConsoleViewport, ConsoleZoomControls } from '@/components/console-viewport';
@@ -28,10 +30,11 @@ import { Masthead } from '@/components/masthead';
 import { ActionError, ConfirmDialog, CopyBadge, MachineActions, MachineStatus, StatusDot } from '@/components/machine';
 import { DockedNotes, NotesToggle } from '@/components/notes';
 import { countMarks, examProgress, hm, saveExam, useExamSession, useMyExams, type ExamSession } from '@/lib/exam';
-import { localDeadline, parseTasks } from '@/lib/exam-tasks';
+import { applyAttemptParams, localDeadline, parseTasks } from '@/lib/exam-tasks';
 import { notesForPool, useNoteBody, useNotes } from '@/lib/notes';
 import { ThemeMenu } from '@/components/theme-menu';
 import { Button } from '@/components/ui/button';
+import { Meter } from '@/components/ui/meter';
 import { RollingDigits } from '@/components/ui/rolling-value';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { EXAM_SELECT_MACHINE_EVENT, openCommandPalette, pushToast, usePageTitle } from '@/lib/ui-store';
@@ -49,6 +52,7 @@ import {
   useLabNetworks,
   useMachineAction,
   useMyFleet,
+  useMyToday,
   useNow,
 } from '@/lib/lab';
 import { APP_NAME, cn } from '@/lib/utils';
@@ -121,7 +125,10 @@ export default function Exam() {
 function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; endedId: number | undefined }) {
   usePageTitle('Exam mode');
   const qc = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const drillMode = searchParams.get('drill') === '1' || searchParams.get('drill') === 'true';
   const fleet = useMyFleet();
+  const today = useMyToday();
   const [minutes, setMinutes] = useState(180);
   const [bootAll, setBootAll] = useState(true);
   const [rebuildFirst, setRebuildFirst] = useState(true);
@@ -129,6 +136,7 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
   const [launching, setLaunching] = useState(false);
   const [launchErr, setLaunchErr] = useState<string | null>(null);
   const [startErr, setStartErr] = useState<string | null>(null);
+  const [drillSeeded, setDrillSeeded] = useState(false);
 
   const all = fleet.data?.machines ?? [];
   const studentLabs = fleet.data?.labs ?? [];
@@ -147,9 +155,38 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
   };
   const list = pool === null ? [] : all.filter((m) => poolOf(m) === pool);
   const notes = useNotes();
-  const papers = notesForPool(notes, pool ?? undefined).filter((n) => n.kind === 'paper');
+  const papers = useMemo(() => {
+    const raw = notesForPool(notes, pool ?? undefined).filter((n) => n.kind === 'paper');
+    if (!drillMode) return raw;
+    return [...raw].sort((a, b) => Number(Boolean(b.is_drill)) - Number(Boolean(a.is_drill)));
+  }, [notes, pool, drillMode]);
   const [paperId, setPaperId] = useState<number | null>(null);
   const paper = papers.find((n) => n.id === paperId) ?? papers[0];
+
+  const choosePaper = (id: number) => {
+    setPaperId(id);
+    const chosen = papers.find((n) => n.id === id);
+    if (chosen?.is_drill) {
+      setMinutes(chosen.drill_minutes ?? 15);
+    }
+  };
+
+  useEffect(() => {
+    if (drillSeeded || !papers.length) return;
+    if (drillMode) {
+      const firstDrill = papers.find((n) => n.is_drill);
+      if (firstDrill) {
+        setPaperId(firstDrill.id);
+        setMinutes(firstDrill.drill_minutes ?? 15);
+      } else {
+        setMinutes(15);
+      }
+      setDrillSeeded(true);
+    } else if (papers[0]?.is_drill && paperId === null) {
+      setMinutes(papers[0].drill_minutes ?? 15);
+      setDrillSeeded(true);
+    }
+  }, [drillMode, drillSeeded, papers, paperId]);
   const networks = useLabNetworks(list.length ? list : undefined);
   const net = pool ? networks.data?.[pool] : undefined;
 
@@ -237,6 +274,7 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
         pool,
         paperId: paper?.id,
         attemptId: started?.id,
+        params: started?.params ?? null,
       });
     } catch (err) {
       setStartErr(explain(err));
@@ -279,6 +317,7 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
                   minutes: elsewhere.minutes,
                   pool: elsewhere.pool,
                   attemptId: elsewhere.id,
+                  params: elsewhere.params ?? null,
                   paperId: notesForPool(notes, elsewhere.pool).find((n) => n.title === elsewhere.paper)?.id,
                   marks: elsewhere.marks ?? undefined,
                   resumed: { tasksTotal: elsewhere.tasks_total, tasksDone: elsewhere.tasks_done, tasksReview: elsewhere.tasks_review },
@@ -287,6 +326,94 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
             >
               Continue here
             </Button>
+          </section>
+        )}
+
+        {isStudent && (today.data?.readiness.objectives.length ?? 0) > 0 && (
+          <section className="mt-6 rounded-lg border border-night-line bg-night-2 p-4 sm:p-5" aria-label="Exam readiness by objective">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                <Target className="h-4 w-4 text-night-accent" aria-hidden /> Exam Readiness by Objective
+              </h2>
+              {today.data!.readiness.readinessPct !== null && (
+                <span className="data inline-flex items-baseline gap-1.5">
+                  <strong
+                    className={cn(
+                      'text-lg font-semibold',
+                      today.data!.readiness.readinessPct >= 70 ? 'text-ok' : 'text-warn',
+                    )}
+                  >
+                    {today.data!.readiness.readinessPct}%
+                  </strong>
+                  {today.data!.readiness.trendDelta !== null && today.data!.readiness.trendDelta !== 0 && (
+                    <span
+                      className={cn(
+                        'text-xs font-medium',
+                        today.data!.readiness.trendDelta > 0 ? 'text-ok' : 'text-warn',
+                      )}
+                    >
+                      {today.data!.readiness.trendDelta > 0
+                        ? `+${today.data!.readiness.trendDelta}%`
+                        : `${today.data!.readiness.trendDelta}%`}
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+            <ul className="mt-3 space-y-2 text-xs">
+              {today.data!.readiness.objectives.map((o) => (
+                <li key={o.objective} className="grid grid-cols-[7.5rem_1fr_auto] items-center gap-2.5 sm:grid-cols-[9.5rem_1fr_auto]">
+                  <span className="data truncate font-medium text-night-ink" title={o.objective}>
+                    {o.objective}
+                  </span>
+                  <Meter value={o.masteryPct / 100} tone={o.masteryPct >= 70 ? 'ok' : 'warn'} />
+                  <span className="data w-20 text-right text-night-ink-2">
+                    {o.masteryPct}% ({o.passed}/{o.total})
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {today.data!.readiness.weakObjectives.length > 0 && (
+              <div className="mt-3.5 border-t border-night-line pt-3 text-xs">
+                <p className="font-medium text-warn">
+                  Focus areas (&lt; 70%):{' '}
+                  <span className="data font-normal text-night-ink">
+                    {today.data!.readiness.weakObjectives.map((w) => w.objective).join(', ')}
+                  </span>
+                </p>
+                {papers.some((p) =>
+                  today.data!.readiness.weakObjectives.some(
+                    (w) => p.objective_tag === w.objective || w.notes.some((wn) => wn.id === p.id),
+                  ),
+                ) && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {papers
+                      .filter((p) =>
+                        today.data!.readiness.weakObjectives.some(
+                          (w) => p.objective_tag === w.objective || w.notes.some((wn) => wn.id === p.id),
+                        ),
+                      )
+                      .map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => choosePaper(p.id)}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-control border px-2 py-1 text-xs font-medium transition-colors',
+                            paper?.id === p.id
+                              ? 'border-night-accent bg-night-3 text-night-ink'
+                              : 'border-night-line bg-night text-night-ink-2 hover:bg-night-3 hover:text-night-ink',
+                          )}
+                        >
+                          <Zap className="h-3 w-3 text-night-accent" aria-hidden />
+                          {p.title}
+                          {p.is_drill && ` · ${p.drill_minutes ?? 15}m`}
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         )}
 
@@ -368,19 +495,60 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
 
           {paper && (
             <div className="mt-4 border-t border-night-line pt-4">
-              <h2 id="paper" className="text-sm font-semibold">
-                Question paper
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="paper" className="text-sm font-semibold">
+                  Question paper
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {paper.is_drill && (
+                    <span className="inline-flex items-center gap-1 rounded-control border border-night-accent bg-night-3 px-2 py-0.5 text-xs font-medium text-night-ink">
+                      <Zap className="h-3 w-3 text-night-accent" aria-hidden />
+                      Mini-drill · {paper.drill_minutes ?? 15}m
+                    </span>
+                  )}
+                  {paper.objective_tag && (
+                    <span className="data rounded-control border border-night-line bg-night px-2 py-0.5 text-xs text-night-ink-2">
+                      {paper.objective_tag}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {papers.some((n) => n.is_drill) && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Quick mini-drills">
+                  {papers
+                    .filter((n) => n.is_drill)
+                    .map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => choosePaper(n.id)}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 text-xs font-medium transition-colors',
+                          paper.id === n.id
+                            ? 'border-night-accent bg-night-3 text-night-ink'
+                            : 'border-night-line bg-night text-night-ink-2 hover:bg-night-3 hover:text-night-ink',
+                        )}
+                      >
+                        <Zap className="h-3 w-3 text-night-accent" aria-hidden />
+                        <span>{n.title}</span>
+                        <span className="data text-night-ink-2">· Mini-drill · {n.drill_minutes ?? 15}m</span>
+                      </button>
+                    ))}
+                </div>
+              )}
+
               {papers.length > 1 ? (
                 <select
                   aria-labelledby="paper"
                   value={paper.id}
-                  onChange={(e) => setPaperId(Number(e.target.value))}
+                  onChange={(e) => choosePaper(Number(e.target.value))}
                   className="mt-2.5 h-10 w-full rounded-md border border-night-line bg-night px-3 text-sm text-night-ink focus:border-night-accent focus:outline-none"
                 >
                   {papers.map((n) => (
                     <option key={n.id} value={n.id}>
                       {n.title}
+                      {n.is_drill ? ` (Mini-drill · ${n.drill_minutes ?? 15}m)` : ''}
                     </option>
                   ))}
                 </select>
@@ -389,7 +557,7 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
               )}
               <p className="mt-1.5 text-sm text-night-ink-2">
                 {paper.gradable
-                  ? 'Auto-graded paper: when you finish, your lab machines reboot and check your work out of 300.'
+                  ? 'Auto-graded paper: when you finish, your lab machines reboot and check your work.'
                   : 'It opens beside the console. Mark each task done, or flag it to come back to.'}
               </p>
             </div>
@@ -492,28 +660,37 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
                     </div>
                   )}
 
-                  <Button
-                    variant="primary"
-                    className="w-full sm:w-auto"
-                    disabled={labBusy || outOfPoints || labCapExhausted}
-                    title={
-                      outOfPoints
-                        ? '0 points remaining — ask your instructor to add points'
-                        : labCapExhausted
-                          ? 'This lab has reached its allocated point limit'
-                          : undefined
-                    }
-                    onClick={launchAssigned}
-                  >
-                    {labBusy ? <Loader2 className="animate-spin" /> : <Play />}
-                    {selectedLab.status === 'waiting_for_node'
-                      ? 'Waking server…'
-                      : selectedLab.status === 'provisioning' || launching
-                        ? 'Launching…'
-                        : selectedLab.status === 'failed'
-                          ? 'Retry launch'
-                          : 'Launch lab machines'}
-                  </Button>
+                  <div className="space-y-1.5">
+                    <Button
+                      variant="primary"
+                      className="w-full sm:w-auto"
+                      disabled={labBusy || outOfPoints || labCapExhausted}
+                      title={
+                        outOfPoints
+                          ? '0 points remaining — ask your instructor to add points'
+                          : labCapExhausted
+                            ? 'This lab has reached its allocated point limit'
+                            : undefined
+                      }
+                      onClick={launchAssigned}
+                    >
+                      {labBusy ? <Loader2 className="animate-spin" /> : <Play />}
+                      {selectedLab.status === 'waiting_for_node'
+                        ? 'Starting server…'
+                        : selectedLab.status === 'provisioning' || launching
+                          ? 'Launching…'
+                          : selectedLab.status === 'failed'
+                            ? 'Retry launch'
+                            : 'Launch lab machines'}
+                    </Button>
+                    {(outOfPoints || labCapExhausted) && (
+                      <p className="text-xs text-warn">
+                        {outOfPoints
+                          ? '0 points remaining — ask your instructor to add points.'
+                          : 'This lab has used all the points set aside for it.'}
+                      </p>
+                    )}
+                  </div>
                 </>
               )}
             </div>
@@ -665,15 +842,21 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedEx
   const notes = allNotes.filter((n) => (exam.pool === undefined ? list.some((m) => n.pools.includes(poolOf(m))) : n.pools.includes(exam.pool)));
   const papers = notes.filter((n) => n.kind === 'paper');
   const paper = papers.find((n) => n.id === exam.paperId) ?? papers[0];
-  const body = useNoteBody(paper).data;
+
+  // The server's deadline is the one that counts: follow it if this device's clock drifts or the session was restored.
+  const myExams = useMyExams();
+  const saved = exam.attemptId ? myExams.data?.find((a) => a.id === exam.attemptId) : undefined;
+  const attemptParams = saved?.params ?? exam.params ?? null;
+  const rawBody = useNoteBody(paper, exam.attemptId).data;
+  const body = useMemo(
+    () => (rawBody !== undefined ? applyAttemptParams(rawBody, attemptParams) : undefined),
+    [rawBody, attemptParams],
+  );
   const tasks = useMemo(() => (body ? parseTasks(body) : []), [body]);
   const { done } = countMarks(exam.marks, tasks.length);
   const finish = useCallback(() => onEnd({ exam, endedAt: Date.now(), tasks }), [onEnd, exam, tasks]);
   const gradable = Boolean(paper?.gradable);
 
-  // The server's deadline is the one that counts: follow it if this device's clock drifts or the session was restored.
-  const myExams = useMyExams();
-  const saved = exam.attemptId ? myExams.data?.find((a) => a.id === exam.attemptId) : undefined;
   const serverEndsAt = saved ? localDeadline(saved.ends_at, saved.server_now, myExams.dataUpdatedAt) : undefined;
   useEffect(() => {
     if (serverEndsAt !== undefined && Math.abs(serverEndsAt - exam.endsAt) > 2000) saveExam({ ...exam, endsAt: serverEndsAt });
@@ -747,7 +930,13 @@ function ExamRunning({ exam, onEnd }: { exam: ExamSession; onEnd: (r: FinishedEx
   const notesOpen = notesChoice ?? (paper !== undefined && window.matchMedia('(min-width: 1024px)').matches);
   const marks = exam.marks;
   const paperNo = paper?.id;
-  const tracker = useMemo(() => (paperNo === undefined ? undefined : { noteId: paperNo, tasks, marks }), [paperNo, tasks, marks]);
+  const tracker = useMemo(
+    () =>
+      paperNo === undefined
+        ? undefined
+        : { noteId: paperNo, tasks, marks, attemptId: exam.attemptId, params: attemptParams },
+    [paperNo, tasks, marks, exam.attemptId, attemptParams],
+  );
   const tabsRef = useRef<HTMLDivElement>(null);
   const vvh = useVisualViewportHeight();
 

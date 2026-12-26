@@ -42,3 +42,20 @@ export function localDeadline(serverEndsAt: string, serverNow: string | undefine
   const now = serverNow ? Date.parse(serverNow) : NaN;
   return Number.isFinite(now) ? ends - (now - receivedAt) : ends;
 }
+
+/**
+ * Substitute `{{NAME}}` tokens in a question paper's Markdown with the student's assigned attempt parameters.
+ * Unknown or lowercase tokens stay untouched so unrelated brace syntax in code blocks is never mangled.
+ */
+export function applyAttemptParams(
+  markdown: string,
+  params: Record<string, string> | null | undefined,
+): string {
+  const text = String(markdown ?? '');
+  if (!params) return text;
+  return text.replace(/\{\{([A-Z][A-Z0-9_]{0,31})\}\}/g, (full, key: string) =>
+    Object.prototype.hasOwnProperty.call(params, key) && params[key] !== undefined && params[key] !== null
+      ? String(params[key])
+      : full,
+  );
+}

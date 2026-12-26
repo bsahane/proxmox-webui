@@ -210,6 +210,16 @@ With owner decisions D3 (hide fees by default until `show_fee` is toggled on per
 
 Next from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): **Phase 3 (Student success)** — Student **Today** home, structured learning path (modules → lessons with notes, labs, recordings & homework), objective-tagged exam readiness engine & mini-drills, mobile console key row & paste helper, and alumni access; OR **Phase 4 (Money)** — Razorpay/UPI online fee links, GST/FY PDF invoices, refunds/write-offs, revenue reports & CSV/Tally export, and daily owner WhatsApp digest.
 
+### 5.13 Improvement plan, Phase 3: student success, readiness engine, mobile console keys & alumni access (built 2026-12-26)
+
+With owner decisions D9 (automatic 7-day & 1-day expiry warnings + RHLS-style reset of unused points on renewal) and unified WhatsApp OTP password reset for students + alumni sign-in:
+
+- **Migration `005_student_success.sql`:** `class_sessions.recording_url`, `course_lessons`, `student_lesson_progress`, `notes.(is_drill, drill_minutes, objective_tag)`, `exam_attempts.params`, `point_daily_usage`, `people.(password_hash, is_alumni)`, `student_password_resets`, and `doubt_messages.attachment_data`.
+- **Today home, learning path & readiness (`services/learning.ts`, `services/grading.ts`, `Dashboard.tsx`, `MyCourse.tsx`, `Exam.tsx`):** `/api/me/today` card (next class & recordings, homework lessons, per-objective mastery & weak areas, practice streak, answered doubts, fee due), `[objective]` check tags across `rhcsa-practice-1.checks`, parameterized `# @param` variants & `rhcsa-selinux-drill`, unbiased surveys, screenshot paste/upload on doubts, printable A4 resume preview, and Exam Centre readiness + Red Hat ID prefill.
+- **Mobile console, daily usage, expiry warnings & alumni (`Console.tsx`, `lib/console-keys.ts`, `services/points.ts`, `services/auth.ts`):** touch special-key strip (`Ctrl`/`Alt` latch, `Esc`, `Tab`, `Ctrl+C`, arrows, `Ctrl+Alt+Del`), *"Type text"* VNC/xterm paste helper, mobile Notes drawer while running, per-lab daily usage ledger, RHLS points reset on renewal, 7-day & 1-day expiry warnings, and unified student WhatsApp OTP reset + **Skynet Alumni Hub**.
+
+Next from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): **Phase 4 (Money)** — online fee payment links & webhook auto-receipts (Razorpay/UPI), GST-ready PDF invoices with FY series (`SKY/26-27/0001`), refunds/write-offs/scholarships/coupons, certificate gates, collections/forecast/ageing reports + CSV/Tally export, infra cost per student, and the 9 PM daily owner WhatsApp digest.
+
 ---
 
 ## 6. Not in this plan (don't start without the user)

@@ -6,7 +6,7 @@ import { AxiosError } from 'axios';
 import { Check, Coins, Copy, Download, KeyRound, Loader2, MessageCircle, Phone, Plus, Search, Trash2, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
-import { PointsLedger } from '@/components/points-history';
+import { PointsActivityPanel } from '@/components/points-history';
 import { ComposeWhatsApp, type ComposeStart } from '@/components/whatsapp-compose';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatPoints, POINTS_PER_HOUR, useHasPveAdmin, useHasRole, usePublicSettings } from '@/lib/lab';
@@ -501,12 +501,20 @@ function BulkBar({
 }) {
   const qc = useQueryClient();
   const [expiry, setExpiry] = useState('');
+  const [renewPoints, setRenewPoints] = useState(false);
   const [target, setTarget] = useState('');
   const [message, setMessage] = useState<ComposeStart | null>(null);
   const run = useMutation({
-    mutationFn: (change: { enable?: boolean; expire?: number; cohort?: string }) => proxmoxApi.updateStudents(userids, change),
+    mutationFn: (change: { enable?: boolean; expire?: number; cohort?: string; renewPoints?: boolean }) =>
+      proxmoxApi.updateStudents(userids, change),
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['students'] });
+      if ((r.renewedPoints?.length ?? 0) > 0) {
+        pushToast({
+          title: `Points reset for ${plural(r.renewedPoints!.length, 'student')}`,
+          tone: 'ok',
+        });
+      }
       if (!r.failed.length) onDone();
     },
   });
@@ -541,12 +549,25 @@ function BulkBar({
       <ComposeWhatsApp start={message} onClose={() => setMessage(null)} onSent={onDone} />
       {hasPveAdmin && (
         <>
-          <span className="flex items-center gap-1">
+          <span className="flex flex-wrap items-center gap-1.5">
             <label htmlFor="bulk-expiry" className="sr-only">
               Expiry date
             </label>
             <input id="bulk-expiry" type="date" className="field h-8 w-auto py-0" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
-            <Button size="sm" disabled={run.isPending} onClick={() => run.mutate({ expire: expireFromDate(expiry) })}>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-xs text-ink-2">
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5"
+                checked={renewPoints}
+                onChange={(e) => setRenewPoints(e.target.checked)}
+              />
+              Reset unused points to fresh term allocation
+            </label>
+            <Button
+              size="sm"
+              disabled={run.isPending}
+              onClick={() => run.mutate({ expire: expireFromDate(expiry), renewPoints })}
+            >
               {expiry ? 'Set expiry' : 'Never expire'}
             </Button>
           </span>
@@ -1396,10 +1417,14 @@ function ManageStudentPoints({ s }: { s: Student }) {
           </div>
         </form>
 
-        {detail.data && detail.data.ledger.length > 0 && (
+        {detail.data && (detail.data.ledger.length > 0 || (detail.data.dailyUsage?.length ?? 0) > 0) && (
           <div>
-            <h3 className="mb-2 text-sm font-medium">Recent changes</h3>
-            <PointsLedger entries={detail.data.ledger} className="max-h-44" />
+            <h3 className="mb-2 text-sm font-medium">Points activity</h3>
+            <PointsActivityPanel
+              ledger={detail.data.ledger}
+              dailyUsage={detail.data.dailyUsage}
+              maxHeightClass="max-h-48"
+            />
           </div>
         )}
       </div>

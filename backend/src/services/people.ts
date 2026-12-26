@@ -24,6 +24,7 @@ import { normalizePhone, saveContacts } from './whatsapp.js';
 
 export interface RosterStudent extends Student {
   has_pve_account: boolean;
+  is_alumni?: boolean;
   phone: string | null;
 }
 
@@ -48,6 +49,8 @@ interface PersonRow {
   enabled: boolean;
   expire: string | number;
   has_pve_account: boolean;
+  is_alumni?: boolean;
+  password_hash?: string | null;
 }
 
 function rowToStudent(r: PersonRow): RosterStudent {
@@ -63,6 +66,7 @@ function rowToStudent(r: PersonRow): RosterStudent {
     cohort: r.cohort ?? '',
     groups: r.cohort ? [COHORT_PREFIX + r.cohort] : [],
     has_pve_account: Boolean(r.has_pve_account),
+    ...(r.is_alumni !== undefined ? { is_alumni: Boolean(r.is_alumni) } : {}),
   };
 }
 
@@ -254,12 +258,77 @@ export async function listRosterStudents(pveApiOrNull?: Pve | null): Promise<Ros
 export async function getPerson(userid: string): Promise<RosterStudent | null> {
   const r: PersonRow | undefined = (
     await query(
-      `SELECT userid, username, firstname, lastname, email, phone, cohort, enabled, expire, has_pve_account
+      `SELECT userid, username, firstname, lastname, email, phone, cohort, enabled, expire, has_pve_account, is_alumni
        FROM people WHERE userid = $1`,
       [userid],
     )
   ).rows[0];
   return r ? rowToStudent(r) : null;
+}
+
+export interface PersonAuthRecord {
+  userid: string;
+  username: string;
+  firstname: string;
+  lastname: string;
+  phone: string | null;
+  cohort: string;
+  enabled: boolean;
+  expire: number;
+  has_pve_account: boolean;
+  is_alumni: boolean;
+  password_hash: string | null;
+}
+
+export async function getPersonAuth(userid: string): Promise<PersonAuthRecord | null> {
+  const r: PersonRow | undefined = (
+    await query(
+      `SELECT userid, username, firstname, lastname, email, phone, cohort, enabled, expire,
+              has_pve_account, is_alumni, password_hash
+       FROM people WHERE LOWER(userid) = LOWER($1) LIMIT 1`,
+      [userid],
+    )
+  ).rows[0];
+  if (!r) return null;
+  return {
+    userid: r.userid,
+    username: r.username,
+    firstname: r.firstname ?? '',
+    lastname: r.lastname ?? '',
+    phone: r.phone ?? null,
+    cohort: r.cohort ?? '',
+    enabled: Boolean(r.enabled),
+    expire: Number(r.expire ?? 0),
+    has_pve_account: Boolean(r.has_pve_account),
+    is_alumni: Boolean(r.is_alumni),
+    password_hash: r.password_hash ? String(r.password_hash) : null,
+  };
+}
+
+/**
+ * Save a student's `scrypt` password hash on `people` so alumni and expired lab accounts retain app sign-in.
+ */
+export async function savePersonPasswordHash(userid: string, passwordHash: string): Promise<void> {
+  if (!USERID_RE.test(userid)) return;
+  const username = userid.slice(0, -'@pve'.length);
+  await query(
+    `INSERT INTO people (userid, username, password_hash, has_pve_account, updated_at)
+     VALUES ($1, $2, $3, TRUE, NOW())
+     ON CONFLICT (userid) DO UPDATE
+     SET password_hash = EXCLUDED.password_hash,
+         updated_at = NOW()`,
+    [userid, username, passwordHash],
+  );
+}
+
+/** Pure alumni status predicate shared by `/api/auth/session` and `/api/me/today`. */
+export function isPersonAlumni(
+  person: Pick<PersonAuthRecord, 'has_pve_account' | 'expire' | 'is_alumni'> | null | undefined,
+  hasLivePveTicket: boolean,
+  nowMs = Date.now(),
+): boolean {
+  if (!person) return !hasLivePveTicket;
+  return Boolean(person.is_alumni || !person.has_pve_account || (person.expire > 0 && person.expire * 1000 <= nowMs));
 }
 
 /**
@@ -352,7 +421,7 @@ export async function markStudentsProvisioned(
 
 export async function updatePersonInDb(
   userid: string,
-  change: { enable?: boolean; expire?: number; cohort?: string },
+  change: { enable?: boolean; expire?: number; cohort?: string; is_alumni?: boolean },
 ): Promise<void> {
   if (change.cohort) {
     await query('INSERT INTO batches (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [change.cohort]);
@@ -362,6 +431,7 @@ export async function updatePersonInDb(
      SET enabled = COALESCE($2, enabled),
          expire = COALESCE($3, expire),
          cohort = COALESCE($4, cohort),
+         is_alumni = COALESCE($5, is_alumni),
          updated_at = NOW()
      WHERE userid = $1`,
     [
@@ -369,11 +439,14 @@ export async function updatePersonInDb(
       change.enable !== undefined ? change.enable : null,
       change.expire !== undefined ? change.expire : null,
       change.cohort !== undefined ? change.cohort : null,
+      change.is_alumni !== undefined ? change.is_alumni : null,
     ],
   );
 }
 
 export async function removePersonFromDb(userid: string): Promise<void> {
+  await query('DELETE FROM student_password_resets WHERE userid = $1', [userid]);
+  await query('DELETE FROM student_lesson_progress WHERE userid = $1', [userid]);
   await query('DELETE FROM people WHERE userid = $1', [userid]);
 }
 

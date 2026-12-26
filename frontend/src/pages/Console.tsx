@@ -1,12 +1,31 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ExternalLink, Hand, Keyboard, Loader2, Maximize2, Minimize2, MousePointer, Play, RefreshCw, X } from 'lucide-react';
+import * as Dialog from '@radix-ui/react-dialog';
+import {
+  ClipboardPaste,
+  ExternalLink,
+  Hand,
+  Keyboard,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  MousePointer,
+  Play,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import { ConsoleViewport, ConsoleZoomControls } from '@/components/console-viewport';
-import { ActionError, CopyBadge, MachineActions, MachineStatus } from '@/components/machine';
+import { ActionError, ConfirmDialog, CopyBadge, MachineActions, MachineStatus } from '@/components/machine';
 import { cn } from '@/lib/utils';
 import { DockedNotes, NotesToggle } from '@/components/notes';
 import { notesForPool, useNotes } from '@/lib/notes';
 import { Button } from '@/components/ui/button';
+import {
+  CONSOLE_STRIP_KEYS,
+  sendConsoleSpecialKey,
+  typeTextIntoConsole,
+  type ConsoleIframeLike,
+} from '@/lib/console-keys';
 import { toggleConsoleKeyboard, useConsoleZoom, useVisualViewportHeight } from '@/lib/console-zoom';
 import { useLabNetworks, useMachineAction, useMachines } from '@/lib/lab';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
@@ -74,6 +93,8 @@ function ConsoleView({ m }: { m: Machine }) {
   const zoom = useConsoleZoom();
   const notes = notesForPool(useNotes(), m.pool);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [keysOpen, setKeysOpen] = useState(false);
+  const [typeOpen, setTypeOpen] = useState(false);
   const vvh = useVisualViewportHeight();
   const reconnect = () => setReconnects((n) => n + 1);
 
@@ -117,9 +138,33 @@ function ConsoleView({ m }: { m: Machine }) {
             <MachineStatus m={m} pending={act.pending} className="hidden shrink-0 text-sm text-night-ink-2 sm:inline-flex" />
           </div>
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1 [@media(pointer:coarse)]:[&_button]:h-9 [@media(pointer:coarse)]:[&_button]:min-w-9">
-            {notes.length > 0 && <NotesToggle open={notesOpen} onToggle={() => setNotesOpen((o) => !o)} className={cn('mr-1', up && 'max-sm:hidden')} />}
+            {notes.length > 0 && <NotesToggle open={notesOpen} onToggle={() => setNotesOpen((o) => !o)} className="sm:mr-1" />}
             <MachineActions m={m} act={act} tone="night" compact="sm" />
             <span className="mx-1 hidden h-5 w-px bg-night-line sm:inline-block" aria-hidden />
+            <Button
+              size="sm"
+              variant={keysOpen ? 'night-active' : 'night-ghost'}
+              disabled={!up}
+              onClick={() => setKeysOpen((o) => !o)}
+              aria-pressed={keysOpen}
+              aria-controls="console-key-bar"
+              title={keysOpen ? 'Hide special keys' : 'Show special keys (Esc, Tab, Ctrl+Alt+Del)'}
+              className="hidden gap-1.5 px-2.5 sm:inline-flex"
+            >
+              <Keyboard />
+              <span className="max-md:sr-only">Keys</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="night-ghost"
+              disabled={!up}
+              onClick={() => setTypeOpen(true)}
+              title="Paste or type text into console"
+              className="hidden gap-1.5 px-2.5 sm:inline-flex"
+            >
+              <ClipboardPaste />
+              <span className="max-md:sr-only">Type</span>
+            </Button>
             <ConsoleZoomControls controller={zoom} disabled={!up} className="hidden sm:flex" />
             <span className="mx-1 h-5 w-px bg-night-line" aria-hidden />
             <Button
@@ -162,8 +207,8 @@ function ConsoleView({ m }: { m: Machine }) {
         {act.error && <ActionError act={act} tone="night" />}
       </header>
 
-      <div className="relative flex min-h-0 flex-1">
-        <main className="relative min-w-0 flex-1 bg-black">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+        <main className="relative min-h-0 min-w-0 flex-1 bg-black">
           {up ? (
             <>
               <ConsoleViewport
@@ -206,12 +251,29 @@ function ConsoleView({ m }: { m: Machine }) {
             </div>
           )}
         </main>
-        <DockedNotes notes={notes} open={notesOpen} onClose={() => setNotesOpen(false)} />
+        {/* Bottom drawer on portrait phones (<sm), side sheet on landscape/tablets (sm..lg), docked column on desktop (lg+). */}
+        <div
+          className={cn(
+            'relative z-30 shrink-0 border-t border-night-line bg-night sm:max-lg:absolute sm:max-lg:inset-y-0 sm:max-lg:right-0 sm:max-lg:w-[min(24rem,85vw)] sm:max-lg:border-l sm:max-lg:border-t-0',
+            notesOpen && notes.length > 0 ? 'h-[clamp(9rem,50%,20rem)] max-h-full sm:max-lg:h-auto lg:contents' : 'hidden',
+          )}
+        >
+          <DockedNotes notes={notes} open={notesOpen} onClose={() => setNotesOpen(false)} />
+        </div>
       </div>
 
       {up && (
-        <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-night-line bg-night px-3 pb-[max(0.375rem,env(safe-area-inset-bottom))] pt-1.5 sm:hidden">
-          <div className="flex items-center gap-1.5">
+        <ConsoleSpecialKeyBar
+          machineName={m.name}
+          isQemu={m.type === 'qemu'}
+          desktopOpen={keysOpen}
+          frameRef={frame}
+        />
+      )}
+
+      {up && (
+        <footer className="flex shrink-0 items-center justify-between gap-1.5 border-t border-night-line bg-night px-3 pb-[max(0.375rem,env(safe-area-inset-bottom))] pt-1.5 sm:hidden">
+          <div className="flex items-center gap-1">
             {notes.length > 0 && <NotesToggle open={notesOpen} onToggle={() => setNotesOpen((o) => !o)} className="h-9" />}
             <Button
               size="sm"
@@ -219,10 +281,21 @@ function ConsoleView({ m }: { m: Machine }) {
               onClick={() => toggleConsoleKeyboard(frame.current)}
               aria-label="Toggle on-screen keyboard"
               title="Toggle on-screen keyboard"
-              className="h-9 gap-1.5 px-2.5"
+              className="h-9 gap-1.5 px-2.5 max-[420px]:w-9 max-[420px]:px-0"
             >
               <Keyboard className="h-4 w-4" />
-              <span className={zoom.isZoomed ? 'max-[380px]:sr-only' : undefined}>Keyboard</span>
+              <span className="max-[420px]:sr-only">Keyboard</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="night"
+              onClick={() => setTypeOpen(true)}
+              aria-label="Paste or type text into console"
+              title="Paste or type text into console"
+              className={cn('h-9 gap-1.5 px-2.5', zoom.isZoomed && 'max-[400px]:w-9 max-[400px]:px-0')}
+            >
+              <ClipboardPaste className="h-4 w-4" />
+              <span className={zoom.isZoomed ? 'max-[400px]:sr-only' : undefined}>Type</span>
             </Button>
             {zoom.isZoomed && (
               <Button
@@ -230,14 +303,15 @@ function ConsoleView({ m }: { m: Machine }) {
                 variant={zoom.panMode ? 'night-active' : 'night'}
                 onClick={zoom.togglePanMode}
                 aria-pressed={zoom.panMode}
-                className="h-9 gap-1.5 px-2.5"
+                aria-label={zoom.panMode ? 'Pan drag mode active' : 'Cursor touch mode active'}
+                className="h-9 gap-1.5 px-2.5 max-[420px]:w-9 max-[420px]:px-0"
               >
                 {zoom.panMode ? <Hand className="h-4 w-4" /> : <MousePointer className="h-4 w-4" />}
-                <span className={notes.length > 0 ? 'max-[380px]:sr-only' : undefined}>{zoom.panMode ? 'Pan' : 'Cursor'}</span>
+                <span className="max-[420px]:sr-only">{zoom.panMode ? 'Pan' : 'Cursor'}</span>
               </Button>
             )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <ConsoleZoomControls controller={zoom} showPan={false} />
             {document.fullscreenEnabled && (
               <Button
@@ -256,7 +330,364 @@ function ConsoleView({ m }: { m: Machine }) {
           </div>
         </footer>
       )}
+
+      <ConsoleTypeDialog
+        open={typeOpen && up}
+        onOpenChange={setTypeOpen}
+        machineName={m.name}
+        frameRef={frame}
+      />
     </div>
+  );
+}
+
+function ConsoleSpecialKeyBar({
+  machineName,
+  isQemu,
+  desktopOpen,
+  frameRef,
+}: {
+  machineName: string;
+  isQemu: boolean;
+  desktopOpen: boolean;
+  frameRef: RefObject<HTMLIFrameElement>;
+}) {
+  const [ctrl, setCtrl] = useState(false);
+  const [alt, setAlt] = useState(false);
+  const [confirmCad, setConfirmCad] = useState(false);
+
+  const clearMods = useCallback(() => {
+    setCtrl(false);
+    setAlt(false);
+  }, []);
+
+  // When Ctrl or Alt is latched, intercept the very next keystroke typed into the same-origin console iframe.
+  useEffect(() => {
+    if (!ctrl && !alt) return;
+    const doc = frameRef.current?.contentDocument;
+    if (!doc) return;
+    let handledKeydown = false;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Unidentified' ||
+        e.key === 'Process' ||
+        e.key === 'Control' ||
+        e.key === 'Alt' ||
+        e.key === 'Shift' ||
+        e.key === 'Meta'
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      handledKeydown = true;
+      sendConsoleSpecialKey(frameRef.current, e.key, { ctrl, alt });
+      clearMods();
+    };
+
+    const onBeforeInput = (e: InputEvent) => {
+      if (handledKeydown) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      const chars = e.data ? Array.from(e.data) : [];
+      const ch = chars[chars.length - 1];
+      if (!ch) return;
+      e.preventDefault();
+      e.stopPropagation();
+      sendConsoleSpecialKey(frameRef.current, ch, { ctrl, alt });
+      clearMods();
+    };
+
+    doc.addEventListener('keydown', onKeyDown, true);
+    doc.addEventListener('beforeinput', onBeforeInput, true);
+    return () => {
+      doc.removeEventListener('keydown', onKeyDown, true);
+      doc.removeEventListener('beforeinput', onBeforeInput, true);
+    };
+  }, [ctrl, alt, frameRef, clearMods]);
+
+  const keys = CONSOLE_STRIP_KEYS.filter((k) => !k.qemuOnly || isQemu);
+  const keyBase =
+    'data inline-flex h-8 min-w-[2.25rem] shrink-0 select-none items-center justify-center gap-1.5 rounded-control border px-2.5 text-xs font-medium transition-colors duration-150 motion-safe:active:scale-[0.97] [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:min-w-9';
+
+  return (
+    <>
+      <div
+        id="console-key-bar"
+        role="toolbar"
+        aria-label="Console special keys"
+        className={cn('shrink-0 border-t border-night-line bg-night-2', !desktopOpen && 'sm:hidden')}
+      >
+        <div className="scroll-fade-x flex items-center gap-1.5 overflow-x-auto px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <button
+            type="button"
+            aria-pressed={ctrl}
+            title={ctrl ? 'Ctrl latched for next key — tap to release' : 'Latch Ctrl for next key'}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setCtrl((v) => !v)}
+            className={cn(
+              keyBase,
+              ctrl
+                ? 'border-night-accent bg-night-3 text-night-ink ring-1 ring-night-accent/40'
+                : 'border-night-line bg-night text-night-ink-2 hover:bg-night-3 hover:text-night-ink',
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn('h-1.5 w-1.5 rounded-full', ctrl ? 'bg-night-accent' : 'bg-night-line')}
+            />
+            Ctrl
+          </button>
+          <button
+            type="button"
+            aria-pressed={alt}
+            title={alt ? 'Alt latched for next key — tap to release' : 'Latch Alt for next key'}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setAlt((v) => !v)}
+            className={cn(
+              keyBase,
+              alt
+                ? 'border-night-accent bg-night-3 text-night-ink ring-1 ring-night-accent/40'
+                : 'border-night-line bg-night text-night-ink-2 hover:bg-night-3 hover:text-night-ink',
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn('h-1.5 w-1.5 rounded-full', alt ? 'bg-night-accent' : 'bg-night-line')}
+            />
+            Alt
+          </button>
+
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-night-line" aria-hidden />
+
+          {keys.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-label={item.ariaLabel ?? item.label}
+              title={item.ariaLabel ?? item.label}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (item.confirm) {
+                  clearMods();
+                  setConfirmCad(true);
+                  return;
+                }
+                sendConsoleSpecialKey(frameRef.current, item.id, { ctrl, alt });
+                clearMods();
+              }}
+              className={cn(
+                keyBase,
+                item.confirm
+                  ? 'ml-1 border-night-danger/40 bg-night text-night-danger-ink hover:bg-night-danger-soft'
+                  : 'border-night-line bg-night text-night-ink hover:bg-night-3',
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <ConfirmDialog
+        tone="night"
+        open={confirmCad}
+        onOpenChange={setConfirmCad}
+        title={`Send Ctrl+Alt+Del to ${machineName}?`}
+        body="On Linux machines this usually starts an immediate reboot, and unsaved work in open programs is lost. On Windows it opens the sign-in or security screen."
+        confirmLabel="Send Ctrl+Alt+Del"
+        onConfirm={() => sendConsoleSpecialKey(frameRef.current, 'ctrl_alt_del')}
+      />
+    </>
+  );
+}
+
+function ConsoleTypeDialog({
+  open,
+  onOpenChange,
+  machineName,
+  frameRef,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  machineName: string;
+  frameRef: RefObject<ConsoleIframeLike>;
+}) {
+  const [text, setText] = useState('');
+  const [pressEnter, setPressEnter] = useState(false);
+  const [progress, setProgress] = useState<{ sent: number; total: number } | null>(null);
+  const [stoppedNote, setStoppedNote] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const sending = progress !== null;
+
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
+
+  const cancelSending = () => {
+    abortRef.current?.abort();
+  };
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next && sending) {
+      abortRef.current?.abort();
+    }
+    if (next) {
+      setStoppedNote(null);
+    }
+    onOpenChange(next);
+  };
+
+  const handleSend = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (sending || (!text && !pressEnter)) return;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStoppedNote(null);
+    let latestSent = 0;
+    let latestTotal = 0;
+
+    try {
+      await typeTextIntoConsole(frameRef.current, text, {
+        enter: pressEnter,
+        signal: controller.signal,
+        onProgress: (sent, total) => {
+          latestSent = sent;
+          latestTotal = total;
+          setProgress({ sent, total });
+        },
+      });
+      setProgress(null);
+      setText('');
+      onOpenChange(false);
+    } catch (err) {
+      setProgress(null);
+      if (err instanceof Error && err.name === 'AbortError') {
+        setStoppedNote(`Stopped after ${latestSent} of ${latestTotal} characters.`);
+        return;
+      }
+      setStoppedNote('Could not send text to the console.');
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
+  };
+
+  const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.sent / progress.total) * 100)) : 0;
+
+  return (
+    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
+        <Dialog.Content
+          aria-describedby="console-type-help"
+          className="night fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-1.5rem)] w-[min(30rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-night-line bg-night-2 p-5 text-night-ink shadow-pop animate-rise"
+        >
+          <div className="mb-3 flex items-start justify-between gap-3">
+            <Dialog.Title className="text-base font-semibold leading-snug">
+              Type text into {machineName}
+            </Dialog.Title>
+            <Dialog.Close asChild>
+              <button
+                type="button"
+                aria-label="Close dialog"
+                className="-mr-1.5 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </Dialog.Close>
+          </div>
+
+          <form onSubmit={handleSend} className="space-y-3.5">
+            <div>
+              <label htmlFor="console-type-textarea" className="mb-1.5 block text-sm font-medium text-night-ink">
+                Paste or type a command to send to the console
+              </label>
+              <textarea
+                id="console-type-textarea"
+                rows={4}
+                value={text}
+                disabled={sending}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder="nmcli con show"
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                className="data block w-full rounded-md border border-night-line bg-night px-3 py-2 text-sm text-night-ink placeholder:text-night-ink-2/50 focus:border-night-accent focus:outline-none disabled:opacity-60"
+              />
+            </div>
+
+            <label className="flex select-none items-center gap-2.5 text-sm text-night-ink">
+              <input
+                type="checkbox"
+                checked={pressEnter}
+                disabled={sending}
+                onChange={(e) => setPressEnter(e.target.checked)}
+                className="h-4 w-4 rounded border-night-line bg-night"
+              />
+              <span>Press Enter at the end</span>
+            </label>
+
+            <p id="console-type-help" className="text-xs text-night-ink-2">
+              Text is typed straight into the console. Don’t paste passwords here if your screen is shared.
+            </p>
+
+            {progress && (
+              <div className="space-y-1.5" role="status" aria-live="polite">
+                <div className="flex items-center justify-between text-xs text-night-ink-2">
+                  <span>Sending to console…</span>
+                  <span className="data">
+                    {progress.sent} / {progress.total}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-night-3">
+                  <div
+                    className="h-full rounded-full bg-night-ink-2 transition-[width] duration-75"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {stoppedNote && !progress && (
+              <p role="status" className="text-xs text-warn">
+                {stoppedNote}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              {sending ? (
+                <Button type="button" variant="night" onClick={cancelSending}>
+                  Cancel
+                </Button>
+              ) : (
+                <>
+                  <Dialog.Close asChild>
+                    <Button type="button" variant="night">
+                      Cancel
+                    </Button>
+                  </Dialog.Close>
+                  <Button type="submit" variant="primary" disabled={!text && !pressEnter}>
+                    Send to console
+                  </Button>
+                </>
+              )}
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 

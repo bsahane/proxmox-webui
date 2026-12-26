@@ -38,6 +38,9 @@ export default function AdminNotes() {
         labIds: n.lab_ids,
         body: detail.body,
         checks: detail.checks,
+        isDrill: detail.is_drill,
+        drillMinutes: detail.drill_minutes,
+        objectiveTag: detail.objective_tag,
       };
     },
     onSuccess: setDraft,
@@ -66,7 +69,19 @@ export default function AdminNotes() {
     );
 
   // Nothing is shared until the admin says so.
-  const blank: Draft = { id: null, blueprintId: courses.data.length === 1 ? courses.data[0].id : 0, kind: 'notes', title: '', body: '', everyone: false, labIds: [], checks: '' };
+  const blank: Draft = {
+    id: null,
+    blueprintId: courses.data.length === 1 ? courses.data[0].id : 0,
+    kind: 'notes',
+    title: '',
+    body: '',
+    everyone: false,
+    labIds: [],
+    checks: '',
+    isDrill: false,
+    drillMinutes: 15,
+    objectiveTag: '',
+  };
   const upload = async (f: File) => {
     try {
       const read = await readMarkdownFile(f);
@@ -145,6 +160,8 @@ function NoteRow({ n, labs, opening, onEdit }: { n: AdminNote; labs: Lab[]; open
           <p className="font-medium [overflow-wrap:anywhere]">{n.title}</p>
           <p className="text-xs text-ink-2">
             {NOTE_KIND[n.kind]}
+            {n.is_drill && ` · Mini-drill (${n.drill_minutes ?? 15}m)`}
+            {n.objective_tag && ` · [${n.objective_tag}]`}
             {n.gradable && ' · Auto-graded'}, updated {new Date(n.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })} by {n.updated_by}
           </p>
         </div>
@@ -196,6 +213,9 @@ function NoteEditor({ initial, courses, labs, onClose }: { initial: Draft; cours
         everyone: d.everyone,
         labIds: d.labIds,
         checks: d.kind === 'paper' ? (d.checks ?? '') : null,
+        objectiveTag: (d.objectiveTag ?? '').trim().toLowerCase(),
+        isDrill: d.kind === 'paper' ? Boolean(d.isDrill) : false,
+        drillMinutes: d.kind === 'paper' && d.isDrill ? (d.drillMinutes ?? 15) : 15,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin-notes'] });
@@ -239,7 +259,7 @@ function NoteEditor({ initial, courses, labs, onClose }: { initial: Draft; cours
                 />
               </div>
               <p className="mt-1 text-xs text-ink-2">
-                Each check starts with <span className="data">## &lt;task&gt; &lt;machine&gt; &lt;points&gt; &lt;label&gt;</span> followed by root bash commands run via the QEMU guest agent after reboot. Leave empty for self-marked practice.
+                Each check starts with <span className="data">## &lt;task&gt; &lt;machine&gt; &lt;points&gt; [objective] &lt;label&gt;</span> followed by root bash commands run after reboot. Optional top directives like <span className="data"># @param PORT 8081|8082</span> randomize <span className="data">{'{{PORT}}'}</span> per attempt.
               </p>
               <textarea
                 id="note-checks"
@@ -284,6 +304,51 @@ function NoteEditor({ initial, courses, labs, onClose }: { initial: Draft; cours
               ]}
             />
           </div>
+          <div>
+            <label htmlFor="note-objective" className="field-label">
+              Objective tag <span className="font-normal text-ink-2">(optional, e.g. selinux, lvm)</span>
+            </label>
+            <input
+              id="note-objective"
+              className="field data"
+              maxLength={40}
+              pattern="[a-z0-9][a-z0-9_\-]{0,39}"
+              placeholder="selinux"
+              value={d.objectiveTag ?? ''}
+              onChange={(e) => set({ objectiveTag: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '') })}
+            />
+          </div>
+          {d.kind === 'paper' && (
+            <div className="space-y-2.5 rounded-md border border-line bg-surface-2/40 p-3">
+              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  checked={Boolean(d.isDrill)}
+                  onChange={(e) => set({ isDrill: e.target.checked, drillMinutes: d.drillMinutes || 15 })}
+                />
+                10–20 min mini-drill
+              </label>
+              {d.isDrill && (
+                <div className="flex items-center gap-2 text-sm">
+                  <label htmlFor="note-drill-min" className="text-ink-2">
+                    Drill duration:
+                  </label>
+                  <input
+                    id="note-drill-min"
+                    type="number"
+                    min={5}
+                    max={120}
+                    step={5}
+                    className="field data h-8 w-20 py-0 text-center"
+                    value={d.drillMinutes ?? 15}
+                    onChange={(e) => set({ drillMinutes: Math.min(120, Math.max(5, Number(e.target.value) || 15)) })}
+                  />
+                  <span className="text-xs text-ink-2">minutes</span>
+                </div>
+              )}
+            </div>
+          )}
           <div>
             <p id="note-access" className="field-label">
               Who can see it

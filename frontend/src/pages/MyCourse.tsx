@@ -1,10 +1,12 @@
-import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Award, BookCheck, Briefcase, CalendarDays, CheckCircle2, ExternalLink, FileText,
-  FlaskConical, HelpCircle, IndianRupee, Loader2, Plus, RotateCcw, Send, ShieldCheck, Star, UserCheck,
+  AlertTriangle, Award, BookCheck, BookOpen, Briefcase, CalendarDays, CheckCircle2, Circle, ExternalLink, FileText,
+  FlaskConical, HelpCircle, IndianRupee, Loader2, Plus, Printer, RotateCcw, Send, ShieldCheck, Star, Target, UserCheck, Video, X,
 } from 'lucide-react';
+import { DoubtAttachmentPicker, DoubtMessageAttachment } from '@/components/doubt-attachment';
 import { ConfirmDialog } from '@/components/machine';
 import { Masthead } from '@/components/masthead';
 import { MarkdownBody } from '@/components/notes';
@@ -14,17 +16,18 @@ import { Meter } from '@/components/ui/meter';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   APP_STATUS_LABEL, BOOKING_RESULT_LABEL, BOOKING_STATUS_LABEL, DOUBT_LABEL, JOB_KIND_LABEL, JOB_MODE_LABEL,
-  MARK_LABEL, PACE_LABEL, attendanceTone, classDay, classSpan, plainDay,
+  MARK_LABEL, PACE_LABEL, attendanceTone, classDay, classSpan, handleDoubtPaste, plainDay,
 } from '@/lib/academy';
 import { METHOD_LABEL, rupees } from '@/lib/fees';
-import { useMyFleet } from '@/lib/lab';
+import { useMyFleet, useMyToday } from '@/lib/lab';
 import { useNotes } from '@/lib/notes';
 import { pushToast, usePageTitle } from '@/lib/ui-store';
 import { formatDay, plural } from '@/lib/updates';
-import { cn } from '@/lib/utils';
+import { APP_NAME, cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
+import { useAuthStore } from '@/stores/auth-store';
 import type {
-  BatchSyllabus, ExamSlot, MyCourse as Data, PlacementJob, StudentExamBooking, StudentProfile, StudentSurvey, SurveyPace,
+  BatchSyllabus, ExamSlot, MyCourse as Data, PlacementJob, StudentExamBooking, StudentLessonView, StudentProfile, StudentSurvey, SurveyPace,
 } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -101,6 +104,7 @@ function Heading({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 
 function OverviewTab({ d }: { d: Data }) {
   const pendingSurveys = (d.surveys ?? []).filter((s) => s.rating === null);
+  const lessons = d.lessons ?? [];
   return (
     <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
       <div className="space-y-6">
@@ -108,6 +112,7 @@ function OverviewTab({ d }: { d: Data }) {
           <SurveyCard key={s.id} survey={s} />
         ))}
         <Upcoming d={d} />
+        {lessons.length > 0 && <LearningPathCard lessons={lessons} />}
         {(d.syllabi ?? []).map((syl) => (
           <SyllabusCard key={syl.cohort} syl={syl} />
         ))}
@@ -122,15 +127,176 @@ function OverviewTab({ d }: { d: Data }) {
   );
 }
 
+function LearningPathCard({ lessons }: { lessons: StudentLessonView[] }) {
+  const qc = useQueryClient();
+  const username = useAuthStore((s) => s.username);
+  const [readingNote, setReadingNote] = useState<{ id: number; title: string } | null>(null);
+
+  const toggle = useMutation({
+    mutationFn: ({ id, completed }: { id: number; completed: boolean }) => proxmoxApi.setLessonComplete(id, completed),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['my-course'] });
+      qc.invalidateQueries({ queryKey: ['my-today', username] });
+    },
+  });
+
+  const groups = useMemo(() => {
+    const out: { module: string; items: StudentLessonView[] }[] = [];
+    for (const item of lessons) {
+      const mod = item.module_title || item.course_name || 'Course lessons';
+      const last = out[out.length - 1];
+      if (last && last.module === mod) last.items.push(item);
+      else out.push({ module: mod, items: [item] });
+    }
+    return out;
+  }, [lessons]);
+
+  const completedCount = lessons.filter((l) => l.completed).length;
+  const pct = lessons.length > 0 ? Math.round((completedCount / lessons.length) * 100) : 0;
+
+  const noteQuery = useQuery({
+    queryKey: ['note-body', username, readingNote?.id, null],
+    queryFn: () => proxmoxApi.noteBody(readingNote!.id),
+    enabled: readingNote !== null,
+  });
+
+  return (
+    <section className={panel} aria-label="Learning path and homework">
+      <Heading icon={<BookOpen aria-hidden />}>Learning path & homework</Heading>
+      <div className="px-5 py-4">
+        <div className="flex items-baseline justify-between gap-2 text-sm">
+          <span className="text-ink-2">
+            {completedCount} of {lessons.length} lessons completed
+          </span>
+          <span className="data font-semibold">{pct}%</span>
+        </div>
+        <Meter value={lessons.length > 0 ? completedCount / lessons.length : 0} tone="ok" className="mt-2" />
+      </div>
+      {toggle.isError && (
+        <div className="px-5 pb-3">
+          <Alert>{explain(toggle.error)}</Alert>
+        </div>
+      )}
+      <div className="divide-y divide-line border-t border-line text-sm">
+        {groups.map((g, gi) => (
+          <details key={`${g.module}-${gi}`} open={g.items.some((i) => !i.completed) || gi === 0} className="group">
+            <summary className="flex cursor-pointer select-none items-center justify-between px-5 py-2.5 font-medium hover:bg-surface-2">
+              <span>{g.module}</span>
+              <span className="data text-xs text-ink-2">
+                {g.items.filter((i) => i.completed).length}/{g.items.length}
+              </span>
+            </summary>
+            <ul className="divide-y divide-line border-t border-line bg-surface-2/25">
+              {g.items.map((item) => {
+                const pendingThis = toggle.isPending && toggle.variables?.id === item.id;
+                return (
+                  <li key={item.id} className="px-5 py-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <button
+                          type="button"
+                          disabled={pendingThis}
+                          onClick={() => toggle.mutate({ id: item.id, completed: !item.completed })}
+                          aria-pressed={item.completed}
+                          aria-label={item.completed ? `Mark “${item.title}” incomplete` : `Mark “${item.title}” complete`}
+                          className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-control text-ink-2 transition-colors hover:text-ink disabled:opacity-50"
+                        >
+                          {pendingThis ? (
+                            <Loader2 className="h-4 w-4 animate-spin text-accent-ink" aria-hidden />
+                          ) : item.completed ? (
+                            <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden />
+                          ) : (
+                            <Circle className="h-4 w-4 text-ink-2/60" aria-hidden />
+                          )}
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={cn('font-medium [overflow-wrap:anywhere]', item.completed && 'text-ink-2 line-through')}>
+                              {item.title}
+                            </span>
+                            {item.completed && item.source === 'exam' && (
+                              <span className="inline-flex items-center rounded-control border border-ok/40 bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ok">
+                                Auto-verified in exam
+                              </span>
+                            )}
+                            {item.objective_tag && (
+                              <span className="data rounded-control border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink-2">
+                                {item.objective_tag}
+                              </span>
+                            )}
+                          </div>
+                          {item.homework && (
+                            <p className="mt-1 whitespace-pre-line text-xs text-ink-2">{item.homework}</p>
+                          )}
+                          {item.due_date && (
+                            <p className="mt-1 text-xs font-medium text-ink-2">Due {plainDay(item.due_date)}</p>
+                          )}
+                        </div>
+                      </div>
+                      {item.note_id && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setReadingNote({ id: item.note_id!, title: item.note_title || item.title })}
+                        >
+                          <FileText aria-hidden /> Read note
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        ))}
+      </div>
+
+      <Modal
+        open={readingNote !== null}
+        onOpenChange={(o) => !o && setReadingNote(null)}
+        title={readingNote?.title ?? 'Lesson note'}
+      >
+        {readingNote && (
+          <div className="space-y-4">
+            {noteQuery.isError ? (
+              <Alert>{explain(noteQuery.error)}</Alert>
+            ) : noteQuery.data === undefined ? (
+              <Loading>Opening note…</Loading>
+            ) : (
+              <div className="max-h-[62vh] overflow-y-auto pr-1 text-sm">
+                <Suspense fallback={<Loading>Opening note…</Loading>}>
+                  <MarkdownBody text={noteQuery.data} />
+                </Suspense>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+              <Link
+                to={`/course?tab=doubts&note=${readingNote.id}`}
+                onClick={() => setReadingNote(null)}
+                className="text-xs font-medium text-accent-ink underline underline-offset-2"
+              >
+                Ask a doubt on this note
+              </Link>
+              <Button size="sm" variant="secondary" onClick={() => setReadingNote(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </section>
+  );
+}
+
 function SurveyCard({ survey }: { survey: StudentSurvey }) {
   const qc = useQueryClient();
-  const [rating, setRating] = useState(5);
+  const [rating, setRating] = useState<number | null>(null);
   const [pace, setPace] = useState<SurveyPace>('right');
   const [liked, setLiked] = useState('');
   const [improve, setImprove] = useState('');
 
   const send = useMutation({
-    mutationFn: () => proxmoxApi.submitSurvey(survey.id, { rating, pace, liked, improve }),
+    mutationFn: () => proxmoxApi.submitSurvey(survey.id, { rating: rating!, pace, liked, improve }),
     onSuccess: () => {
       pushToast({ title: 'Thank you — feedback sent to your instructor', tone: 'ok' });
       qc.invalidateQueries({ queryKey: ['my-course'] });
@@ -139,6 +305,7 @@ function SurveyCard({ survey }: { survey: StudentSurvey }) {
 
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
+    if (rating === null) return;
     send.mutate();
   };
 
@@ -153,7 +320,7 @@ function SurveyCard({ survey }: { survey: StudentSurvey }) {
 
       <div className="grid gap-4 sm:grid-cols-2">
         <fieldset>
-          <legend className="field-label">Overall rating</legend>
+          <legend className="field-label">Overall rating (choose 1–5)</legend>
           <div className="flex gap-1.5">
             {[1, 2, 3, 4, 5].map((n) => (
               <label
@@ -195,10 +362,13 @@ function SurveyCard({ survey }: { survey: StudentSurvey }) {
       </div>
 
       {send.isError && <Alert>{explain(send.error)}</Alert>}
-      <Button type="submit" variant="primary" size="sm" disabled={send.isPending}>
-        {send.isPending && <Loader2 className="animate-spin" />}
-        Send feedback
-      </Button>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" variant="primary" size="sm" disabled={send.isPending || rating === null}>
+          {send.isPending && <Loader2 className="animate-spin" />}
+          Send feedback
+        </Button>
+        {rating === null && <span className="text-xs text-ink-2">Pick a star rating above to submit.</span>}
+      </div>
     </form>
   );
 }
@@ -270,19 +440,31 @@ function Upcoming({ d }: { d: Data }) {
                     {classDay(s.starts_at)}, {classSpan(s.starts_at, s.minutes)} · {s.cancelled ? <span className="font-medium text-warn-ink">Cancelled</span> : s.mode === 'online' ? 'Online' : 'Classroom'}
                   </p>
                 </div>
-                {s.mode === 'online' && s.link && !s.cancelled && (
-                  <a
-                    href={s.link}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={cn(
-                      'inline-flex h-8 items-center gap-1.5 rounded-control px-3 text-sm font-medium',
-                      live ? 'bg-accent text-on-accent hover:bg-accent-hover' : 'border border-field-line text-ink hover:bg-surface-2',
-                    )}
-                  >
-                    {live ? 'Join now' : 'Class link'} <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-                  </a>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {s.mode === 'online' && s.link && !s.cancelled && (
+                    <a
+                      href={s.link}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={cn(
+                        'inline-flex h-8 items-center gap-1.5 rounded-control px-3 text-sm font-medium',
+                        live ? 'bg-accent text-on-accent hover:bg-accent-hover' : 'border border-field-line text-ink hover:bg-surface-2',
+                      )}
+                    >
+                      {live ? 'Join now' : 'Class link'} <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                    </a>
+                  )}
+                  {s.recording_url && (
+                    <a
+                      href={s.recording_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-control border border-field-line px-3 text-sm font-medium text-ink hover:bg-surface-2"
+                    >
+                      <Video className="h-3.5 w-3.5" aria-hidden /> Watch recording <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                    </a>
+                  )}
+                </div>
               </li>
             );
           })}
@@ -299,13 +481,25 @@ function History({ d }: { d: Data }) {
       <Heading icon={<UserCheck aria-hidden />}>Past classes</Heading>
       <ul className="divide-y divide-line text-sm">
         {d.history.map((s) => (
-          <li key={s.id} className="flex items-center justify-between gap-4 px-5 py-2.5">
+          <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-2.5">
             <span className="min-w-0">
               <span className="block truncate">{s.topic}</span>
               <span className="text-xs text-ink-2">{classDay(s.starts_at)}</span>
             </span>
-            <span className={cn('shrink-0 text-xs font-medium', s.status === 'absent' ? 'text-danger' : s.status === 'late' ? 'text-warn-ink' : s.status === 'present' ? 'text-ok' : 'text-ink-2')}>
-              {s.status ? MARK_LABEL[s.status] : 'Not marked'}
+            <span className="flex shrink-0 items-center gap-3">
+              {s.recording_url && (
+                <a
+                  href={s.recording_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-accent-ink underline underline-offset-2"
+                >
+                  <Video className="h-3.5 w-3.5" aria-hidden /> Watch recording
+                </a>
+              )}
+              <span className={cn('text-xs font-medium', s.status === 'absent' ? 'text-danger' : s.status === 'late' ? 'text-warn-ink' : s.status === 'present' ? 'text-ok' : 'text-ink-2')}>
+                {s.status ? MARK_LABEL[s.status] : 'Not marked'}
+              </span>
             </span>
           </li>
         ))}
@@ -408,6 +602,7 @@ function DoubtsTab({ d, initialPool, initialNote }: { d: Data; initialPool: stri
   const fleet = useMyFleet();
   const notes = useNotes();
   const qc = useQueryClient();
+  const threadAnchor = useRef<HTMLDivElement>(null);
   const [asking, setAsking] = useState(Boolean(initialPool || initialNote));
   const [selectedId, setSelectedId] = useState<number | null>(d.doubts[0]?.id ?? null);
 
@@ -422,12 +617,23 @@ function DoubtsTab({ d, initialPool, initialNote }: { d: Data; initialPool: stri
     body: '',
     pool: initialPool,
     noteId: initialNote && /^\d+$/.test(initialNote) ? Number(initialNote) : (null as number | null),
+    attachment: null as string | null,
   });
+  const [pasteBusy, setPasteBusy] = useState(false);
+  const [pasteErr, setPasteErr] = useState<string | null>(null);
 
   const create = useMutation({
-    mutationFn: () => proxmoxApi.createDoubt(f),
+    mutationFn: () =>
+      proxmoxApi.createDoubt({
+        subject: f.subject,
+        body: f.body,
+        pool: f.pool,
+        noteId: f.noteId,
+        ...(f.attachment ? { attachment: f.attachment } : {}),
+      }),
     onSuccess: (id) => {
-      setF({ subject: '', body: '', pool: '', noteId: null });
+      setF({ subject: '', body: '', pool: '', noteId: null, attachment: null });
+      setPasteErr(null);
       setAsking(false);
       setSelectedId(id);
       pushToast({ title: 'Doubt sent to your instructor', tone: 'ok' });
@@ -438,11 +644,20 @@ function DoubtsTab({ d, initialPool, initialNote }: { d: Data; initialPool: stri
   const labs = fleet.data?.labs ?? [];
   const docs = notes;
 
+  const pickDoubt = (id: number) => {
+    setSelectedId(id);
+    if (window.innerWidth < 1024) {
+      requestAnimationFrame(() => {
+        threadAnchor.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  };
+
   return (
     <div className="mt-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-prose text-ink-2">
-          Stuck on a command, SELinux denial, or practice task? Attach your lab or document and paste the exact error output.
+          Stuck on a command, SELinux denial, or practice task? Attach your lab, document, or a terminal screenshot and paste the exact error output.
         </p>
         <Button variant="primary" onClick={() => setAsking(true)}>
           <Plus aria-hidden /> Ask a doubt
@@ -460,7 +675,7 @@ function DoubtsTab({ d, initialPool, initialNote }: { d: Data; initialPool: stri
               <li key={item.id}>
                 <button
                   type="button"
-                  onClick={() => setSelectedId(item.id)}
+                  onClick={() => pickDoubt(item.id)}
                   aria-current={item.id === selectedId ? 'true' : undefined}
                   className={cn(
                     'w-full px-4 py-3.5 text-left text-sm transition-colors',
@@ -488,7 +703,9 @@ function DoubtsTab({ d, initialPool, initialNote }: { d: Data; initialPool: stri
               </li>
             ))}
           </ul>
-          {selectedId !== null && <StudentDoubtThread key={selectedId} id={selectedId} />}
+          <div ref={threadAnchor} className="min-w-0 scroll-mt-16">
+            {selectedId !== null && <StudentDoubtThread key={selectedId} id={selectedId} />}
+          </div>
         </div>
       )}
 
@@ -548,15 +765,29 @@ function DoubtsTab({ d, initialPool, initialNote }: { d: Data; initialPool: stri
               id="dbt-body"
               className="field min-h-32 font-mono text-xs"
               maxLength={8000}
-              placeholder={'Paste the command and error output, e.g.:\n```\n$ systemctl status httpd\n```'}
+              placeholder={'Paste the command, error output, or screenshot (Ctrl+V / ⌘V):\n```\n$ systemctl status httpd\n```'}
               value={f.body}
               onChange={(e) => setF({ ...f, body: e.target.value })}
+              onPaste={(e) =>
+                handleDoubtPaste(
+                  e,
+                  (att) => setF((cur) => ({ ...cur, attachment: att })),
+                  setPasteBusy,
+                  setPasteErr,
+                )
+              }
               required
             />
           </div>
+          <DoubtAttachmentPicker
+            value={f.attachment}
+            onChange={(att) => setF((cur) => ({ ...cur, attachment: att }))}
+            busy={pasteBusy}
+            error={pasteErr}
+          />
           {create.isError && <Alert>{explain(create.error)}</Alert>}
           <div className="flex gap-2">
-            <Button type="submit" variant="primary" disabled={create.isPending || f.subject.trim().length < 3 || f.body.trim().length < 3}>
+            <Button type="submit" variant="primary" disabled={create.isPending || pasteBusy || f.subject.trim().length < 3 || f.body.trim().length < 3}>
               {create.isPending && <Loader2 className="animate-spin" />}
               Send doubt
             </Button>
@@ -574,6 +805,9 @@ function StudentDoubtThread({ id }: { id: number }) {
   const qc = useQueryClient();
   const thread = useQuery({ queryKey: ['my-doubt', id], queryFn: () => proxmoxApi.myDoubtThread(id) });
   const [reply, setReply] = useState('');
+  const [attachment, setAttachment] = useState<string | null>(null);
+  const [pasteBusy, setPasteBusy] = useState(false);
+  const [pasteErr, setPasteErr] = useState<string | null>(null);
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['my-course'] });
@@ -581,9 +815,11 @@ function StudentDoubtThread({ id }: { id: number }) {
   };
 
   const send = useMutation({
-    mutationFn: () => proxmoxApi.replyMyDoubt(id, reply),
+    mutationFn: () => proxmoxApi.replyMyDoubt(id, reply, attachment),
     onSuccess: () => {
       setReply('');
+      setAttachment(null);
+      setPasteErr(null);
       pushToast({ title: 'Follow-up sent', tone: 'ok' });
       refresh();
     },
@@ -648,6 +884,9 @@ function StudentDoubtThread({ id }: { id: number }) {
             <Suspense fallback={<p className="whitespace-pre-wrap">{m.body}</p>}>
               <MarkdownBody text={m.body} />
             </Suspense>
+            {(m.attachment ?? m.attachment_data) && (
+              <DoubtMessageAttachment src={(m.attachment ?? m.attachment_data)!} />
+            )}
           </li>
         ))}
       </ol>
@@ -664,13 +903,15 @@ function StudentDoubtThread({ id }: { id: number }) {
             id="my-dbt-reply"
             className="field min-h-24 font-mono text-xs"
             maxLength={8000}
-            placeholder="Share new output or let your instructor know if that fixed it…"
+            placeholder="Share new output, paste a screenshot (Ctrl+V / ⌘V), or let your instructor know if that fixed it…"
             value={reply}
             onChange={(e) => setReply(e.target.value)}
+            onPaste={(e) => handleDoubtPaste(e, setAttachment, setPasteBusy, setPasteErr)}
             required
           />
+          <DoubtAttachmentPicker value={attachment} onChange={setAttachment} busy={pasteBusy} error={pasteErr} />
           {send.isError && <Alert>{explain(send.error)}</Alert>}
-          <Button type="submit" variant="primary" size="sm" disabled={send.isPending || !reply.trim()}>
+          <Button type="submit" variant="primary" size="sm" disabled={send.isPending || pasteBusy || !reply.trim()}>
             {send.isPending ? <Loader2 className="animate-spin" /> : <Send aria-hidden />}
             Send follow-up
           </Button>
@@ -687,6 +928,7 @@ function PlacementsTab({ d }: { d: Data }) {
   const [applying, setApplying] = useState<PlacementJob | null>(null);
   const [applyNote, setApplyNote] = useState('');
   const [editingProfile, setEditingProfile] = useState(false);
+  const [previewResume, setPreviewResume] = useState(false);
 
   const appliedIds = new Set(d.placements.applications.map((a) => a.job_id));
 
@@ -805,7 +1047,14 @@ function PlacementsTab({ d }: { d: Data }) {
             </div>
           )}
         </dl>
+        <div className="mt-4 border-t border-line pt-4">
+          <Button size="sm" variant="secondary" className="w-full" onClick={() => setPreviewResume(true)}>
+            <Printer aria-hidden /> Preview & print resume
+          </Button>
+        </div>
       </section>
+
+      <ResumePreviewModal open={previewResume} onOpenChange={setPreviewResume} d={d} />
 
       <Modal open={editingProfile} onOpenChange={setEditingProfile} title="Career profile & resume">
         {editingProfile && <ProfileEditor initial={p} onDone={() => setEditingProfile(false)} />}
@@ -924,13 +1173,190 @@ function ProfileEditor({ initial, onDone }: { initial: StudentProfile | null; on
   );
 }
 
+function ResumePreviewModal({
+  open,
+  onOpenChange,
+  d,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  d: Data;
+}) {
+  const displayName = useAuthStore((s) => s.displayName);
+  const username = useAuthStore((s) => s.username);
+  const fleet = useMyFleet();
+  const today = useMyToday();
+
+  const p = d.placements.profile;
+  const studentName = today.data?.displayName || displayName || (username ? username.replace(/@[^@]+$/, '') : 'Candidate');
+  const instituteName = d.institute?.name || APP_NAME;
+  const usedSec = fleet.data?.points?.total_used_seconds ?? 0;
+  const labHours = usedSec > 0 ? Math.round((usedSec / 3600) * 10) / 10 : 0;
+  const skills = (p?.skills ?? '')
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay data-resume-hide-print className="fixed inset-0 z-50 bg-scrim animate-fade" />
+        <Dialog.Content
+          data-resume-dialog
+          aria-describedby={undefined}
+          className="fixed left-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[min(52rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-line bg-surface p-4 text-ink shadow-pop animate-rise sm:p-6"
+        >
+          {open && (
+            <style>{`
+              @media print {
+                @page { size: A4 portrait; margin: 14mm; }
+                body { background: #ffffff !important; color: #111827 !important; }
+                #root, [data-resume-hide-print] { display: none !important; }
+                [data-resume-dialog] {
+                  position: static !important;
+                  transform: none !important;
+                  max-height: none !important;
+                  width: 100% !important;
+                  max-width: none !important;
+                  overflow: visible !important;
+                  border: 0 !important;
+                  box-shadow: none !important;
+                  padding: 0 !important;
+                  background: #ffffff !important;
+                }
+              }
+            `}</style>
+          )}
+          <div data-resume-hide-print className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+            <div>
+              <Dialog.Title className="text-lg font-semibold">Printable resume preview</Dialog.Title>
+              <p className="text-xs text-ink-2">Formatted for A4 PDF export from your career profile, lab hours & verified certificates.</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="primary" onClick={() => window.print()}>
+                <Printer aria-hidden /> Print / Save PDF
+              </Button>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label="Close resume preview"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                >
+                  <X className="h-4 w-4" aria-hidden />
+                </button>
+              </Dialog.Close>
+            </div>
+          </div>
+
+          <article className="mx-auto rounded-md border border-neutral-300 bg-white p-6 text-neutral-900 sm:p-9 print:border-0 print:p-0">
+            <header className="border-b-2 border-neutral-900 pb-4">
+              <h1 className="font-display text-2xl font-bold tracking-tight text-neutral-950 sm:text-3xl">{studentName}</h1>
+              <p className="mt-1 text-base font-medium text-neutral-700">
+                {p?.headline || 'Linux & Cloud Systems Engineering Candidate'}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-600">
+                {p?.github_url && <span>GitHub: {p.github_url.replace(/^https?:\/\//, '')}</span>}
+                {p?.linkedin_url && <span>LinkedIn: {p.linkedin_url.replace(/^https?:\/\//, '')}</span>}
+                {d.cohorts.length > 0 && <span>Trained at {instituteName} ({d.cohorts.join(', ')})</span>}
+              </div>
+            </header>
+
+            {p?.experience && (
+              <section className="mt-5">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500">Summary & Background</h2>
+                <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-neutral-800">{p.experience}</p>
+              </section>
+            )}
+
+            <section className="mt-5">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500">Technical Skills</h2>
+              {skills.length > 0 ? (
+                <ul className="mt-2 flex flex-wrap gap-1.5">
+                  {skills.map((sk) => (
+                    <li
+                      key={sk}
+                      className="rounded border border-neutral-300 bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-800"
+                    >
+                      {sk}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1.5 text-sm text-neutral-600">
+                  Red Hat Enterprise Linux, System Administration, LVM, SELinux, Networking & Troubleshooting
+                </p>
+              )}
+            </section>
+
+            <section className="mt-5">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500">Hands-On Lab Training</h2>
+              <div className="mt-1.5 text-sm text-neutral-800">
+                <p className="font-semibold">{instituteName}</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-neutral-700">
+                  {labHours > 0 ? (
+                    <li>
+                      Completed <strong>{labHours} VM-hours</strong> of live multi-machine Linux server practice and troubleshooting on isolated lab infrastructure.
+                    </li>
+                  ) : (
+                    <li>
+                      Hands-on Linux server administration, storage, networking, and security configuration on live multi-node virtual labs.
+                    </li>
+                  )}
+                  {(today.data?.readiness.attemptsCount ?? 0) > 0 && (
+                    <li>
+                      Completed {plural(today.data!.readiness.attemptsCount, 'auto-graded timed mock exam')}
+                      {today.data!.readiness.readinessPct !== null && ` (${today.data!.readiness.readinessPct}% objective mastery)`}.
+                    </li>
+                  )}
+                  {(d.syllabi ?? []).map((syl) => (
+                    <li key={syl.cohort}>
+                      Coursework: <strong>{syl.courseName}</strong> ({syl.coveredCount}/{syl.totalCount} syllabus topics completed).
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+
+            {d.certificates.length > 0 && (
+              <section className="mt-5">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500">Verified Certificates</h2>
+                <ul className="mt-2 space-y-2 text-sm">
+                  {d.certificates.map((c) => (
+                    <li key={c.code} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-neutral-200 pb-1.5 last:border-b-0">
+                      <div>
+                        <span className="font-semibold text-neutral-900">{c.course}</span>
+                        <span className="ml-2 text-xs text-neutral-600">Issued {plainDay(c.issued_on)}</span>
+                      </div>
+                      <span className="font-mono text-xs text-neutral-600">
+                        Verify: {window.location.host}/verify/{c.code}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </article>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 /* ── 4. Student Red Hat Certification Exam Centre Bookings ────────────── */
 
 function ExamCentreTab({ d }: { d: Data }) {
   const qc = useQueryClient();
+  const today = useMyToday();
+  const lastRedhatId = d.examCentre.bookings[0]?.redhat_id ?? '';
   const [bookingSlot, setBookingSlot] = useState<ExamSlot | null>(null);
-  const [redhatId, setRedhatId] = useState('');
+  const [redhatId, setRedhatId] = useState(() => lastRedhatId);
   const [cancelling, setCancelling] = useState<StudentExamBooking | null>(null);
+
+  useEffect(() => {
+    if (!redhatId && lastRedhatId) setRedhatId(lastRedhatId);
+  }, [lastRedhatId, redhatId]);
+
+  const readinessPct = today.data?.readiness.readinessPct ?? null;
 
   const bookedSlotIds = new Set(
     d.examCentre.bookings.filter((b) => b.status !== 'cancelled').map((b) => b.slot_id),
@@ -958,6 +1384,45 @@ function ExamCentreTab({ d }: { d: Data }) {
       <p className="max-w-prose text-ink-2">
         Book an official Red Hat certification exam kiosk session (EX200, EX294, EX280) at our centre using your Red Hat login / certification ID.
       </p>
+
+      <section className={cn(panel, 'p-4 sm:px-5')} aria-label="Practice exam readiness">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Target className="h-4 w-4 shrink-0 text-accent-ink" aria-hidden />
+            <div>
+              <h2 className="text-sm font-semibold">Exam Readiness Score</h2>
+              <p className="text-xs text-ink-2">
+                {readinessPct !== null
+                  ? `Based on your recent auto-graded mock exams (${today.data?.readiness.attemptsCount ?? 0} graded).`
+                  : 'Take an auto-graded mock exam under Exam mode to measure your readiness before booking.'}
+              </p>
+            </div>
+          </div>
+          {readinessPct !== null ? (
+            <span className={cn('data text-2xl font-semibold', readinessPct >= 70 ? 'text-ok' : 'text-warn-ink')}>
+              {readinessPct}%
+            </span>
+          ) : (
+            <Button size="sm" variant="secondary" asChild>
+              <Link to="/exam">Open Exam mode</Link>
+            </Button>
+          )}
+        </div>
+        {readinessPct !== null && (
+          <Meter value={readinessPct / 100} tone={readinessPct >= 70 ? 'ok' : 'warn'} className="mt-3" />
+        )}
+        {readinessPct !== null && readinessPct < 70 && (
+          <div role="status" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn-ink">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
+              Your practice exam readiness is currently {readinessPct}% (70%+ recommended before sitting the official Red Hat exam).
+            </span>
+            <Link to="/exam?drill=1" className="font-semibold underline underline-offset-2">
+              Run a practice drill
+            </Link>
+          </div>
+        )}
+      </section>
 
       {cancel.isError && <Alert>{explain(cancel.error)}</Alert>}
 
@@ -1037,7 +1502,10 @@ function ExamCentreTab({ d }: { d: Data }) {
                     size="sm"
                     variant={booked || left === 0 ? 'secondary' : 'primary'}
                     disabled={booked || left === 0}
-                    onClick={() => setBookingSlot(s)}
+                    onClick={() => {
+                      setRedhatId((cur) => cur || lastRedhatId);
+                      setBookingSlot(s);
+                    }}
                   >
                     {booked ? 'Booked' : left === 0 ? 'Full' : 'Request seat'}
                   </Button>

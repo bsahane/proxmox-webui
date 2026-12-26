@@ -46,7 +46,7 @@ export default function Login() {
   const setup = usePublicSettings();
   const configured = setup.data?.configured ?? true;
   const institute = usePublicCourses().data?.institute;
-  usePageTitle(mode === 'login' ? 'Sign in' : 'Reset staff password', institute?.name);
+  usePageTitle(mode === 'login' ? 'Sign in' : 'Reset password', institute?.name);
   const realms = useQuery({
     queryKey: ['realms'],
     queryFn: () => proxmoxApi.realms(),
@@ -117,7 +117,7 @@ export default function Login() {
     setSubmitting(true);
     try {
       await proxmoxApi.resetPasswordWithOtp(resetUser.trim(), resetCode.trim(), newPassword);
-      pushToast({ title: 'Staff password updated', detail: 'Sign in with your new password.', tone: 'ok' });
+      pushToast({ title: 'Password updated', detail: 'Sign in with your new password.', tone: 'ok' });
       setUsername(resetUser.trim());
       setPassword('');
       setNeedsOtp(false);
@@ -148,9 +148,9 @@ export default function Login() {
             </>
           ) : (
             <>
-              <h1 className="text-2xl font-semibold tracking-tight">Reset staff password</h1>
+              <h1 className="text-2xl font-semibold tracking-tight">Reset password</h1>
               <p className="mt-1.5 text-ink-2">
-                We’ll send a 6-digit code to the WhatsApp number registered on your staff account.
+                We’ll send a 6-digit code to the WhatsApp number registered on your account.
               </p>
             </>
           )}
@@ -188,7 +188,7 @@ export default function Login() {
                   }}
                   className="text-xs font-medium text-accent-ink underline underline-offset-2 hover:text-ink"
                 >
-                  Forgot staff password?
+                  Forgot password?
                 </button>
               </div>
               <div className="relative mt-1.5">
@@ -262,12 +262,12 @@ export default function Login() {
           <form onSubmit={submitForgotRequest} className="space-y-5 rounded-lg border border-line bg-surface p-6 shadow-panel">
             <div>
               <label htmlFor="reset-username" className="field-label">
-                Staff username
+                Username
               </label>
               <input
                 id="reset-username"
                 className="field data"
-                placeholder="priya"
+                placeholder="rahul"
                 autoComplete="username"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -279,7 +279,7 @@ export default function Login() {
             </div>
 
             <p className="rounded-md border border-line bg-surface-2 px-3 py-2.5 text-xs text-ink-2">
-              Students without a staff account cannot reset their password by WhatsApp — ask your instructor to reset your lab password.
+              Enter your username to get a 6-digit reset code on your registered WhatsApp number. If your number isn’t saved yet, ask your instructor.
             </p>
 
             {error && <ErrorBox message={error} />}

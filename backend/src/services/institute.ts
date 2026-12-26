@@ -148,12 +148,29 @@ export async function toggleSyllabusItem(cohort: string, itemKey: string, covere
 
 export const DOUBT_STATUSES = ['open', 'answered', 'resolved'] as const;
 export type DoubtStatus = (typeof DOUBT_STATUSES)[number];
+export const MAX_DOUBT_ATTACHMENT_CHARS = 550_000; // ~400 KB binary PNG/JPEG/WebP encoded as base64 data URL
+const DOUBT_ATTACHMENT_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+export function readDoubtAttachment(raw: unknown): string | null | { error: string } {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string') return { error: 'Screenshot attachment must be a base64 image data URL.' };
+  const s = raw.trim();
+  if (!s) return null;
+  if (s.length > MAX_DOUBT_ATTACHMENT_CHARS) {
+    return { error: 'Keep screenshot attachments under 400 KB.' };
+  }
+  if (!DOUBT_ATTACHMENT_RE.test(s)) {
+    return { error: 'Screenshots must be PNG, JPEG or WebP data URLs.' };
+  }
+  return s;
+}
 
 export interface DoubtInput {
   subject: string;
   body: string;
   pool: string;
   noteId: number | null;
+  attachment?: string | null;
 }
 
 export function readDoubtInput(raw: any): DoubtInput | { error: string } {
@@ -165,10 +182,14 @@ export function readDoubtInput(raw: any): DoubtInput | { error: string } {
   if (!POOL_RE.test(pool)) return { error: 'That lab name isn’t valid.' };
   const noteId = raw?.noteId ?? null;
   if (noteId !== null && (!Number.isInteger(noteId) || noteId < 1)) return { error: 'Pick a valid document, or leave it blank.' };
-  return { subject, body, pool, noteId };
+  const attachment = readDoubtAttachment(raw?.attachment ?? raw?.attachment_data);
+  if (attachment !== null && typeof attachment === 'object') return attachment;
+  return { subject, body, pool, noteId, ...(attachment ? { attachment } : {}) };
 }
 
 export async function createDoubt(who: { userid: string; student: string; cohort: string }, d: DoubtInput): Promise<number | { error: string }> {
+  const attachment = readDoubtAttachment(d.attachment);
+  if (attachment !== null && typeof attachment === 'object') return attachment;
   if (d.pool) {
     const owns = (await query('SELECT 1 FROM labs WHERE pool = $1 AND username = $2', [d.pool, who.userid])).rowCount === 1;
     if (!owns) return { error: 'Pick one of your own labs, or leave the lab blank.' };
@@ -187,8 +208,8 @@ export async function createDoubt(who: { userid: string; student: string; cohort
       )
     ).rows[0].id;
     await client.query(
-      'INSERT INTO doubt_messages (doubt_id, author, from_staff, body) VALUES ($1, $2, FALSE, $3)',
-      [id, who.student, d.body],
+      'INSERT INTO doubt_messages (doubt_id, author, from_staff, body, attachment_data) VALUES ($1, $2, FALSE, $3, $4)',
+      [id, who.student, d.body, attachment],
     );
     await client.query('COMMIT');
     return id;
@@ -241,7 +262,11 @@ export async function getDoubtThread(id: number, userid: string | null) {
   ).rows[0];
   if (!row) return null;
   const messages = (
-    await query('SELECT id, author, from_staff, body, created_at FROM doubt_messages WHERE doubt_id = $1 ORDER BY id', [id])
+    await query(
+      `SELECT id, author, from_staff, body, attachment_data AS attachment, attachment_data, created_at
+       FROM doubt_messages WHERE doubt_id = $1 ORDER BY id`,
+      [id],
+    )
   ).rows;
   return { ...row, messages };
 }
@@ -250,9 +275,12 @@ export async function replyToDoubt(
   id: number,
   who: { userid: string | null; author: string; fromStaff: boolean },
   rawBody: unknown,
+  rawAttachment?: unknown,
 ): Promise<{ ok: true; student: string } | { error: string; status?: number }> {
   const body = text(rawBody, 8000);
   if (!body) return { error: 'Write a reply before sending.' };
+  const attachment = readDoubtAttachment(rawAttachment);
+  if (attachment !== null && typeof attachment === 'object') return attachment;
   const client = await getClient();
   let studentUserid = '';
   let studentName = '';
@@ -273,8 +301,8 @@ export async function replyToDoubt(
     messageId = Number(
       (
         await client.query(
-          'INSERT INTO doubt_messages (doubt_id, author, from_staff, body) VALUES ($1, $2, $3, $4) RETURNING id',
-          [id, who.author, who.fromStaff, body],
+          'INSERT INTO doubt_messages (doubt_id, author, from_staff, body, attachment_data) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+          [id, who.author, who.fromStaff, body, attachment],
         )
       ).rows[0].id,
     );
@@ -1332,6 +1360,8 @@ export async function publicCorporateReport(code: string) {
 export async function forgetStudentInstituteData(userid: string): Promise<void> {
   const archived = `${userid} (deleted ${new Date().toISOString().slice(0, 19).replace('T', ' ')})`;
   await query('DELETE FROM notifications WHERE userid = $1', [userid]);
+  await query('DELETE FROM student_lesson_progress WHERE userid = $1', [userid]);
+  await query('DELETE FROM student_password_resets WHERE userid = $1', [userid]);
   await query('DELETE FROM student_profiles WHERE userid = $1', [userid]);
   await query('DELETE FROM doubts WHERE userid = $1', [userid]);
   await query('DELETE FROM feedback_responses WHERE userid = $1', [userid]);

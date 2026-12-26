@@ -59,6 +59,19 @@ export function useMachines() {
   };
 }
 
+/** Student "Today at Skynet" summary: next class, pending homework, practice streak, readiness & alumni status. */
+export function useMyToday() {
+  const username = useAuthStore((s) => s.username);
+  const isStudent = useAuthStore((s) => s.isStudent);
+  return useQuery({
+    queryKey: ['my-today', username],
+    enabled: username !== null && isStudent,
+    queryFn: () => proxmoxApi.myToday(),
+    staleTime: 30_000,
+    refetchInterval: 2 * 60_000,
+  });
+}
+
 export function usePublicSettings() {
   return useQuery({ queryKey: ['publicSettings'], queryFn: () => proxmoxApi.publicSettings(), staleTime: 60_000 });
 }

@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BellRing, CalendarPlus, ExternalLink, Loader2, Plus, Star, Trash2 } from 'lucide-react';
+import { BellRing, CalendarPlus, ExternalLink, Loader2, Pencil, Plus, Star, Trash2, Video } from 'lucide-react';
 import { ConfirmDialog } from '@/components/machine';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading, Modal } from '@/components/ui/feedback';
@@ -12,16 +12,16 @@ import { pushToast } from '@/lib/ui-store';
 import { formatDay, plural, useWhatsApp } from '@/lib/updates';
 import { cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { AttendanceMark, BatchClasses, ClassAlerts, ClassSession, CohortSurvey, SessionInput } from '@/types/proxmox';
+import type { AttendanceMark, BatchClasses, ClassAlerts, ClassSession, CohortSurvey, CourseLesson, LessonInput, SessionInput } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 const thead = 'border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2';
 const th = 'px-3 py-2.5 font-medium first:pl-5';
 const td = 'px-3 py-3 first:pl-5';
 
-type BatchView = 'timetable' | 'attendance' | 'syllabus' | 'feedback';
+type BatchView = 'timetable' | 'attendance' | 'syllabus' | 'lessons' | 'feedback';
 
-/** Each batch's timetable, attendance register, syllabus progress and module feedback. */
+/** Each batch's timetable, attendance register, syllabus progress, structured lessons & homework, and module feedback. */
 export default function AdminClasses() {
   const cohorts = useQuery({ queryKey: ['cohorts'], queryFn: () => proxmoxApi.cohorts() });
   const [params, setParams] = useSearchParams();
@@ -33,6 +33,10 @@ export default function AdminClasses() {
   useEffect(() => {
     if (!cohort && cohorts.data?.length) setParams({ batch: cohorts.data[0].id }, { replace: true });
   }, [cohort, cohorts.data, setParams]);
+
+  const batch = useBatch(cohort);
+  const linkedCourseId = batch.data?.syllabus?.courseId ?? null;
+  const activeView: BatchView = view === 'lessons' && !linkedCourseId ? 'syllabus' : view;
 
   if (cohorts.isLoadingError) return <Alert>{explain(cohorts.error)}</Alert>;
   if (!cohorts.data) return <Loading>Loading batches…</Loading>;
@@ -58,12 +62,13 @@ export default function AdminClasses() {
           <SegmentedControl
             size="sm"
             ariaLabel="View"
-            value={view}
+            value={activeView}
             onChange={setView}
             options={[
               { value: 'timetable', label: 'Timetable' },
               { value: 'attendance', label: 'Attendance' },
               { value: 'syllabus', label: 'Syllabus' },
+              ...(linkedCourseId ? [{ value: 'lessons' as const, label: 'Lessons & homework' }] : []),
               { value: 'feedback', label: 'Feedback' },
             ]}
           />
@@ -72,7 +77,7 @@ export default function AdminClasses() {
           <BellRing aria-hidden /> WhatsApp alerts
         </Button>
       </div>
-      {cohort && <Batch key={cohort} cohort={cohort} view={view} />}
+      {cohort && <Batch key={cohort} cohort={cohort} view={activeView} batch={batch} />}
       <Modal open={alertsOpen} onOpenChange={setAlertsOpen} title="Automatic WhatsApp class alerts">
         {alertsOpen && <ClassAlertsModal onDone={() => setAlertsOpen(false)} />}
       </Modal>
@@ -81,16 +86,18 @@ export default function AdminClasses() {
 }
 
 function useBatch(cohort: string) {
-  return useQuery({ queryKey: ['classes', cohort], queryFn: () => proxmoxApi.batchClasses(cohort) });
+  return useQuery({ queryKey: ['classes', cohort], queryFn: () => proxmoxApi.batchClasses(cohort), enabled: Boolean(cohort) });
 }
 
-function Batch({ cohort, view }: { cohort: string; view: BatchView }) {
-  const batch = useBatch(cohort);
+function Batch({ cohort, view, batch }: { cohort: string; view: BatchView; batch: ReturnType<typeof useBatch> }) {
   if (batch.isLoadingError) return <Alert>{explain(batch.error)}</Alert>;
   if (!batch.data) return <Loading>Loading the batch…</Loading>;
   if (view === 'timetable') return <Timetable cohort={cohort} data={batch.data} />;
   if (view === 'attendance') return <AttendanceTable data={batch.data} />;
   if (view === 'syllabus') return <SyllabusTracker cohort={cohort} data={batch.data} />;
+  if (view === 'lessons' && batch.data.syllabus) {
+    return <LessonsManager courseId={batch.data.syllabus.courseId} courseName={batch.data.syllabus.courseName} />;
+  }
   return <FeedbackPanel cohort={cohort} data={batch.data} />;
 }
 
@@ -153,7 +160,15 @@ function Timetable({ cohort, data }: { cohort: string; data: BatchClasses }) {
   );
 }
 
-const asInput = (s: ClassSession): SessionInput => ({ cohort: s.cohort, topic: s.topic, startsAt: s.starts_at, minutes: s.minutes, mode: s.mode, link: s.link });
+const asInput = (s: ClassSession): SessionInput => ({
+  cohort: s.cohort,
+  topic: s.topic,
+  startsAt: s.starts_at,
+  minutes: s.minutes,
+  mode: s.mode,
+  link: s.link,
+  recordingUrl: s.recording_url ?? '',
+});
 
 function SessionList({
   title, empty, sessions, roster, onRegister, onEdit, onToggle, onDelete,
@@ -204,6 +219,14 @@ function SessionList({
                           </a>
                         </>
                       )}
+                      {s.recording_url && (
+                        <>
+                          {' · '}
+                          <a href={s.recording_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-accent-ink hover:underline">
+                            <Video className="h-3 w-3" aria-hidden /> recording <ExternalLink className="h-3 w-3" aria-hidden />
+                          </a>
+                        </>
+                      )}
                     </span>
                   </td>
                   <td className={cn(td, 'whitespace-nowrap')}>
@@ -249,13 +272,22 @@ function SessionForm({ cohort, session, onDone }: { cohort: string; session: Cla
     minutes: session?.minutes ?? 120,
     mode: session?.mode ?? ('offline' as 'online' | 'offline'),
     link: session?.link ?? '',
+    recordingUrl: session?.recording_url ?? '',
     repeat: 'none' as 'none' | 'weekly' | 'weekdays',
     count: 8,
   });
   const qc = useQueryClient();
   const save = useMutation({
     mutationFn: async () => {
-      const s: SessionInput = { cohort, topic: f.topic, startsAt: fromLocalInput(f.start), minutes: f.minutes, mode: f.mode, link: f.mode === 'online' ? f.link : '' };
+      const s: SessionInput = {
+        cohort,
+        topic: f.topic,
+        startsAt: fromLocalInput(f.start),
+        minutes: f.minutes,
+        mode: f.mode,
+        link: f.mode === 'online' ? f.link : '',
+        recordingUrl: f.recordingUrl.trim(),
+      };
       if (session) {
         await proxmoxApi.changeClass(session.id, { ...s, cancelled: session.cancelled });
         return 1;
@@ -314,6 +346,20 @@ function SessionForm({ cohort, session, onDone }: { cohort: string; session: Cla
           <input id="cls-link" type="url" className="field" placeholder="https://meet.google.com/…" maxLength={300} value={f.link} onChange={(e) => setF({ ...f, link: e.target.value })} />
         </div>
       )}
+      <div>
+        <label htmlFor="cls-rec" className="field-label">
+          Recording link <span className="font-normal text-ink-2">(optional, https://)</span>
+        </label>
+        <input
+          id="cls-rec"
+          type="url"
+          className="field"
+          placeholder="https://drive.google.com/… or YouTube unlisted link"
+          maxLength={400}
+          value={f.recordingUrl}
+          onChange={(e) => setF({ ...f, recordingUrl: e.target.value })}
+        />
+      </div>
       {!session && (
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
@@ -587,6 +633,312 @@ function SyllabusTracker({ cohort, data }: { cohort: string; data: BatchClasses 
         </>
       )}
     </div>
+  );
+}
+
+function LessonsManager({ courseId, courseName }: { courseId: number; courseName: string }) {
+  const qc = useQueryClient();
+  const lessons = useQuery({ queryKey: ['course-lessons', courseId], queryFn: () => proxmoxApi.courseLessons(courseId) });
+  const adminNotes = useQuery({ queryKey: ['admin-notes'], queryFn: () => proxmoxApi.adminNotes() });
+  const [editing, setEditing] = useState<CourseLesson | 'new' | null>(null);
+  const [deleting, setDeleting] = useState<CourseLesson | null>(null);
+
+  const refresh = () => qc.invalidateQueries({ queryKey: ['course-lessons', courseId] });
+
+  const del = useMutation({
+    mutationFn: (id: number) => proxmoxApi.deleteCourseLesson(id),
+    onSuccess: () => pushToast({ title: 'Lesson deleted' }),
+    onSettled: refresh,
+  });
+
+  if (lessons.isLoadingError) return <Alert>{explain(lessons.error)}</Alert>;
+  if (!lessons.data) return <Loading>Loading lessons…</Loading>;
+
+  const all = lessons.data;
+  const groups: { module: string; items: CourseLesson[] }[] = [];
+  for (const item of all) {
+    const mod = item.module_title || 'Course lessons';
+    const last = groups[groups.length - 1];
+    if (last && last.module === mod) last.items.push(item);
+    else groups.push({ module: mod, items: [item] });
+  }
+  const nextSort = all.length > 0 ? Math.max(...all.map((l) => l.sort_order)) + 10 : 10;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-prose text-ink-2">
+          Structured modules, study notes, and homework for <strong className="font-medium text-ink">{courseName}</strong>. Lessons tagged with an exam objective auto-complete when a student passes that objective in an auto-graded exam.
+        </p>
+        <Button variant="primary" onClick={() => setEditing('new')}>
+          <Plus aria-hidden /> Add lesson
+        </Button>
+      </div>
+
+      {del.isError && <Alert>{explain(del.error)}</Alert>}
+
+      {all.length === 0 ? (
+        <p className={cn(panel, 'px-5 py-10 text-center text-ink-2')}>
+          No structured lessons on “{courseName}” yet. Add your first module lesson and homework task above.
+        </p>
+      ) : (
+        <div className="space-y-4">
+          {groups.map((g, gi) => (
+            <section key={`${g.module}-${gi}`} className={cn(panel, 'overflow-hidden')} aria-label={g.module}>
+              <h2 className="border-b border-line bg-surface-2 px-5 py-2.5 text-sm font-semibold">{g.module}</h2>
+              <ul className="divide-y divide-line text-sm">
+                {g.items.map((item) => (
+                  <li key={item.id} className="flex flex-wrap items-start justify-between gap-3 px-5 py-3.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium [overflow-wrap:anywhere]">{item.title}</span>
+                        {item.objective_tag && (
+                          <span className="data rounded-control border border-line bg-surface-2 px-1.5 py-0.5 text-[11px] text-ink-2">
+                            {item.objective_tag}
+                          </span>
+                        )}
+                        {item.note_title && (
+                          <span className="rounded-control border border-line bg-surface-2 px-1.5 py-0.5 text-[11px] text-ink-2">
+                            Note: {item.note_title}
+                          </span>
+                        )}
+                        {item.due_days_offset !== null && (
+                          <span className="data text-xs text-ink-2">Due day +{item.due_days_offset}</span>
+                        )}
+                      </div>
+                      {item.homework && (
+                        <p className="mt-1 whitespace-pre-line text-xs text-ink-2">{item.homework}</p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(item)}>
+                        <Pencil aria-hidden /> Edit
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Delete ${item.title}`}
+                        onClick={() => setDeleting(item)}
+                      >
+                        <Trash2 aria-hidden />
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      )}
+
+      <Modal
+        open={editing !== null}
+        onOpenChange={(o) => !o && setEditing(null)}
+        title={editing === 'new' ? `Add lesson to ${courseName}` : 'Edit lesson'}
+      >
+        {editing !== null && (
+          <LessonForm
+            courseId={courseId}
+            lesson={editing === 'new' ? null : editing}
+            defaultSortOrder={nextSort}
+            notes={adminNotes.data ?? []}
+            onDone={() => {
+              setEditing(null);
+              refresh();
+            }}
+          />
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        tone="day"
+        open={deleting !== null}
+        onOpenChange={(o) => !o && setDeleting(null)}
+        title={`Delete lesson “${deleting?.title ?? ''}”?`}
+        body="This removes the lesson and any completion checkmarks students recorded for it."
+        confirmLabel="Delete lesson"
+        onConfirm={() => {
+          if (deleting) del.mutate(deleting.id);
+          setDeleting(null);
+        }}
+      />
+    </div>
+  );
+}
+
+function LessonForm({
+  courseId,
+  lesson,
+  defaultSortOrder,
+  notes,
+  onDone,
+}: {
+  courseId: number;
+  lesson: CourseLesson | null;
+  defaultSortOrder: number;
+  notes: { id: number; title: string; kind: string }[];
+  onDone: () => void;
+}) {
+  const [f, setF] = useState({
+    moduleTitle: lesson?.module_title ?? '',
+    title: lesson?.title ?? '',
+    sortOrder: lesson?.sort_order ?? defaultSortOrder,
+    noteId: lesson?.note_id ?? (null as number | null),
+    homework: lesson?.homework ?? '',
+    dueDaysOffset: lesson?.due_days_offset !== null && lesson?.due_days_offset !== undefined ? String(lesson.due_days_offset) : '',
+    objectiveTag: lesson?.objective_tag ?? '',
+  });
+
+  const save = useMutation({
+    mutationFn: () => {
+      const input: LessonInput = {
+        moduleTitle: f.moduleTitle.trim(),
+        title: f.title.trim(),
+        sortOrder: Number.isInteger(Number(f.sortOrder)) ? Number(f.sortOrder) : 0,
+        noteId: f.noteId,
+        homework: f.homework.trim(),
+        dueDaysOffset: f.dueDaysOffset.trim() === '' ? null : Number(f.dueDaysOffset),
+        objectiveTag: f.objectiveTag.trim().toLowerCase(),
+      };
+      return lesson
+        ? proxmoxApi.updateCourseLesson(lesson.id, input)
+        : proxmoxApi.createCourseLesson(courseId, input);
+    },
+    onSuccess: () => {
+      pushToast({ title: lesson ? 'Lesson updated' : 'Lesson added', tone: 'ok' });
+      onDone();
+    },
+  });
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(ev) => {
+        ev.preventDefault();
+        save.mutate();
+      }}
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="lsn-mod" className="field-label">
+            Module title <span className="font-normal text-ink-2">(optional)</span>
+          </label>
+          <input
+            id="lsn-mod"
+            className="field"
+            maxLength={120}
+            placeholder="Module 2: Storage & LVM"
+            value={f.moduleTitle}
+            onChange={(e) => setF({ ...f, moduleTitle: e.target.value })}
+          />
+        </div>
+        <div>
+          <label htmlFor="lsn-sort" className="field-label">
+            Order
+          </label>
+          <input
+            id="lsn-sort"
+            type="number"
+            min={-10000}
+            max={10000}
+            className="field data"
+            value={f.sortOrder}
+            onChange={(e) => setF({ ...f, sortOrder: Number(e.target.value) })}
+          />
+        </div>
+      </div>
+
+      <div>
+        <label htmlFor="lsn-title" className="field-label">
+          Lesson title
+        </label>
+        <input
+          id="lsn-title"
+          className="field"
+          autoFocus
+          maxLength={200}
+          placeholder="Create and resize LVM logical volumes with XFS & ext4"
+          value={f.title}
+          onChange={(e) => setF({ ...f, title: e.target.value })}
+          required
+        />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="sm:col-span-1">
+          <label htmlFor="lsn-note" className="field-label">
+            Linked note / paper
+          </label>
+          <select
+            id="lsn-note"
+            className="field"
+            value={f.noteId ?? ''}
+            onChange={(e) => setF({ ...f, noteId: e.target.value ? Number(e.target.value) : null })}
+          >
+            <option value="">None</option>
+            {notes.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.title}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="lsn-obj" className="field-label">
+            Objective tag
+          </label>
+          <input
+            id="lsn-obj"
+            className="field data"
+            maxLength={40}
+            pattern="[a-z0-9][a-z0-9_\-]{0,39}"
+            placeholder="lvm"
+            value={f.objectiveTag}
+            onChange={(e) => setF({ ...f, objectiveTag: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '') })}
+          />
+        </div>
+        <div>
+          <label htmlFor="lsn-due" className="field-label">
+            Due offset (days)
+          </label>
+          <input
+            id="lsn-due"
+            type="number"
+            min={0}
+            max={365}
+            className="field data"
+            placeholder="e.g. 7"
+            value={f.dueDaysOffset}
+            onChange={(e) => setF({ ...f, dueDaysOffset: e.target.value })}
+          />
+        </div>
+      </div>
+
+      <div>
+        <label htmlFor="lsn-hw" className="field-label">
+          Homework / lab exercise <span className="font-normal text-ink-2">(optional)</span>
+        </label>
+        <textarea
+          id="lsn-hw"
+          className="field min-h-24"
+          maxLength={2000}
+          placeholder="On servera, create vg_data and a 400 MiB lv_app mounted persistently at /srv/app."
+          value={f.homework}
+          onChange={(e) => setF({ ...f, homework: e.target.value })}
+        />
+      </div>
+
+      {save.isError && <Alert>{explain(save.error)}</Alert>}
+      <div className="flex gap-2">
+        <Button type="submit" variant="primary" disabled={save.isPending || !f.title.trim()}>
+          {save.isPending && <Loader2 className="animate-spin" />}
+          {lesson ? 'Save lesson' : 'Add lesson'}
+        </Button>
+        <Button type="button" variant="ghost" onClick={onDone}>
+          Back
+        </Button>
+      </div>
+    </form>
   );
 }
 

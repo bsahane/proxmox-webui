@@ -1,15 +1,21 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { query } from '../database/index.js';
-import { CsrfError, resolveCaller } from '../middleware/admin.js';
+import { CsrfError, resolveCaller, type Caller } from '../middleware/admin.js';
 import { NODE_RE, pveError, userCan, verifyTicketIdentity, waitTask } from '../services/proxmox.js';
 import { labsByPools, launchLabOnDemand } from '../services/labs.js';
 import { resolveLabNetwork } from '../services/blueprints.js';
 import { authorizeGuestAccess, studentFleetView } from '../services/studentAccess.js';
-import { checkStudentCanRunVm, listPointLedger, triggerPointsMeterNow } from '../services/points.js';
+import {
+  checkStudentCanRunVm,
+  getStudentPoints,
+  listDailyPointUsage,
+  listPointLedger,
+  triggerPointsMeterNow,
+} from '../services/points.js';
 import { visibleNoteBody, visibleNotes } from '../services/notes.js';
 import { settings } from '../services/settings.js';
 import { listExams, readExamProgress, readExamStart, startExam, updateExam } from '../services/exams.js';
-import { GRADING_BUSY, isLabBeingGraded } from '../services/grading.js';
+import { applyTemplateParams, GRADING_BUSY, isLabBeingGraded } from '../services/grading.js';
 
 export const labsRouter = Router();
 
@@ -25,12 +31,12 @@ labsRouter.use(wrap(async (req: Request, res: Response, next: NextFunction) => {
       res.status(401).json({ message: 'Sign in to Proxmox first.' });
       return;
     }
-    if (!caller.pveTicket) {
+    if (!caller.pveTicket && !caller.isStudent) {
       res.status(403).json({ message: 'This account does not have Proxmox lab access.' });
       return;
     }
     res.locals.caller = caller;
-    res.locals.ticket = caller.pveTicket;
+    res.locals.ticket = caller.pveTicket ?? '';
     res.locals.csrf = caller.pveCsrf ?? '';
     next();
   } catch (e) {
@@ -44,6 +50,16 @@ labsRouter.use(wrap(async (req: Request, res: Response, next: NextFunction) => {
 
 /** Unified student/admin lab & machine view across all registered standalone Proxmox servers. */
 labsRouter.get('/mine', wrap(async (_req: Request, res: Response) => {
+  const sessionCaller = res.locals.caller as Caller;
+  if (!res.locals.ticket) {
+    res.json({
+      labs: [],
+      machines: [],
+      points: await getStudentPoints(sessionCaller.actor),
+      alumni: true,
+    });
+    return;
+  }
   const view = await studentFleetView(res.locals.ticket, res.locals.csrf);
   if (!view) {
     res.status(401).json({ message: 'Your session has ended. Sign in again.' });
@@ -52,19 +68,39 @@ labsRouter.get('/mine', wrap(async (_req: Request, res: Response) => {
   res.json({ labs: view.labs, machines: view.machines, points: view.points });
 }));
 
-/** Current student point balance and recent point ledger entries. */
+/** Current student point balance, recent point ledger entries, and daily per-pool usage. */
 labsRouter.get('/points', wrap(async (_req: Request, res: Response) => {
+  const sessionCaller = res.locals.caller as Caller;
+  if (!res.locals.ticket) {
+    const [points, ledger, dailyUsage] = await Promise.all([
+      getStudentPoints(sessionCaller.actor),
+      listPointLedger(sessionCaller.actor, 25),
+      listDailyPointUsage(sessionCaller.actor, 30),
+    ]);
+    res.json({ points, ledger, dailyUsage });
+    return;
+  }
   const view = await studentFleetView(res.locals.ticket, res.locals.csrf);
   if (!view) {
     res.status(401).json({ message: 'Your session has ended. Sign in again.' });
     return;
   }
-  const ledger = view.caller.isAdmin ? [] : await listPointLedger(view.caller.username, 25);
-  res.json({ points: view.points, ledger });
+  const [ledger, dailyUsage] = view.caller.isAdmin
+    ? [[], []]
+    : await Promise.all([
+        listPointLedger(view.caller.username, 25),
+        listDailyPointUsage(view.caller.username, 30),
+      ]);
+  res.json({ points: view.points, ledger, dailyUsage });
 }));
 
-/** Notes and question papers shared with the caller's labs. Admins get every shared note, to check what students see. */
+/** Notes and question papers shared with the caller's labs (or cohort course blueprint for alumni). */
 labsRouter.get('/notes', wrap(async (_req: Request, res: Response) => {
+  const sessionCaller = res.locals.caller as Caller;
+  if (!res.locals.ticket) {
+    res.json(await visibleNotes(sessionCaller.actor));
+    return;
+  }
   const caller = await verifyTicketIdentity(res.locals.ticket);
   if (!caller) {
     res.status(401).json({ message: 'Your session has ended. Sign in again.' });
@@ -74,30 +110,58 @@ labsRouter.get('/notes', wrap(async (_req: Request, res: Response) => {
 }));
 
 labsRouter.get('/notes/:id', wrap(async (req: Request, res: Response) => {
-  const caller = await verifyTicketIdentity(res.locals.ticket);
-  if (!caller) {
-    res.status(401).json({ message: 'Your session has ended. Sign in again.' });
-    return;
+  const sessionCaller = res.locals.caller as Caller;
+  let readerUsername: string | null;
+  if (!res.locals.ticket) {
+    readerUsername = sessionCaller.actor;
+  } else {
+    const caller = await verifyTicketIdentity(res.locals.ticket);
+    if (!caller) {
+      res.status(401).json({ message: 'Your session has ended. Sign in again.' });
+      return;
+    }
+    readerUsername = caller.isAdmin ? null : caller.username;
   }
   const id = /^\d{1,9}$/.test(req.params.id) ? Number(req.params.id) : null;
-  const body = id === null ? null : await visibleNoteBody(id, caller.isAdmin ? null : caller.username);
+  let body = id === null ? null : await visibleNoteBody(id, readerUsername);
   if (body === null) {
     res.status(404).json({ message: 'This document isn’t shared with you any more.' });
     return;
+  }
+  const rawAttemptId = typeof req.query.attemptId === 'string' ? req.query.attemptId.trim() : '';
+  if (id !== null && /^\d{1,9}$/.test(rawAttemptId)) {
+    const att = (
+      await query(
+        'SELECT params FROM exam_attempts WHERE id = $1 AND note_id = $2 AND ($3::text IS NULL OR userid = $3) LIMIT 1',
+        [Number(rawAttemptId), id, readerUsername],
+      )
+    ).rows[0];
+    if (att?.params && typeof att.params === 'object' && !Array.isArray(att.params)) {
+      body = applyTemplateParams(body, att.params as Record<string, string>);
+    }
   }
   res.json({ body });
 }));
 
 /* ── Practice exams (own attempts only; see services/exams.ts) ─────────── */
 
-/** The verified caller; answers 401 itself when the session has ended. */
+/** The verified Proxmox caller for active lab operations; answers 401/403 itself when missing. */
 async function callerOr401(res: Response) {
+  if (!res.locals.ticket) {
+    res.status(403).json({ message: 'Active Proxmox lab access is required for this action.' });
+    return null;
+  }
   const caller = await verifyTicketIdentity(res.locals.ticket);
   if (!caller) res.status(401).json({ message: 'Your session has ended. Sign in again.' });
   return caller;
 }
 
 labsRouter.get('/exams', wrap(async (_req: Request, res: Response) => {
+  const sessionCaller = res.locals.caller as Caller;
+  if (!res.locals.ticket) {
+    res.json(await listExams(sessionCaller.actor, 50));
+    return;
+  }
   const caller = await callerOr401(res);
   if (caller) res.json(await listExams(caller.username, 50));
 }));
@@ -135,6 +199,10 @@ labsRouter.patch('/exams/:id', wrap(async (req: Request, res: Response) => {
 
 /** Launch an assigned on-demand lab onto an available online node (or wake a standby server). */
 labsRouter.post('/launch/:labId', wrap(async (req: Request, res: Response) => {
+  if (!res.locals.ticket) {
+    res.status(403).json({ message: 'Active Proxmox lab access is required for this action.' });
+    return;
+  }
   const caller = await verifyTicketIdentity(res.locals.ticket);
   if (!caller) {
     res.status(401).json({ message: 'Your session has ended. Sign in again.' });
@@ -244,6 +312,10 @@ labsRouter.post('/machines/:nodeSlug/:type/:vmid/rebuild', wrap(async (req: Requ
 
 /** Resolved network (CIDR, domain, gateway, DNS) and per-machine IPs for pools the caller owns or can audit. */
 labsRouter.get('/networks', wrap(async (req: Request, res: Response) => {
+  if (!res.locals.ticket) {
+    res.json({});
+    return;
+  }
   const caller = await verifyTicketIdentity(res.locals.ticket);
   if (!caller) {
     res.status(401).json({ message: 'Sign in first.' });

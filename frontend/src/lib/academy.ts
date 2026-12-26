@@ -191,3 +191,94 @@ export function suggestStudentUsername(name: string, phone = ''): string {
   const trimmed = validStart.slice(0, 28).replace(/\.+$/g, '');
   return trimmed.length >= 2 ? trimmed : `${trimmed}${tail || '01'}`;
 }
+
+/* ── Doubt screenshot compression & clipboard paste ─────────────────── */
+
+const MAX_DOUBT_IMG_DIM = 1280;
+const MAX_DOUBT_DATA_URL_CHARS = 495_000;
+const DOUBT_ACCEPTED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const VALID_DOUBT_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+function loadBrowserImage(file: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not read that image file. Use a PNG, JPEG, or WebP screenshot.'));
+    };
+    img.src = url;
+  });
+}
+
+function drawDoubtImageToDataUrl(
+  img: HTMLImageElement,
+  maxDim: number,
+  mime: 'image/webp' | 'image/jpeg',
+  quality: number,
+): string {
+  const w = img.naturalWidth || img.width || 1;
+  const h = img.naturalHeight || img.height || 1;
+  const scale = Math.min(1, maxDim / Math.max(w, h));
+  const targetW = Math.max(1, Math.round(w * scale));
+  const targetH = Math.max(1, Math.round(h * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Browser canvas is unavailable for screenshot compression.');
+  if (mime === 'image/jpeg') {
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(0, 0, targetW, targetH);
+  }
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+  return canvas.toDataURL(mime, quality);
+}
+
+/** Downscale and compress a screenshot to WebP/JPEG (< 500,000 data-URL characters). */
+export async function compressDoubtScreenshot(file: File): Promise<string> {
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Pick a PNG, JPEG, or WebP screenshot.');
+  }
+  const img = await loadBrowserImage(file);
+  const attempts: { maxDim: number; mime: 'image/webp' | 'image/jpeg'; quality: number }[] = [
+    { maxDim: MAX_DOUBT_IMG_DIM, mime: 'image/webp', quality: 0.82 },
+    { maxDim: MAX_DOUBT_IMG_DIM, mime: 'image/jpeg', quality: 0.82 },
+    { maxDim: 1024, mime: 'image/jpeg', quality: 0.72 },
+    { maxDim: 800, mime: 'image/jpeg', quality: 0.62 },
+  ];
+
+  for (const a of attempts) {
+    const out = drawDoubtImageToDataUrl(img, a.maxDim, a.mime, a.quality);
+    if (out.length < MAX_DOUBT_DATA_URL_CHARS && VALID_DOUBT_DATA_URL_RE.test(out)) {
+      return out;
+    }
+  }
+  throw new Error('That screenshot is still too large after compression. Crop closer to the error and try again.');
+}
+
+/** Extract an image from a paste event on a doubt textarea, compressing and attaching it automatically. */
+export function handleDoubtPaste(
+  e: { clipboardData?: DataTransfer | null; preventDefault: () => void },
+  onChange: (dataUrl: string | null) => void,
+  onBusy?: (busy: boolean) => void,
+  onError?: (msg: string | null) => void,
+): void {
+  const item = Array.from(e.clipboardData?.items ?? []).find(
+    (it) => it.kind === 'file' && (DOUBT_ACCEPTED_MIMES.has(it.type) || it.type.startsWith('image/')),
+  );
+  const file = item?.getAsFile();
+  if (!file) return;
+  e.preventDefault();
+  onError?.(null);
+  onBusy?.(true);
+  compressDoubtScreenshot(file)
+    .then((dataUrl) => onChange(dataUrl))
+    .catch((err) => onError?.((err as Error).message))
+    .finally(() => onBusy?.(false));
+}

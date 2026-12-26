@@ -225,6 +225,8 @@ export function MachineActions({
   compact,
   startDisabled,
   startDisabledReason,
+  rebuildDisabled,
+  rebuildDisabledReason,
 }: {
   m: Machine;
   act: Act;
@@ -232,6 +234,8 @@ export function MachineActions({
   compact?: boolean | 'sm';
   startDisabled?: boolean;
   startDisabledReason?: string;
+  rebuildDisabled?: boolean;
+  rebuildDisabledReason?: string;
 }) {
   const [confirming, setConfirming] = useState<LabAction | null>(null);
   const night = tone === 'night';
@@ -290,7 +294,12 @@ export function MachineActions({
               <PowerOff className="h-4 w-4" /> Power off
             </Menu.Item>
             <Menu.Separator className={cn('my-1 h-px', night ? 'bg-night-line' : 'bg-line')} />
-            <Menu.Item className={cn(item, night ? 'text-night-danger' : 'text-danger')} onSelect={() => ask('rebuild')}>
+            <Menu.Item
+              className={cn(item, night ? 'text-night-danger' : 'text-danger')}
+              disabled={Boolean(rebuildDisabled)}
+              title={rebuildDisabled ? rebuildDisabledReason : undefined}
+              onSelect={() => ask('rebuild')}
+            >
               <History className="h-4 w-4" /> Rebuild from snapshot…
             </Menu.Item>
           </Menu.Content>

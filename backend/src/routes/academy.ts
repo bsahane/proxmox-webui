@@ -24,6 +24,16 @@ import {
   toggleSurvey, toggleSyllabusItem, updateExamBooking, updatePlacementApplication,
 } from '../services/institute.js';
 import {
+  createCourseLesson,
+  deleteCourseLesson,
+  getStudentToday,
+  listCourseLessons,
+  listStudentLessons,
+  readLessonInput,
+  setStudentLessonComplete,
+  updateCourseLesson,
+} from '../services/learning.js';
+import {
   getNotificationSettingsView, listUserNotifications, markNotificationsRead, readMarkNotificationsInput, readNotificationSettings,
 } from '../services/notify.js';
 import { getPerson, listRosterStudents, rosterPve } from '../services/people.js';
@@ -372,6 +382,58 @@ academyRouter.delete('/surveys/:id', canTeach, wrap(async (req, res) => {
   res.status(204).end();
 }));
 
+/* Structured learning path (modules -> lessons per course) */
+
+academyRouter.get('/courses/:courseId/lessons', canTeach, wrap(async (req, res) => {
+  const courseId = idOf(req.params.courseId);
+  const lessons = courseId ? await listCourseLessons(courseId) : null;
+  if (lessons === null) return bad(res, 'That course wasn’t found.', 404);
+  res.json(lessons);
+}));
+
+academyRouter.post('/courses/:courseId/lessons', canTeach, wrap(async (req, res) => {
+  const courseId = idOf(req.params.courseId);
+  if (!courseId) return bad(res, 'That course wasn’t found.', 404);
+  const parsed = readLessonInput(req.body);
+  if ('error' in parsed) return bad(res, parsed.error);
+  const created = await createCourseLesson(courseId, parsed);
+  if ('error' in created) return bad(res, created.error, created.status ?? 400);
+  await audit(res.locals.admin, 'lesson.create', created.title, {
+    id: created.id,
+    courseId,
+    moduleTitle: created.module_title,
+    objectiveTag: created.objective_tag,
+  });
+  res.status(201).json(created);
+}));
+
+academyRouter.put('/lessons/:id', canTeach, wrap(async (req, res) => {
+  const lessonId = idOf(req.params.id);
+  if (!lessonId) return bad(res, 'That lesson wasn’t found.', 404);
+  const parsed = readLessonInput(req.body);
+  if ('error' in parsed) return bad(res, parsed.error);
+  const updated = await updateCourseLesson(lessonId, parsed);
+  if ('error' in updated) return bad(res, updated.error, updated.status ?? 400);
+  await audit(res.locals.admin, 'lesson.update', updated.title, {
+    id: updated.id,
+    courseId: updated.course_id,
+    moduleTitle: updated.module_title,
+    objectiveTag: updated.objective_tag,
+  });
+  res.json(updated);
+}));
+
+academyRouter.delete('/lessons/:id', canTeach, wrap(async (req, res) => {
+  const lessonId = idOf(req.params.id);
+  const deleted = lessonId ? await deleteCourseLesson(lessonId) : null;
+  if (!deleted) return bad(res, 'That lesson was already deleted.', 404);
+  await audit(res.locals.admin, 'lesson.delete', deleted.title, {
+    id: lessonId,
+    courseId: deleted.course_id,
+  });
+  res.status(204).end();
+}));
+
 /* Doubts / tickets */
 
 academyRouter.get('/doubts', canTeach, wrap(async (_req, res) => {
@@ -385,7 +447,12 @@ academyRouter.get('/doubts/:id', canTeach, wrap(async (req, res) => {
 }));
 
 academyRouter.post('/doubts/:id/reply', canTeach, wrap(async (req, res) => {
-  const out = await replyToDoubt(idOf(req.params.id), { userid: null, author: res.locals.admin, fromStaff: true }, req.body?.body);
+  const out = await replyToDoubt(
+    idOf(req.params.id),
+    { userid: null, author: res.locals.admin, fromStaff: true },
+    req.body?.body,
+    req.body?.attachment ?? req.body?.attachment_data,
+  );
   if ('error' in out) return bad(res, out.error, out.status ?? 400);
   await audit(res.locals.admin, 'doubt.reply', out.student, { id: idOf(req.params.id) });
   res.status(204).end();
@@ -594,13 +661,39 @@ function requireStudent(me: StudentIdentity | null, res: Response): me is Studen
   return true;
 }
 
+meRouter.get('/today', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!me) return;
+  res.json(await getStudentToday(me));
+}));
+
+meRouter.get('/lessons', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  res.json(await listStudentLessons(me.userid, me.cohorts));
+}));
+
+meRouter.post('/lessons/:id/complete', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const lessonId = idOf(req.params.id);
+  if (!lessonId) return bad(res, 'That lesson wasn’t found.', 404);
+  if (typeof req.body?.completed !== 'boolean') {
+    return bad(res, 'Specify completed: true or false.');
+  }
+  const out = await setStudentLessonComplete(me.userid, me.cohorts, lessonId, req.body.completed);
+  if ('error' in out) return bad(res, out.error, out.status);
+  res.json({ ok: true, ...out });
+}));
+
 meRouter.get('/course', wrap(async (req, res) => {
   const me = await resolveMe(req, res);
   if (!me) return;
   const uid = me.isStudent ? me.userid : '';
-  const [base, syllabi, surveys, doubts, placements, examCentre] = await Promise.all([
+  const [base, syllabi, lessons, surveys, doubts, placements, examCentre] = await Promise.all([
     myCourse(uid, me.cohorts),
     Promise.all(me.cohorts.map((c) => getBatchSyllabus(c))),
+    me.isStudent ? listStudentLessons(uid, me.cohorts) : Promise.resolve([]),
     me.isStudent ? listStudentSurveys(uid, me.cohorts) : Promise.resolve([]),
     me.isStudent ? listStudentDoubts(uid) : Promise.resolve([]),
     me.isStudent ? listStudentPlacements(uid, me.cohorts) : Promise.resolve({ profile: null, jobs: [], applications: [] }),
@@ -611,6 +704,7 @@ meRouter.get('/course', wrap(async (req, res) => {
     institute: publicInstitute(settings().institute),
     ...base,
     syllabi: syllabi.filter((x) => x !== null),
+    lessons,
     surveys,
     doubts,
     placements,
@@ -641,7 +735,12 @@ meRouter.get('/doubts/:id', wrap(async (req, res) => {
 meRouter.post('/doubts/:id/reply', wrap(async (req, res) => {
   const me = await resolveMe(req, res);
   if (!requireStudent(me, res)) return;
-  const out = await replyToDoubt(idOf(req.params.id), { userid: me.userid, author: me.student, fromStaff: false }, req.body?.body);
+  const out = await replyToDoubt(
+    idOf(req.params.id),
+    { userid: me.userid, author: me.student, fromStaff: false },
+    req.body?.body,
+    req.body?.attachment ?? req.body?.attachment_data,
+  );
   if ('error' in out) return bad(res, out.error, out.status ?? 400);
   res.status(204).end();
 }));

@@ -7,6 +7,7 @@ export interface AuthState {
   displayName: string | null;
   roles: StaffRole[];
   isStudent: boolean;
+  isAlumni: boolean;
   hasPveAdmin: boolean;
   ownerClaimed: boolean;
   isStaff: boolean;
@@ -20,6 +21,7 @@ const EMPTY_AUTH = {
   displayName: null,
   roles: [] as StaffRole[],
   isStudent: false,
+  isAlumni: false,
   hasPveAdmin: false,
   isStaff: false,
 };
@@ -31,6 +33,7 @@ function fromMeta(meta: SessionMeta | null) {
     displayName: meta.displayName,
     roles: meta.roles,
     isStudent: meta.isStudent,
+    isAlumni: Boolean(meta.isAlumni),
     hasPveAdmin: meta.hasPveAdmin,
     ownerClaimed: meta.ownerClaimed,
     isStaff: meta.roles.length > 0 || meta.hasPveAdmin,
@@ -50,6 +53,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       displayName: view.displayName,
       roles: view.roles,
       isStudent: view.isStudent,
+      isAlumni: Boolean(view.isAlumni),
       hasPveAdmin: view.hasPveAdmin,
       ownerClaimed: view.ownerClaimed,
       isStaff: view.roles.length > 0 || view.hasPveAdmin,
@@ -70,6 +74,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         displayName: view.displayName,
         roles: view.roles,
         isStudent: view.isStudent,
+        isAlumni: Boolean(view.isAlumni),
         hasPveAdmin: view.hasPveAdmin,
         ownerClaimed: view.ownerClaimed,
         isStaff: view.roles.length > 0 || view.hasPveAdmin,
@@ -88,6 +93,7 @@ proxmoxApi.setSessionUpdateHandler((meta) => {
       displayName: meta.displayName,
       roles: meta.roles,
       isStudent: meta.isStudent,
+      isAlumni: Boolean(meta.isAlumni),
       hasPveAdmin: meta.hasPveAdmin,
       ownerClaimed: meta.ownerClaimed,
       isStaff: meta.roles.length > 0 || meta.hasPveAdmin,

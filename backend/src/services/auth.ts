@@ -1,11 +1,15 @@
 import { createHash, createHmac, randomBytes, randomInt, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { getClient, query } from '../database/index.js';
 import { decryptSecret, encryptSecret } from '../utils/crypto.js';
+import { logger } from '../utils/logger.js';
 import { audit } from './audit.js';
+import { asNodeToken, getPrimaryNode, nodeDecryptedToken } from './nodes.js';
 import { gateway, listNumbers, type WaNumber } from './openwa.js';
-import { renewSession, verifyTicketIdentity } from './proxmox.js';
+import { getPersonAuth } from './people.js';
+import { asToken, renewSession, verifyTicketIdentity } from './proxmox.js';
 import { isOwner, settings } from './settings.js';
-import { PHONE_HELP, createBroadcast, normalizePhone, readySender } from './whatsapp.js';
+import { USERID_RE } from './students.js';
+import { PHONE_HELP, createBroadcast, getContact, normalizePhone, readySender } from './whatsapp.js';
 
 /* ── Staff roles & role matrix ────────────────────────────────────────── */
 
@@ -851,4 +855,250 @@ export async function completeStaffPasswordReset(
 
   await audit(actor, 'staff.password_reset', actor);
   return { ok: true };
+}
+
+/* ── WhatsApp Forgot-Password OTP & Self-Service Password for Students / Alumni ── */
+
+export const NEUTRAL_STUDENT_RESET_MESSAGE =
+  'If an active account with a registered WhatsApp number matches, a 6-digit reset code has been sent.';
+
+export type PvePasswordSyncFn = (userid: string, newPassword: string) => Promise<boolean>;
+
+async function trySyncProxmoxStudentPassword(userid: string, newPassword: string): Promise<boolean> {
+  try {
+    const primary = await getPrimaryNode();
+    const api =
+      primary && nodeDecryptedToken(primary)
+        ? asNodeToken(primary)
+        : asToken();
+    if (!api) return false;
+    await api.put('access/password', new URLSearchParams({ userid, password: newPassword }));
+    return true;
+  } catch (e) {
+    // ponytail: unattended controller tokens normally omit User.Modify; app/alumni password_hash still works.
+    logger.info(`Student password reset saved in app; Proxmox password sync skipped for ${userid}: ${(e as Error).message}`);
+    return false;
+  }
+}
+
+export async function changeOwnStudentPassword(
+  userid: string,
+  currentPassword: string,
+  newPassword: string,
+  currentSessionId?: string | null,
+): Promise<{ ok: true } | { error: string; status: number }> {
+  const prob = passwordProblem(newPassword);
+  if (prob) return { error: prob, status: 400 };
+  const person = await getPersonAuth(userid);
+  if (!person || !person.enabled || !person.password_hash) {
+    return { error: 'This account does not have an app password yet. Use Forgot password first.', status: 400 };
+  }
+  if (!(await verifyPassword(currentPassword, person.password_hash))) {
+    return { error: 'Your current password is incorrect.', status: 401 };
+  }
+  const hashed = await hashPassword(newPassword);
+  await query('UPDATE people SET password_hash = $2, updated_at = NOW() WHERE userid = $1', [person.userid, hashed]);
+  if (currentSessionId) {
+    await query('DELETE FROM app_sessions WHERE LOWER(actor) = LOWER($1) AND id <> $2', [person.userid, currentSessionId]);
+  } else {
+    await query('DELETE FROM app_sessions WHERE LOWER(actor) = LOWER($1)', [person.userid]);
+  }
+  return { ok: true };
+}
+
+export async function requestStudentPasswordReset(
+  rawUsername: unknown,
+  deliverOtp?: OtpDeliveryFn,
+): Promise<{ status: number; message: string }> {
+  const typed = String(rawUsername ?? '').trim().toLowerCase();
+  if (!typed) return { status: 400, message: 'Enter your username.' };
+
+  const studentUserid = typed.includes('@') ? typed : `${typed}@pve`;
+  if (!USERID_RE.test(studentUserid)) {
+    return { status: 200, message: NEUTRAL_STUDENT_RESET_MESSAGE };
+  }
+
+  let sender: Pick<WaNumber, 'id' | 'name'> | null = null;
+  if (!deliverOtp) {
+    const picked = await pickOtpWhatsappSender();
+    if ('error' in picked) return { status: 503, message: picked.error };
+    sender = picked;
+  }
+
+  const person = await getPersonAuth(studentUserid);
+  if (!person || !person.enabled) {
+    return { status: 200, message: NEUTRAL_STUDENT_RESET_MESSAGE };
+  }
+
+  const contact = await getContact(person.userid);
+  const rawPhone = contact.phone || person.phone || '';
+  const phone = /^[1-9]\d{7,14}$/.test(rawPhone) ? rawPhone : normalizePhone(rawPhone);
+  if (!phone) {
+    return { status: 200, message: NEUTRAL_STUDENT_RESET_MESSAGE };
+  }
+
+  const recentCount: number = (
+    await query(
+      `SELECT COUNT(*)::int AS n
+       FROM student_password_resets
+       WHERE userid = $1 AND created_at > NOW() - INTERVAL '15 minutes'`,
+      [person.userid],
+    )
+  ).rows[0].n;
+  if (recentCount >= MAX_RESET_CODES_PER_15M) {
+    return { status: 429, message: 'Too many reset codes were requested recently. Wait 15 minutes and try again.' };
+  }
+
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const codeHash = sha256Hex(code);
+  const expiresAt = new Date(Date.now() + RESET_CODE_TTL_MINUTES * 60_000);
+  await query(
+    'INSERT INTO student_password_resets (userid, code_hash, expires_at) VALUES ($1, $2, $3)',
+    [person.userid, codeHash, expiresAt],
+  );
+
+  const displayName = `${person.firstname} ${person.lastname}`.trim() || person.username;
+  if (deliverOtp) {
+    const d = await deliverOtp({ actor: person.userid, displayName, phone }, code);
+    if ('error' in d) return { status: d.status, message: d.error };
+  } else if (sender) {
+    const school = settings().institute.name || 'Exam Lab';
+    const text = `${code} is your ${school} password reset code. It expires in ${RESET_CODE_TTL_MINUTES} minutes. Ignore this message if you didn’t request it.`;
+    await createBroadcast(
+      sender,
+      text,
+      [{ userid: person.userid, name: displayName, phone, body: text }],
+      'system',
+    );
+  }
+
+  return { status: 200, message: NEUTRAL_STUDENT_RESET_MESSAGE };
+}
+
+export async function completeStudentPasswordReset(
+  rawUsername: unknown,
+  rawCode: unknown,
+  rawNewPassword: unknown,
+  opts?: { syncPvePassword?: PvePasswordSyncFn },
+): Promise<{ ok: true; pveSynced: boolean } | { error: string; status: number }> {
+  const typed = String(rawUsername ?? '').trim().toLowerCase();
+  const code = String(rawCode ?? '').trim().replace(/\s+/g, '');
+  if (!typed || !/^\d{6}$/.test(code)) {
+    return { error: 'Enter your username and the 6-digit reset code.', status: 400 };
+  }
+  const prob = passwordProblem(rawNewPassword);
+  if (prob) return { error: prob, status: 400 };
+
+  const studentUserid = typed.includes('@') ? typed : `${typed}@pve`;
+  if (!USERID_RE.test(studentUserid)) {
+    return { error: 'Invalid or expired reset code.', status: 400 };
+  }
+
+  const person = await getPersonAuth(studentUserid);
+  if (!person || !person.enabled) {
+    return { error: 'Invalid or expired reset code.', status: 400 };
+  }
+
+  const r = await query(
+    `SELECT id, code_hash, attempts
+     FROM student_password_resets
+     WHERE userid = $1 AND used_at IS NULL AND expires_at > NOW()
+     ORDER BY id DESC
+     LIMIT 1`,
+    [person.userid],
+  );
+  const reset = r.rows[0];
+  if (!reset || Number(reset.attempts) >= MAX_RESET_ATTEMPTS) {
+    return { error: 'Invalid or expired reset code. Request a new code.', status: 400 };
+  }
+
+  if (!timingSafeStringEqual(sha256Hex(code), String(reset.code_hash))) {
+    await query('UPDATE student_password_resets SET attempts = attempts + 1 WHERE id = $1', [reset.id]);
+    return { error: 'Invalid or expired reset code.', status: 400 };
+  }
+
+  const newPassword = String(rawNewPassword);
+  const newHash = await hashPassword(newPassword);
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const claimed = await client.query(
+      `UPDATE student_password_resets
+       SET used_at = NOW()
+       WHERE id = $1 AND used_at IS NULL AND attempts < $2
+       RETURNING id`,
+      [reset.id, MAX_RESET_ATTEMPTS],
+    );
+    if (!claimed.rowCount) {
+      await client.query('ROLLBACK');
+      return { error: 'Invalid or expired reset code. Request a new code.', status: 400 };
+    }
+    await client.query(
+      'UPDATE student_password_resets SET used_at = NOW() WHERE userid = $1 AND used_at IS NULL',
+      [person.userid],
+    );
+    await client.query(
+      'UPDATE people SET password_hash = $2, updated_at = NOW() WHERE userid = $1',
+      [person.userid, newHash],
+    );
+    await client.query('DELETE FROM app_sessions WHERE LOWER(actor) = LOWER($1)', [person.userid]);
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+
+  let pveSynced = false;
+  if (person.has_pve_account) {
+    const syncFn = opts?.syncPvePassword ?? trySyncProxmoxStudentPassword;
+    pveSynced = await syncFn(person.userid, newPassword).catch(() => false);
+  }
+
+  await audit(person.userid, 'student.password_reset', person.userid, { pveSynced });
+  return { ok: true, pveSynced };
+}
+
+/**
+ * Unified forgot-password dispatcher for `/api/auth/forgot-password`:
+ * routes `@staff`, `@pam`, or matching `staff_users` handles to staff OTP reset,
+ * and bare usernames / `@pve` student or alumni handles to student OTP reset.
+ */
+export async function requestPasswordReset(
+  rawUsername: unknown,
+  deliverOtp?: OtpDeliveryFn,
+): Promise<{ status: number; message: string }> {
+  const typed = String(rawUsername ?? '').trim().toLowerCase();
+  if (!typed) return { status: 400, message: 'Enter your username.' };
+  if (typed.endsWith('@staff') || typed.endsWith('@pam')) {
+    return requestStaffPasswordReset(typed, deliverOtp);
+  }
+  if (!typed.includes('@')) {
+    const staff = await getStaffByUsername(typed);
+    if (staff) return requestStaffPasswordReset(typed, deliverOtp);
+  }
+  return requestStudentPasswordReset(typed, deliverOtp);
+}
+
+/**
+ * Unified reset-password dispatcher for `/api/auth/reset-password`:
+ * routes staff accounts to `completeStaffPasswordReset` and student/alumni accounts to `completeStudentPasswordReset`.
+ */
+export async function completePasswordReset(
+  rawUsername: unknown,
+  rawCode: unknown,
+  rawNewPassword: unknown,
+  opts?: { syncPvePassword?: PvePasswordSyncFn },
+): Promise<{ ok: true; pveSynced?: boolean } | { error: string; status: number }> {
+  const typed = String(rawUsername ?? '').trim().toLowerCase();
+  if (!typed) return { error: 'Enter your username and the 6-digit reset code.', status: 400 };
+  if (typed.endsWith('@staff') || typed.endsWith('@pam')) {
+    return completeStaffPasswordReset(typed, rawCode, rawNewPassword);
+  }
+  if (!typed.includes('@')) {
+    const staff = await getStaffByUsername(typed);
+    if (staff) return completeStaffPasswordReset(typed, rawCode, rawNewPassword);
+  }
+  return completeStudentPasswordReset(typed, rawCode, rawNewPassword, opts);
 }

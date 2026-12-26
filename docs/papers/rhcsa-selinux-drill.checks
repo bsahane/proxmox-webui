@@ -1,0 +1,14 @@
+# Checks for rhcsa-selinux-drill.md. Never shown to students.
+# @param PORT 82|8082|8090
+
+## 1 node1 35 [selinux] SELinux is enforcing and port label allows httpd
+[ "$(getenforce)" = Enforcing ] && grep -qE '^SELINUX=enforcing' /etc/selinux/config || exit 1
+semanage port -l | awk '$1 == "http_port_t" && $2 == "tcp"' | grep -qw "$EL_PARAM_PORT"
+
+## 1 node1 35 [selinux] httpd serves /srv/drill/index.html locally after restart
+systemctl -q is-active httpd && systemctl -q is-enabled httpd || exit 1
+[ "$(stat -c %C /srv/drill/index.html | cut -d: -f3)" = httpd_sys_content_t ] || exit 1
+grep -q 'Skynet SELinux drill' /srv/drill/index.html && curl -s -m 5 "http://localhost:$EL_PARAM_PORT/" | grep -q 'Skynet SELinux drill'
+
+## 1 node2 30 [selinux] firewalld is active on node1 and node2 can reach the custom port
+curl -s -m 5 "http://$EL_IP_node1:$EL_PARAM_PORT/" | grep -q 'Skynet SELinux drill'

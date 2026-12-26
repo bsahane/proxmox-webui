@@ -1,28 +1,28 @@
 # Checks for rhcsa-practice-1.md. Never shown to students.
-# Header:  ## <task> <machine> <points> <label the student sees>
+# Header:  ## <task> <machine> <points> [objective] <label the student sees>
 # Body:    bash, run as root on that machine after it restarts. Exit 0 = pass.
 # Given:   EL_IP_<machine> for every machine in the lab. No stdin. 30 seconds per check.
 
-## 1 node1 5 node1: both repositories are configured
+## 1 node1 5 [repos] node1: both repositories are configured
 urls=$(grep -rhE '^[[:space:]]*baseurl[[:space:]]*=' /etc/yum.repos.d/)
 for r in BaseOS AppStream; do grep -qE "http://(utility[a-z0-9.]*|${EL_IP_utility//./\\.})/$r" <<<"$urls" || exit 1; done
-## 1 node1 5 node1: packages can be found in them
+## 1 node1 5 [repos] node1: packages can be found in them
 dnf -q repoquery httpd | grep -q ^httpd && dnf -q repoquery chrony | grep -q ^chrony
-## 1 node2 5 node2: both repositories are configured
+## 1 node2 5 [repos] node2: both repositories are configured
 urls=$(grep -rhE '^[[:space:]]*baseurl[[:space:]]*=' /etc/yum.repos.d/)
 for r in BaseOS AppStream; do grep -qE "http://(utility[a-z0-9.]*|${EL_IP_utility//./\\.})/$r" <<<"$urls" || exit 1; done
-## 1 node2 5 node2: packages can be found in them
+## 1 node2 5 [repos] node2: packages can be found in them
 dnf -q repoquery httpd | grep -q ^httpd && dnf -q repoquery chrony | grep -q ^chrony
 
-## 2 node1 8 asha and ravi are in labadmins as a supplementary group
+## 2 node1 8 [users] asha and ravi are in labadmins as a supplementary group
 for u in asha ravi; do
   id -nG "$u" | tr ' ' '\n' | grep -qx labadmins || exit 1
   [ "$(id -gn "$u")" != labadmins ] || exit 1
 done
-## 2 node1 6 meera has no interactive shell and is not in labadmins
+## 2 node1 6 [users] meera has no interactive shell and is not in labadmins
 case "$(getent passwd meera | cut -d: -f7)" in */nologin|*/false) ;; *) exit 1 ;; esac
 ! id -nG meera | tr ' ' '\n' | grep -qx labadmins
-## 2 node1 6 All three passwords are right
+## 2 node1 6 [users] All three passwords are right
 python3 -W ignore - <<'PY'
 import crypt, sys
 want = {'asha', 'ravi', 'meera'}
@@ -33,70 +33,70 @@ for line in open('/etc/shadow'):
 sys.exit(bool(want))
 PY
 
-## 3 node1 10 Group and permissions are right
+## 3 node1 10 [permissions] Group and permissions are right
 [ "$(stat -c %G /srv/projects)" = labadmins ] && [[ "$(stat -c %a /srv/projects)" =~ ^[0-7]?[0-7]70$ ]]
-## 3 node1 10 New files take the group labadmins
+## 3 node1 10 [permissions] New files take the group labadmins
 [ "$(stat -c %G /srv/projects)" = labadmins ] && [ -d /srv/projects ] && [ -g /srv/projects ]
 
-## 4 node1 20 labadmins can use sudo without a password
+## 4 node1 20 [sudo] labadmins can use sudo without a password
 visudo -cq || exit 1
 for u in asha ravi; do sudo -l -U "$u" | grep -qE '\((ALL|root)( ?: ?ALL)?\) NOPASSWD: ALL' || exit 1; done
 grep -rhE '^[[:space:]]*%labadmins[[:space:]]' /etc/sudoers /etc/sudoers.d/ | grep -q NOPASSWD
 
-## 5 node1 10 The page is served on port 82 with SELinux enforcing and firewalld running
+## 5 node1 10 [selinux] The page is served on port 82 with SELinux enforcing and firewalld running
 [ "$(getenforce)" = Enforcing ] && grep -qE '^SELINUX=enforcing' /etc/selinux/config && systemctl -q is-active firewalld || exit 1
 grep -q 'Exam Lab web' /srv/web/index.html && curl -s -m 5 http://localhost:82/ | grep -q 'Exam Lab web'
-## 5 node2 10 The page opens from node2
+## 5 node2 10 [selinux] The page opens from node2
 curl -s -m 5 "http://$EL_IP_node1:82/" | grep -q 'Exam Lab web'
 
-## 6 node1 20 ravi’s job runs at 06:30, Monday to Friday
+## 6 node1 20 [cron] ravi’s job runs at 06:30, Monday to Friday
 systemctl -q is-active crond || exit 1
 crontab -l -u ravi | grep -qiE '^[[:space:]]*0?30[[:space:]]+0?6[[:space:]]+\*[[:space:]]+\*[[:space:]]+(1-5|1,2,3,4,5|mon-fri|mon,tue,wed,thu,fri)[[:space:]]+/usr/bin/logger[[:space:]]+["'\'']?lab-check["'\'']?[[:space:]]*$'
 
-## 7 node1 20 ldap.txt has exactly the right lines
+## 7 node1 20 [text-tools] ldap.txt has exactly the right lines
 [ -s /root/ldap.txt ] && cmp -s <(grep ldap /etc/services) /root/ldap.txt
 
-## 8 node1 20 The archive is gzip-compressed and holds /etc/ssh
+## 8 node1 20 [archives] The archive is gzip-compressed and holds /etc/ssh
 gzip -t /root/ssh-config.tar.gz || exit 1
 list=$(tar -tzf /root/ssh-config.tar.gz) || exit 1
 grep -qE '(^|/)ssh/sshd_config$' <<<"$list"
 
-## 9 node1 8 It prints the shell of an existing user
+## 9 node1 8 [scripting] It prints the shell of an existing user
 [ -x /usr/local/bin/usershell ] || exit 1
 for u in root bin; do out=$(/usr/local/bin/usershell "$u") && [ "$out" = "$(getent passwd "$u" | cut -d: -f7)" ] || exit 1; done
-## 9 node1 6 It exits with 1 for an unknown user
+## 9 node1 6 [scripting] It exits with 1 for an unknown user
 [ -x /usr/local/bin/usershell ] || exit 1
 /usr/local/bin/usershell no-such-user; [ $? -eq 1 ]
-## 9 node1 6 It explains itself without a user name
+## 9 node1 6 [scripting] It explains itself without a user name
 [ -x /usr/local/bin/usershell ] || exit 1
 out=$(/usr/local/bin/usershell 2>&1); [ $? -eq 2 ] && [ "$out" = 'usage: usershell NAME' ]
 
-## 10 node1 20 utility is the only time source
+## 10 node1 20 [time-sync] utility is the only time source
 src=$(chronyc -n sources | awk '$1 ~ /^[\^=#][^=]?$/ {print $2}')
 [ "$src" = "$EL_IP_utility" ]
 
-## 11 node2 10 labvg and data have the right sizes
+## 11 node2 10 [lvm] labvg and data have the right sizes
 [ "$(vgs --noheadings --units m --nosuffix -o vg_extent_size labvg | tr -d ' ')" = 8.00 ] || exit 1
 [ "$(lvs --noheadings --units m --nosuffix -o lv_size labvg/data | tr -d ' ')" = 800.00 ]
-## 11 node2 10 data is ext4 and mounted at /data after a restart
+## 11 node2 10 [lvm] data is ext4 and mounted at /data after a restart
 [ "$(findmnt -n -o FSTYPE --mountpoint /data)" = ext4 ] || exit 1
 [ "$(readlink -f "$(findmnt -n -o SOURCE --mountpoint /data)")" = "$(readlink -f /dev/labvg/data)" ]
 
-## 12 node2 10 logs is 600 MiB of xfs, mounted at /srv/logs after a restart
+## 12 node2 10 [fstab] logs is 600 MiB of xfs, mounted at /srv/logs after a restart
 [ "$(lvs --noheadings --units m --nosuffix -o lv_size labvg/logs | tr -d ' ')" = 600.00 ] || exit 1
 [ "$(findmnt -n -o FSTYPE --mountpoint /srv/logs)" = xfs ] || exit 1
 [ "$(readlink -f "$(findmnt -n -o SOURCE --mountpoint /srv/logs)")" = "$(readlink -f /dev/labvg/logs)" ]
-## 12 node2 10 It is mounted by UUID
+## 12 node2 10 [fstab] It is mounted by UUID
 [ "$(findmnt -n -o FSTYPE --mountpoint /srv/logs)" = xfs ] || exit 1
 awk '$1 !~ /^#/ && $2 == "/srv/logs" && $1 ~ /^(UUID=|\/dev\/disk\/by-uuid\/)/ {ok=1} END {exit !ok}' /etc/fstab
 
-## 13 node2 20 512 MiB of swap is in use after a restart
+## 13 node2 20 [swap] 512 MiB of swap is in use after a restart
 swapon --show=SIZE --bytes --noheadings | awk '$1 >= 500*1048576 && $1 <= 524*1048576 {ok=1} END {exit !ok}'
 
-## 14 node2 20 The profile is throughput-performance
+## 14 node2 20 [tuning] The profile is throughput-performance
 tuned-adm active | grep -qE ': throughput-performance$'
 
-## 15 node2 5 asha exists on node2
+## 15 node2 5 [ssh] asha exists on node2
 id asha
-## 15 node1 15 asha signs in to node2 with a key
+## 15 node1 15 [ssh] asha signs in to node2 with a key
 runuser -u asha -- ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "asha@$EL_IP_node2" true

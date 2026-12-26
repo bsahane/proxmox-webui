@@ -31,6 +31,7 @@ const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slic
 const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T => list.includes(v as T);
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,24}$/;
 const LINK_RE = /^https?:\/\/[^\s]{3,300}$/;
+const RECORDING_RE = /^https:\/\/[^\s]{3,392}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /* ── Public course page ───────────────────────────────────────────────── */
@@ -480,6 +481,7 @@ export interface SessionInput {
   minutes: number;
   mode: 'online' | 'offline';
   link: string;
+  recordingUrl?: string;
 }
 
 export function readSession(raw: any): SessionInput | { error: string } {
@@ -493,7 +495,12 @@ export function readSession(raw: any): SessionInput | { error: string } {
   const mode = raw.mode === 'online' ? 'online' : 'offline';
   const link = text(raw.link, 300);
   if (link && !LINK_RE.test(link)) return { error: 'The meeting link must start with https://' };
-  return { cohort, topic, startsAt, minutes: raw.minutes, mode, link };
+  const rawRec = raw.recordingUrl ?? raw.recording_url;
+  const recordingUrl = rawRec === undefined || rawRec === null ? '' : String(rawRec).trim();
+  if (recordingUrl && (recordingUrl.length > 400 || !RECORDING_RE.test(recordingUrl))) {
+    return { error: 'The recording URL must start with https:// (up to 400 characters).' };
+  }
+  return { cohort, topic, startsAt, minutes: raw.minutes, mode, link, recordingUrl };
 }
 
 /** Weekday in India, where the classes are (0 = Sunday). */
@@ -525,9 +532,9 @@ export function readRepeat(raw: any): { repeat: Repeat; count: number } | { erro
 
 export async function addSessions(s: SessionInput, dates: Date[], by: string): Promise<number> {
   const r = await query(
-    `INSERT INTO class_sessions (cohort, topic, starts_at, minutes, mode, link, created_by)
-     SELECT $1, $2, unnest($3::timestamptz[]), $4, $5, $6, $7`,
-    [s.cohort, s.topic, dates.map((d) => d.toISOString()), s.minutes, s.mode, s.link, by],
+    `INSERT INTO class_sessions (cohort, topic, starts_at, minutes, mode, link, recording_url, created_by)
+     SELECT $1, $2, unnest($3::timestamptz[]), $4, $5, $6, $7, $8`,
+    [s.cohort, s.topic, dates.map((d) => d.toISOString()), s.minutes, s.mode, s.link, s.recordingUrl ?? '', by],
   );
   return r.rowCount ?? 0;
 }
@@ -536,7 +543,7 @@ export async function addSessions(s: SessionInput, dates: Date[], by: string): P
 export const listSessions = async (cohort: string) =>
   (
     await query(
-      `SELECT s.id, s.cohort, s.topic, s.starts_at, s.minutes, s.mode, s.link, s.cancelled,
+      `SELECT s.id, s.cohort, s.topic, s.starts_at, s.minutes, s.mode, s.link, s.recording_url, s.cancelled,
               count(a.*) FILTER (WHERE a.status = 'present')::int AS present,
               count(a.*) FILTER (WHERE a.status = 'late')::int AS late,
               count(a.*) FILTER (WHERE a.status = 'absent')::int AS absent
@@ -548,9 +555,12 @@ export const listSessions = async (cohort: string) =>
 
 export const changeSession = async (id: number, s: SessionInput, cancelled: boolean) =>
   (
-    await query('UPDATE class_sessions SET topic = $2, starts_at = $3, minutes = $4, mode = $5, link = $6, cancelled = $7 WHERE id = $1 AND cohort = $8 RETURNING id', [
-      id, s.topic, s.startsAt.toISOString(), s.minutes, s.mode, s.link, cancelled, s.cohort,
-    ])
+    await query(
+      `UPDATE class_sessions
+       SET topic = $2, starts_at = $3, minutes = $4, mode = $5, link = $6, recording_url = $7, cancelled = $8
+       WHERE id = $1 AND cohort = $9 RETURNING id`,
+      [id, s.topic, s.startsAt.toISOString(), s.minutes, s.mode, s.link, s.recordingUrl ?? '', cancelled, s.cohort],
+    )
   ).rowCount === 1;
 
 export const deleteSession = async (id: number) => (await query('DELETE FROM class_sessions WHERE id = $1 RETURNING topic', [id])).rows[0]?.topic as string | undefined;
@@ -710,13 +720,13 @@ export const publicCertificate = async (code: string) =>
 export async function myCourse(userid: string, cohorts: string[], now = today()) {
   const [upcoming, history, enrolments, payments, certificates] = await Promise.all([
     query(
-      `SELECT id, cohort, topic, starts_at, minutes, mode, link, cancelled FROM class_sessions
+      `SELECT id, cohort, topic, starts_at, minutes, mode, link, recording_url, cancelled FROM class_sessions
        WHERE cohort = ANY($1) AND starts_at + minutes * interval '1 minute' > NOW() AND starts_at < NOW() + interval '60 days'
        ORDER BY starts_at LIMIT 30`,
       [cohorts],
     ),
     query(
-      `SELECT s.id, s.cohort, s.topic, s.starts_at, s.mode, a.status FROM class_sessions s
+      `SELECT s.id, s.cohort, s.topic, s.starts_at, s.mode, s.recording_url, a.status FROM class_sessions s
        LEFT JOIN attendance a ON a.session_id = s.id AND a.userid = $1
        WHERE (s.cohort = ANY($2) OR a.userid IS NOT NULL) AND NOT s.cancelled AND s.starts_at < NOW()
        ORDER BY s.starts_at DESC LIMIT 200`,

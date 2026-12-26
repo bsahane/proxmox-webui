@@ -6,10 +6,11 @@ import type {
   AdminExamBooking, AdminPlacementApplication, AdminPublicSiteResponse, AdmitLeadInput, AdmitLeadResult,
   ApplicationStatus, AttendanceMark, BatchAdminItem, BatchClasses, BatchMetaInput, BookingResult, BookingStatus,
   Certificate, ClassAlerts, CorporateClient, CorporateClientInput, CorporateEnquiryInput, CorporateReport,
-  DemoBookingAdmin, DemoBookingRequest, DemoBookingStatus, DemoSlotAdmin, DemoSlotInput, DoubtItem, DoubtThread,
-  Enquiry, EnquiryInput, EnquiryStatus, ExamSlot, ExamSlotInput, Institute, LeadTimeline, ManualLeadInput, MyCourse,
-  PlacementJob, PlacementJobInput, PublicCertificate, PublicCourse, PublicCourseDetailResponse, PublicHomeResponse,
-  PublicTestimonialInput, PublicTrainerInput, SessionInput, StudentProfile, StudentProfileInput, SurveyPace,
+  CourseLesson, DemoBookingAdmin, DemoBookingRequest, DemoBookingStatus, DemoSlotAdmin, DemoSlotInput, DoubtItem,
+  DoubtThread, Enquiry, EnquiryInput, EnquiryStatus, ExamSlot, ExamSlotInput, Institute, LeadTimeline, LessonInput,
+  ManualLeadInput, MyCourse, PlacementJob, PlacementJobInput, PublicCertificate, PublicCourse,
+  PublicCourseDetailResponse, PublicHomeResponse, PublicTestimonialInput, PublicTrainerInput, SessionInput,
+  StudentLessonView, StudentProfile, StudentProfileInput, StudentTodayView, SurveyPace,
 } from '@/types/proxmox';
 import type {
   AdminPost, Audience, AiProviderInput, DeskMessage, MyNotificationsResponse, NotificationSettings,
@@ -20,9 +21,9 @@ import type {
   AdminNote, AdminSettings, AuditEntry, AuthenticatedSessionView, AutoscaleSettings, Blueprint, BlueprintCheck,
   BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, ExamAttempt, ExamProgress,
   HostChange, IdleLab, Job, Lab, LabAction, LabNetwork, Machine, NewStudent, NodesFleetResponse, NoteInput,
-  PointLedgerEntry, PowerAction, PowerDriver, ProxmoxNodeItem, PublicSettings, Readiness, ReadinessCheck,
-  Realm, Schedules, SessionView, StaffRole, StaffUser, StaffUserInput, Student, StudentFleetResponse,
-  StudentPointsSummary, TemplateSource, WalkInStudentInput,
+  PointDailyUsageEntry, PointLedgerEntry, PowerAction, PowerDriver, ProxmoxNodeItem, PublicSettings, Readiness,
+  ReadinessCheck, Realm, Schedules, SessionView, StaffRole, StaffUser, StaffUserInput, Student,
+  StudentFleetResponse, StudentPointsSummary, TemplateSource, WalkInStudentInput,
 } from '@/types/proxmox';
 
 export interface SessionMeta {
@@ -30,6 +31,7 @@ export interface SessionMeta {
   displayName: string;
   roles: StaffRole[];
   isStudent: boolean;
+  isAlumni?: boolean;
   hasPveAdmin: boolean;
   ownerClaimed: boolean;
   csrfToken: string;
@@ -140,6 +142,7 @@ function storeSession(view: AuthenticatedSessionView, at = Date.now()): SessionM
     displayName: view.displayName,
     roles: view.roles,
     isStudent: view.isStudent,
+    isAlumni: Boolean(view.isAlumni),
     hasPveAdmin: view.hasPveAdmin,
     ownerClaimed: view.ownerClaimed,
     csrfToken: view.csrfToken,
@@ -211,6 +214,34 @@ export const proxmoxApi = {
 
   async checkCertificate(code: string): Promise<PublicCertificate> {
     return (await publicApi.get<PublicCertificate>(`certificates/${encodeURIComponent(code)}`)).data;
+  },
+
+  async myToday(): Promise<StudentTodayView> {
+    return (await meApi.get<StudentTodayView>('today')).data;
+  },
+
+  async myLessons(): Promise<StudentLessonView[]> {
+    return (await meApi.get<StudentLessonView[]>('lessons')).data;
+  },
+
+  async setLessonComplete(id: number, completed: boolean): Promise<{ ok: true; lessonId: number; completed: boolean }> {
+    return (await meApi.post<{ ok: true; lessonId: number; completed: boolean }>(`lessons/${id}/complete`, { completed })).data;
+  },
+
+  async courseLessons(courseId: number): Promise<CourseLesson[]> {
+    return (await academyApi.get<CourseLesson[]>(`courses/${courseId}/lessons`)).data;
+  },
+
+  async createCourseLesson(courseId: number, input: LessonInput): Promise<CourseLesson> {
+    return (await academyApi.post<CourseLesson>(`courses/${courseId}/lessons`, input)).data;
+  },
+
+  async updateCourseLesson(id: number, input: LessonInput): Promise<CourseLesson> {
+    return (await academyApi.put<CourseLesson>(`lessons/${id}`, input)).data;
+  },
+
+  async deleteCourseLesson(id: number): Promise<void> {
+    await academyApi.delete(`lessons/${id}`);
   },
 
   async myCourse(): Promise<MyCourse> {
@@ -374,8 +405,12 @@ export const proxmoxApi = {
     return (await academyApi.get<DoubtThread>(`doubts/${id}`)).data;
   },
 
-  async replyAdminDoubt(id: number, body: string): Promise<void> {
-    await academyApi.post(`doubts/${id}/reply`, { body });
+  async replyAdminDoubt(id: number, body: string, attachment?: string | null): Promise<void> {
+    await academyApi.post(`doubts/${id}/reply`, { body, ...(attachment ? { attachment } : {}) });
+  },
+
+  async adminReplyDoubt(id: number, body: string, attachment?: string | null): Promise<void> {
+    await academyApi.post(`doubts/${id}/reply`, { body, ...(attachment ? { attachment } : {}) });
   },
 
   async draftDoubtReply(id: number): Promise<string> {
@@ -386,7 +421,7 @@ export const proxmoxApi = {
     await academyApi.patch(`doubts/${id}`, { status });
   },
 
-  async createDoubt(d: { subject: string; body: string; pool: string; noteId: number | null }): Promise<number> {
+  async createDoubt(d: { subject: string; body: string; pool: string; noteId: number | null; attachment?: string | null }): Promise<number> {
     return (await meApi.post<{ id: number }>('doubts', d)).data.id;
   },
 
@@ -394,8 +429,12 @@ export const proxmoxApi = {
     return (await meApi.get<DoubtThread>(`doubts/${id}`)).data;
   },
 
-  async replyMyDoubt(id: number, body: string): Promise<void> {
-    await meApi.post(`doubts/${id}/reply`, { body });
+  async replyMyDoubt(id: number, body: string, attachment?: string | null): Promise<void> {
+    await meApi.post(`doubts/${id}/reply`, { body, ...(attachment ? { attachment } : {}) });
+  },
+
+  async replyDoubt(id: number, body: string, attachment?: string | null): Promise<void> {
+    await meApi.post(`doubts/${id}/reply`, { body, ...(attachment ? { attachment } : {}) });
   },
 
   async setMyDoubtStatus(id: number, status: 'open' | 'resolved'): Promise<void> {
@@ -515,6 +554,7 @@ export const proxmoxApi = {
           displayName: s.displayName || s.username,
           roles: Array.isArray(s.roles) ? s.roles : [],
           isStudent: Boolean(s.isStudent),
+          isAlumni: Boolean(s.isAlumni),
           hasPveAdmin: Boolean(s.hasPveAdmin),
           ownerClaimed: s.ownerClaimed ?? true,
           csrfToken: s.csrfToken ?? '',
@@ -649,9 +689,9 @@ export const proxmoxApi = {
     return (await labsApi.get<StudentFleetResponse>('mine')).data;
   },
 
-  /** Student point balance and recent point ledger entries. */
-  async myPoints(): Promise<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[] }> {
-    return (await labsApi.get<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[] }>('points')).data;
+  /** Student point balance, recent point ledger entries, and daily per-lab usage. */
+  async myPoints(): Promise<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[]; dailyUsage?: PointDailyUsageEntry[] }> {
+    return (await labsApi.get<{ points: StudentPointsSummary | null; ledger: PointLedgerEntry[]; dailyUsage?: PointDailyUsageEntry[] }>('points')).data;
   },
 
   /** This account's own practice exams, newest first. */
@@ -723,8 +763,10 @@ export const proxmoxApi = {
     return (await labsApi.get<CourseNote[]>('notes')).data;
   },
 
-  async noteBody(id: number): Promise<string> {
-    return (await labsApi.get<{ body: string }>(`notes/${id}`)).data.body;
+  async noteBody(id: number, attemptId?: number): Promise<string> {
+    return (
+      await labsApi.get<{ body: string }>(`notes/${id}`, attemptId ? { params: { attemptId } } : undefined)
+    ).data.body;
   },
 
   /** All VMs and containers this account can see across all registered Proxmox servers. */
@@ -830,8 +872,12 @@ export const proxmoxApi = {
     return (await adminApi.post<CreateStudentsResult>('students', { cohort, expire, users, initialPoints })).data;
   },
 
-  async studentPoints(userid: string): Promise<{ points: StudentPointsSummary; ledger: PointLedgerEntry[] }> {
-    return (await adminApi.get<{ points: StudentPointsSummary; ledger: PointLedgerEntry[] }>(`students/${encodeURIComponent(userid)}/points`)).data;
+  async studentPoints(userid: string): Promise<{ points: StudentPointsSummary; ledger: PointLedgerEntry[]; dailyUsage?: PointDailyUsageEntry[] }> {
+    return (
+      await adminApi.get<{ points: StudentPointsSummary; ledger: PointLedgerEntry[]; dailyUsage?: PointDailyUsageEntry[] }>(
+        `students/${encodeURIComponent(userid)}/points`,
+      )
+    ).data;
   },
 
   async adjustStudentPoints(
@@ -841,7 +887,10 @@ export const proxmoxApi = {
     return (await adminApi.post<{ updated: StudentPointsSummary[] }>('students/points', { userids, ...change })).data;
   },
 
-  async updateStudents(userids: string[], change: { enable?: boolean; expire?: number; cohort?: string }): Promise<BulkResult> {
+  async updateStudents(
+    userids: string[],
+    change: { enable?: boolean; expire?: number; cohort?: string; renewPoints?: boolean },
+  ): Promise<BulkResult> {
     return (await adminApi.patch<BulkResult>('students', { userids, ...change })).data;
   },
 
@@ -883,9 +932,29 @@ export const proxmoxApi = {
     return (await adminApi.get<{ body: string }>(`notes/${id}`)).data.body;
   },
 
-  async adminNoteDetail(id: number): Promise<{ body: string; checks: string }> {
-    const d = (await adminApi.get<{ body: string; checks?: string }>(`notes/${id}`)).data;
-    return { body: d.body, checks: d.checks ?? '' };
+  async adminNoteDetail(id: number): Promise<{
+    body: string;
+    checks: string;
+    is_drill: boolean;
+    drill_minutes: number;
+    objective_tag: string;
+  }> {
+    const d = (
+      await adminApi.get<{
+        body: string;
+        checks?: string;
+        is_drill?: boolean;
+        drill_minutes?: number;
+        objective_tag?: string;
+      }>(`notes/${id}`)
+    ).data;
+    return {
+      body: d.body,
+      checks: d.checks ?? '',
+      is_drill: Boolean(d.is_drill),
+      drill_minutes: Number(d.drill_minutes ?? 15),
+      objective_tag: String(d.objective_tag ?? ''),
+    };
   },
 
   /** id null creates. The text and its access list are saved together. */

@@ -9,9 +9,12 @@ import { audit } from './audit.js';
 import { END_GRACE_DAYS, claimLabs, endedLabs, expiredLabs, guestsByPool, tagged } from './labs.js';
 import { sendDueClassReminders } from './institute.js';
 import { runLeadsTick } from './leads.js';
+import { runAccessExpiryWarningsTick } from './learning.js';
 import { gradingPools } from './grading.js';
 
 let schedulerTask: cron.ScheduledTask | null = null;
+let lastExpiryWarningTickAt = 0;
+const EXPIRY_WARNING_INTERVAL_MS = 15 * 60_000;
 
 async function resolveScheduleNode(s: Pick<AutoStopSchedule, 'node_id' | 'node_slug' | 'node_name'>): Promise<ProxmoxNode | null> {
   if (s.node_id) {
@@ -182,6 +185,12 @@ export function startAutoStopScheduler(): void {
     await processEndedLabs();
     await sendDueClassReminders().catch((e) => logger.error(`Error sending class reminders: ${(e as Error).message}`));
     await runLeadsTick().catch((e) => logger.error(`Error in leads scheduler tick: ${(e as Error).message}`));
+    if (Date.now() - lastExpiryWarningTickAt >= EXPIRY_WARNING_INTERVAL_MS) {
+      lastExpiryWarningTickAt = Date.now();
+      await runAccessExpiryWarningsTick().catch((e) =>
+        logger.error(`Error sending access expiry warnings: ${(e as Error).message}`),
+      );
+    }
   });
 
   // Cleanup old schedules daily at 2 AM

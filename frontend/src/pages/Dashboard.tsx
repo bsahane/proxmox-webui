@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Bell, CalendarClock, CheckCircle2, Circle, Clock, CloudOff, Coins, Loader2, Minus, MonitorPlay, Play, Plus, Power, Search, Server, Timer, X } from 'lucide-react';
+import {
+  AlertCircle, Award, Bell, BookOpen, Briefcase, CalendarClock, CalendarDays, CheckCircle2, Circle,
+  Clock, CloudOff, Coins, ExternalLink, Flame, GraduationCap, HelpCircle, IndianRupee, Loader2,
+  Minus, MonitorPlay, Play, Plus, Power, Search, Server, Target, Timer, Video, X,
+} from 'lucide-react';
 import { Masthead } from '@/components/masthead';
 import { ActionError, ConfirmDialog, CopyBadge, MachineActions, MachineStatus } from '@/components/machine';
-import { NoteLinks } from '@/components/notes';
+import { NoteLinks, NotesPanel } from '@/components/notes';
 import { PointsHistoryButton } from '@/components/points-history';
+import { classDay, classSpan, plainDay } from '@/lib/academy';
 import { describeMarks, useExamSession, useMyExams, type ExamSession } from '@/lib/exam';
+import { rupees } from '@/lib/fees';
 import { notesForPool, useNotes } from '@/lib/notes';
 import { usePageTitle } from '@/lib/ui-store';
 import { formatDay, plural, useUpdates } from '@/lib/updates';
@@ -31,16 +38,24 @@ import {
   useLabNetworks,
   useMachineAction,
   useMyFleet,
+  useMyToday,
   useNow,
   useSchedules,
 } from '@/lib/lab';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { CourseNote, LabNetwork, Machine, StudentLabSummary } from '@/types/proxmox';
+import { useAuthStore } from '@/stores/auth-store';
+import type { CourseNote, LabNetwork, Machine, StudentLabSummary, StudentTodayView } from '@/types/proxmox';
 
 export default function Dashboard() {
   usePageTitle('Lab');
   const fleet = useMyFleet();
   const isStudent = useIsAdmin().data === false;
+  const authIsAlumni = useAuthStore((s) => s.isAlumni);
+  const displayName = useAuthStore((s) => s.displayName);
+  const username = useAuthStore((s) => s.username);
+  const today = useMyToday();
+  const isAlumni = isStudent && Boolean(authIsAlumni || fleet.data?.alumni || today.data?.isAlumni);
+
   const list = useMemo(() => fleet.data?.machines ?? [], [fleet.data?.machines]);
   const assignedLabs = useMemo(() => fleet.data?.labs ?? [], [fleet.data?.labs]);
   const pendingLabs = useMemo(
@@ -49,6 +64,7 @@ export default function Dashboard() {
   );
   const networks = useLabNetworks(list.length ? list : undefined);
   const notes = useNotes();
+  const myExams = useMyExams();
   const [filter, setFilter] = useState('');
   const labByPool = useMemo(() => new Map(assignedLabs.map((l) => [l.pool, l])), [assignedLabs]);
 
@@ -62,22 +78,36 @@ export default function Dashboard() {
     const q = filter.trim().toLowerCase();
     const byPool = new Map<string, Machine[]>();
     for (const m of list) {
-      const hay = `${m.name} ${m.vmid} ${m.pool ?? ''} ${labByPool.get(m.pool ?? '')?.blueprint_name ?? ''}`.toLowerCase();
+      const hay = `${m.name} ${isStudent ? '' : m.vmid} ${m.pool ?? ''} ${labByPool.get(m.pool ?? '')?.blueprint_name ?? ''}`.toLowerCase();
       if (hay.includes(q)) byPool.set(m.pool ?? '', [...(byPool.get(m.pool ?? '') ?? []), m]);
     }
     return [...byPool.entries()].sort(([a], [b]) => Number(!a) - Number(!b)); // guests outside any lab go last
-  }, [list, filter, labByPool]);
+  }, [list, filter, labByPool, isStudent]);
   const showSearch = list.length > 4;
 
   const running = list.filter(isUp).length;
   const now = useNow(running > 0 ? 1000 : 15_000);
+  const gradingPools = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of myExams.data ?? []) {
+      if (
+        a.pool &&
+        (a.grade_state === 'queued' || a.grade_state === 'running') &&
+        now - Date.parse(a.ended_at ?? a.ends_at) <= 60 * 60_000
+      ) {
+        set.add(a.pool);
+      }
+    }
+    return set;
+  }, [myExams.data, now]);
+
   const livePoints = computeLivePoints(fleet.data?.points, running, fleet.dataUpdatedAt, now);
   const exhausted = Boolean(livePoints?.exhausted);
   const deadline = labDeadline(schedules.data);
   const exam = useExamSession();
   // On a phone the side column goes under the machines, unless something in it can't wait.
   const urgent = Boolean(exam || exhausted || livePoints?.low || (running > 0 && oneTimer && deadline && deadline.getTime() - now < 15 * 60_000));
-  const showExam = Boolean(exam) || assignedLabs.length > 0 || (isStudent && list.length > 0);
+  const showExam = !isAlumni && (Boolean(exam) || assignedLabs.length > 0 || (isStudent && list.length > 0));
   const showTimer = oneTimer && labMachines.length > 0;
 
   return (
@@ -86,17 +116,29 @@ export default function Dashboard() {
       <main className="mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Lab environment</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {isAlumni ? 'Skynet Alumni Hub' : 'Lab environment'}
+            </h1>
             <p className="mt-1 text-sm text-ink-2 sm:text-[0.9375rem]">
               {fleet.isLoading
-                ? 'Loading your labs…'
-                : list.length === 0 && pendingLabs.length > 0
-                  ? `${plural(pendingLabs.length, 'lab')} ready to launch`
-                  : `${plural(list.length, 'machine')}, ${running} running`}
+                ? 'Loading your workspace…'
+                : isAlumni && list.length === 0 && pendingLabs.length === 0
+                  ? 'Your certificates, course notes and placement opportunities stay active.'
+                  : list.length === 0 && pendingLabs.length > 0
+                    ? `${plural(pendingLabs.length, 'lab')} ready to launch`
+                    : `${plural(list.length, 'machine')}, ${running} running`}
             </p>
           </div>
-          {showSearch && <MachineFilter value={filter} onChange={setFilter} />}
+          {showSearch && <MachineFilter value={filter} onChange={setFilter} isStudent={isStudent} />}
         </div>
+
+        {isStudent && !isAlumni && today.data && (
+          <TodayAtSkynet
+            today={today.data}
+            fallbackName={displayName || username || 'Student'}
+            now={now}
+          />
+        )}
 
         {fleet.isError && fleet.data && (
           <div role="status" className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-warn-soft px-4 py-2.5 text-sm sm:px-5">
@@ -127,13 +169,21 @@ export default function Dashboard() {
                 />
               </section>
             ) : list.length === 0 && pendingLabs.length === 0 ? (
-              <section className={panel} aria-label="Machines">
-                <Notice
-                  icon={<Server className="h-5 w-5 text-ink-2" />}
-                  title="No lab machines yet"
-                  body="Your account doesn’t have a lab yet. Ask your instructor to give you one; it shows up here by itself."
+              isAlumni ? (
+                <AlumniHubPanel
+                  today={today.data}
+                  fallbackName={displayName || username || 'Alumnus'}
+                  notes={notes}
                 />
-              </section>
+              ) : (
+                <section className={panel} aria-label="Machines">
+                  <Notice
+                    icon={<Server className="h-5 w-5 text-ink-2" />}
+                    title="No lab machines yet"
+                    body="Your account doesn’t have a lab yet. Ask your instructor to give you one; it shows up here by itself."
+                  />
+                </section>
+              )
             ) : filter && groups.length === 0 ? (
               <section className={panel} aria-label="Machines">
                 <Notice title="No machines match" body={`Nothing matches “${filter}”.`} action={<Button onClick={() => setFilter('')}>Clear filter</Button>} />
@@ -149,6 +199,7 @@ export default function Dashboard() {
                   notes={notesForPool(notes, pool)}
                   now={now}
                   pointsExhausted={exhausted}
+                  beingGraded={gradingPools.has(pool)}
                   controls={isLab(pool) && !filter && machines.length > 1}
                 />
               ))
@@ -162,7 +213,7 @@ export default function Dashboard() {
           <aside className={cn('min-w-0 lg:sticky lg:top-[4.5rem]', urgent && 'max-lg:order-first')} aria-label="Your lab at a glance">
             <div className={cn(panel, 'divide-y divide-line empty:hidden')}>
               {showExam && <ExamSummary exam={exam} now={now} />}
-              {livePoints && <PointsBanner live={livePoints} granted={fleet.data?.points?.total_granted_seconds ?? 0} />}
+              {!isAlumni && livePoints && <PointsBanner live={livePoints} granted={fleet.data?.points?.total_granted_seconds ?? 0} />}
               {showTimer && <AutoStop machines={labMachines} schedules={schedules} />}
               <UnreadUpdates />
             </div>
@@ -175,7 +226,346 @@ export default function Dashboard() {
 
 const panel = 'overflow-hidden rounded-lg border border-line bg-surface shadow-panel';
 
-function MachineFilter({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function greetingFor(nowMs: number): string {
+  const hr = new Date(nowMs).getHours();
+  if (hr < 12) return 'Good morning';
+  if (hr < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+function firstNameOf(raw: string): string {
+  const clean = raw.trim().replace(/@[^@]+$/, '');
+  return clean.split(/\s+/)[0] || 'Student';
+}
+
+/** Active student daily briefing: greeting, streak, expiry notice, next class, homework, exam readiness & alerts. */
+function TodayAtSkynet({
+  today,
+  fallbackName,
+  now,
+}: {
+  today: StudentTodayView;
+  fallbackName: string;
+  now: number;
+}) {
+  const firstName = firstNameOf(today.displayName || fallbackName);
+  const expiresMs = today.accessExpiresAt ? Date.parse(today.accessExpiresAt) : NaN;
+  const daysToExpiry = Number.isFinite(expiresMs) ? Math.ceil((expiresMs - now) / 86_400_000) : null;
+  const expiringSoon = daysToExpiry !== null && daysToExpiry <= 14;
+
+  const nc = today.nextClass;
+  const ncLive = Boolean(nc && nc.mode === 'online' && nc.link && Date.parse(nc.starts_at) - 15 * 60_000 <= now);
+  const latestRec = today.recentRecordings[0] ?? null;
+  const nextLesson = today.pendingLessons[0] ?? null;
+  const r = today.readiness;
+
+  return (
+    <section className={cn(panel, 'mt-5 p-4 sm:p-5')} aria-label="Today at Skynet">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-base font-semibold">
+            {greetingFor(now)}, {firstName}
+          </h2>
+          {today.streakDays > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-control border border-accent bg-accent-soft/45 px-2 py-0.5 text-xs font-medium text-ink">
+              <Flame className="h-3.5 w-3.5 text-accent-ink" aria-hidden />
+              <span className="data">{today.streakDays}d</span> practice streak
+            </span>
+          )}
+        </div>
+        {expiringSoon && today.accessExpiresAt && (
+          <Link
+            to="/course"
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 text-xs font-medium',
+              daysToExpiry !== null && daysToExpiry <= 2
+                ? 'border-danger/40 bg-danger-soft text-danger'
+                : 'border-warn/50 bg-warn-soft text-warn-ink',
+            )}
+          >
+            <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            {daysToExpiry !== null && daysToExpiry <= 0
+              ? `Lab access ended ${formatDay(today.accessExpiresAt)}`
+              : `Lab access ends ${formatDay(today.accessExpiresAt)} (${daysToExpiry}d left)`}
+          </Link>
+        )}
+      </div>
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {/* 1. Next class or recording */}
+        <div className="flex flex-col justify-between rounded-md border border-line bg-surface-2/40 p-3.5 text-sm">
+          <div>
+            <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-ink-2">
+              <CalendarDays className="h-3.5 w-3.5" aria-hidden /> Next class
+            </p>
+            {nc ? (
+              <>
+                <p className="mt-1.5 font-medium [overflow-wrap:anywhere]">{nc.topic}</p>
+                <p className="mt-0.5 text-xs text-ink-2">
+                  {classDay(nc.starts_at)}, {classSpan(nc.starts_at, nc.minutes)} · {nc.mode === 'online' ? 'Online' : 'Classroom'}
+                </p>
+              </>
+            ) : latestRec ? (
+              <>
+                <p className="mt-1.5 font-medium [overflow-wrap:anywhere]">{latestRec.topic}</p>
+                <p className="mt-0.5 text-xs text-ink-2">Latest recorded session · {classDay(latestRec.starts_at)}</p>
+              </>
+            ) : (
+              <p className="mt-1.5 text-ink-2">No upcoming class scheduled yet.</p>
+            )}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {nc && nc.mode === 'online' && nc.link && (
+              <a
+                href={nc.link}
+                target="_blank"
+                rel="noreferrer"
+                className={cn(
+                  'inline-flex h-8 items-center gap-1.5 rounded-control px-3 text-xs font-medium',
+                  ncLive ? 'bg-accent text-on-accent hover:bg-accent-hover' : 'border border-field-line bg-surface text-ink hover:bg-surface-2',
+                )}
+              >
+                {ncLive ? 'Join now' : 'Class link'} <ExternalLink className="h-3 w-3" aria-hidden />
+              </a>
+            )}
+            {latestRec && (
+              <a
+                href={latestRec.recording_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-accent-ink underline underline-offset-2"
+              >
+                <Video className="h-3.5 w-3.5" aria-hidden /> Watch recording
+              </a>
+            )}
+            {!nc && !latestRec && (
+              <Link to="/course" className="text-xs font-medium text-accent-ink underline underline-offset-2">
+                Open timetable
+              </Link>
+            )}
+          </div>
+        </div>
+
+        {/* 2. Up next / Homework */}
+        <div className="flex flex-col justify-between rounded-md border border-line bg-surface-2/40 p-3.5 text-sm">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-ink-2">
+                <BookOpen className="h-3.5 w-3.5" aria-hidden /> Up next & homework
+              </p>
+              {today.lessonsProgress.total > 0 && (
+                <span className="data text-xs text-ink-2">
+                  {today.lessonsProgress.completed}/{today.lessonsProgress.total}
+                </span>
+              )}
+            </div>
+            {nextLesson ? (
+              <>
+                <p className="mt-1.5 font-medium [overflow-wrap:anywhere]">{nextLesson.title}</p>
+                {nextLesson.homework ? (
+                  <p className="mt-0.5 line-clamp-2 text-xs text-ink-2">{nextLesson.homework}</p>
+                ) : nextLesson.module_title ? (
+                  <p className="mt-0.5 text-xs text-ink-2">{nextLesson.module_title}</p>
+                ) : null}
+                {nextLesson.due_date && (
+                  <p className="mt-1 text-xs font-medium text-ink-2">Due {plainDay(nextLesson.due_date)}</p>
+                )}
+              </>
+            ) : today.lessonsProgress.total > 0 ? (
+              <p className="mt-1.5 text-ink-2">
+                All {today.lessonsProgress.total} course lessons completed. Keep sharpening weak objectives with timed drills.
+              </p>
+            ) : (
+              <p className="mt-1.5 text-ink-2">Follow your syllabus, class notes and module feedback on your Course page.</p>
+            )}
+          </div>
+          <div className="mt-3">
+            <Link to="/course" className="text-xs font-medium text-accent-ink underline underline-offset-2">
+              {today.lessonsProgress.total > 0 ? 'Open learning path' : 'Go to My course'}
+            </Link>
+          </div>
+        </div>
+
+        {/* 3. Exam readiness */}
+        <div className="flex flex-col justify-between rounded-md border border-line bg-surface-2/40 p-3.5 text-sm sm:col-span-2 lg:col-span-1">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-ink-2">
+                <Target className="h-3.5 w-3.5" aria-hidden /> Exam readiness
+              </p>
+              {r.readinessPct !== null && (
+                <span className="data inline-flex items-baseline gap-1.5">
+                  <strong className={cn('text-base font-semibold', r.readinessPct >= 70 ? 'text-ok' : 'text-warn-ink')}>
+                    {r.readinessPct}%
+                  </strong>
+                  {r.trendDelta !== null && r.trendDelta !== 0 && (
+                    <span className={cn('text-xs font-medium', r.trendDelta > 0 ? 'text-ok' : 'text-warn-ink')}>
+                      {r.trendDelta > 0 ? `+${r.trendDelta}%` : `${r.trendDelta}%`}
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+            {r.readinessPct !== null ? (
+              <>
+                <Meter value={r.readinessPct / 100} tone={r.readinessPct >= 70 ? 'ok' : 'warn'} className="mt-2" />
+                {r.weakObjectives.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {r.weakObjectives.slice(0, 3).map((w) => (
+                      <span
+                        key={w.objective}
+                        className="data rounded-control border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink-2"
+                      >
+                        {w.objective} · {w.masteryPct}%
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-1.5 text-xs text-ink-2">Strong across tested objectives — keep your streak going.</p>
+                )}
+              </>
+            ) : (
+              <p className="mt-1.5 text-ink-2">Run an auto-graded paper or 15-minute mini-drill to measure your readiness.</p>
+            )}
+          </div>
+          <div className="mt-3">
+            <Link to="/exam?drill=1" className="text-xs font-medium text-accent-ink underline underline-offset-2">
+              Practice drill
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      {(today.answeredDoubtsCount > 0 || today.nextInstalment) && (
+        <div className="mt-3 flex flex-wrap gap-2 border-t border-line pt-3 text-xs">
+          {today.answeredDoubtsCount > 0 && (
+            <Link
+              to="/course?tab=doubts"
+              className="inline-flex items-center gap-1.5 rounded-control border border-accent bg-accent-soft/35 px-2.5 py-1 font-medium text-ink hover:bg-accent-soft/55"
+            >
+              <HelpCircle className="h-3.5 w-3.5 text-accent-ink" aria-hidden />
+              {plural(today.answeredDoubtsCount, 'doubt')} answered by your instructor
+            </Link>
+          )}
+          {today.nextInstalment && (
+            <Link
+              to="/course"
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 font-medium',
+                today.nextInstalment.overdue > 0
+                  ? 'border-danger/40 bg-danger-soft text-danger'
+                  : 'border-line bg-surface-2 text-ink-2 hover:text-ink',
+              )}
+            >
+              <IndianRupee className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              {today.nextInstalment.overdue > 0
+                ? `${rupees(today.nextInstalment.overdue)} fee instalment overdue (${today.nextInstalment.course})`
+                : `Next instalment: ${rupees(today.nextInstalment.amount)} due ${plainDay(today.nextInstalment.due)}`}
+            </Link>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Warm post-graduation workspace for alumni whose Proxmox lab term has concluded. */
+function AlumniHubPanel({
+  today,
+  fallbackName,
+  notes,
+}: {
+  today: StudentTodayView | undefined;
+  fallbackName: string;
+  notes: CourseNote[];
+}) {
+  const [notesOpen, setNotesOpen] = useState(false);
+  const firstName = firstNameOf(today?.displayName || fallbackName);
+  const certs = today?.certificatesCount ?? 0;
+  const jobs = today?.openPlacementsCount ?? 0;
+
+  return (
+    <section className={cn(panel, 'p-5 sm:p-6')} aria-label="Skynet Alumni Hub">
+      <div className="flex items-start gap-3.5">
+        <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-ink">
+          <GraduationCap className="h-5 w-5" aria-hidden />
+        </span>
+        <div className="min-w-0">
+          <h2 className="text-lg font-semibold">Welcome back, {firstName}</h2>
+          <p className="mt-1 max-w-prose text-sm text-ink-2">
+            Your hands-on lab term has ended, and your Skynet alumni account stays open for verified certificates, placement drives, and your course study notes.
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-3 sm:grid-cols-2">
+        <div className="rounded-md border border-line bg-surface-2/40 px-4 py-3">
+          <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-ink-2">
+            <Award className="h-3.5 w-3.5" aria-hidden /> Verified certificates
+          </p>
+          <p className="data mt-1 text-2xl font-semibold">{certs}</p>
+          <p className="mt-0.5 text-xs text-ink-2">QR-verifiable completion credentials</p>
+        </div>
+        <div className="rounded-md border border-line bg-surface-2/40 px-4 py-3">
+          <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-ink-2">
+            <Briefcase className="h-3.5 w-3.5" aria-hidden /> Open placement roles
+          </p>
+          <p className="data mt-1 text-2xl font-semibold">{jobs}</p>
+          <p className="mt-0.5 text-xs text-ink-2">Active jobs & internships accepting applications</p>
+        </div>
+      </div>
+
+      <div className="mt-5 flex flex-wrap gap-2.5">
+        <Button variant="primary" asChild>
+          <Link to={jobs > 0 && certs === 0 ? '/course?tab=placements' : '/course'}>
+            Certificates & Placements
+          </Link>
+        </Button>
+        {notes.length > 0 ? (
+          <Button variant="secondary" onClick={() => setNotesOpen(true)}>
+            <BookOpen aria-hidden /> Course Notes ({notes.length})
+          </Button>
+        ) : (
+          <Button variant="secondary" asChild>
+            <Link to="/course">
+              <BookOpen aria-hidden /> Course Notes
+            </Link>
+          </Button>
+        )}
+        <Button variant="secondary" asChild>
+          <Link to="/courses">Explore Next Courses</Link>
+        </Button>
+      </div>
+
+      {notes.length > 0 && <NoteLinks notes={notes} className="mt-4 border-t border-line pt-4" />}
+
+      <Dialog.Root open={notesOpen} onOpenChange={setNotesOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim animate-fade" />
+          <Dialog.Content
+            aria-describedby={undefined}
+            className="fixed inset-y-0 right-0 z-50 w-[min(46rem,100vw)] border-l border-line bg-surface text-ink shadow-pop animate-slide-in focus:outline-none"
+          >
+            <Dialog.Title className="sr-only">Course Notes</Dialog.Title>
+            {notesOpen && notes[0] && (
+              <NotesPanel notes={notes} initialId={notes[0].id} onClose={() => setNotesOpen(false)} />
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </section>
+  );
+}
+
+function MachineFilter({
+  value,
+  onChange,
+  isStudent,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  isStudent?: boolean;
+}) {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -195,7 +585,7 @@ function MachineFilter({ value, onChange }: { value: string; onChange: (v: strin
         ref={input}
         type="search"
         className="field h-9 py-0 pl-9 pr-10 [&::-webkit-search-cancel-button]:hidden"
-        placeholder="Filter by name, ID or lab"
+        placeholder={isStudent ? 'Filter by name or lab' : 'Filter by name, ID or lab'}
         aria-label="Filter machines"
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -230,6 +620,7 @@ function LabPanel({
   notes,
   now,
   pointsExhausted,
+  beingGraded,
   controls,
 }: {
   pool: string;
@@ -239,17 +630,23 @@ function LabPanel({
   notes: CourseNote[];
   now: number;
   pointsExhausted: boolean;
+  beingGraded?: boolean;
   controls: boolean;
 }) {
   const title = lab?.blueprint_name ?? (pool || 'Not in a lab');
   const prefix = net?.cidr.split('/')[1] ?? null;
   const quotaUsedUp = lab?.quota_seconds != null && (lab.used_seconds ?? 0) >= lab.quota_seconds;
   const ended = Boolean(lab?.ends_at && Date.parse(lab.ends_at) <= now);
-  const blockReason = pointsExhausted
-    ? '0 points remaining. Ask your instructor to add points'
-    : quotaUsedUp
-      ? 'This lab has used all the points set aside for it'
-      : undefined;
+  const blockReason = beingGraded
+    ? 'Your practice exam is being checked on these machines right now.'
+    : pointsExhausted
+      ? '0 points remaining — ask your instructor to add points.'
+      : quotaUsedUp
+        ? 'This lab has used all the points set aside for it.'
+        : undefined;
+  const rebuildBlockReason = beingGraded
+    ? 'Wait for exam grading checks to finish before rebuilding.'
+    : undefined;
   return (
     <section className={panel} aria-label={title}>
       <header className="flex flex-col gap-3 border-b border-line px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-6 sm:px-5">
@@ -302,6 +699,9 @@ function LabPanel({
               domain={net?.domain ?? null}
               startDisabled={Boolean(blockReason)}
               startDisabledReason={blockReason}
+              rebuildDisabled={Boolean(rebuildBlockReason)}
+              rebuildDisabledReason={rebuildBlockReason}
+              showInlineReason={!controls}
             />
           ))}
         </tbody>
@@ -419,11 +819,20 @@ function OnDemandLabCard({
   const busy = launch.isPending || lab.status === 'provisioning' || lab.status === 'waiting_for_node' || lab.status === 'reclaiming';
   const statusMsg =
     lab.status === 'waiting_for_node'
-      ? 'Starting an additional Proxmox lab server — your machines will launch automatically once it comes online (usually 2–3 minutes).'
+      ? 'Starting lab server — your machines will open automatically once it is ready (usually 2–3 minutes).'
       : lab.status === 'provisioning'
-        ? `Preparing your isolated network and cloning ${lab.planned_machines.length} machines${lab.node_name ? ` on ${lab.node_name}` : ''} (about 15–30 seconds)…`
+        ? `Setting up your private network and ${lab.planned_machines.length} lab ${lab.planned_machines.length === 1 ? 'machine' : 'machines'} (about 15–30 seconds)…`
         : lab.status === 'reclaiming'
           ? 'Cleaning up previous session…'
+          : null;
+  const launchDisabledReason = labEnded
+    ? `This lab ended on ${endDateLabel}. Ask your instructor to extend it.`
+    : pointsExhausted
+      ? '0 points remaining — ask your instructor to add points.'
+      : labCapExhausted
+        ? 'This lab has used all the points set aside for it.'
+        : busy
+          ? 'Setup is already in progress.'
           : null;
 
   return (
@@ -459,30 +868,27 @@ function OnDemandLabCard({
           </div>
         </div>
 
-        <Button
-          variant="primary"
-          className="w-full sm:w-auto"
-          disabled={busy || blockedByPoints}
-          title={
-            labEnded
-              ? `This assignment ended on ${endDateLabel} — ask your instructor to extend it`
-              : pointsExhausted
-                ? '0 points remaining — ask your instructor to add points'
-                : labCapExhausted
-                  ? 'This lab has reached its allocated point limit'
-                  : undefined
-          }
-          onClick={() => launch.mutate()}
-        >
-          {busy ? <Loader2 className="animate-spin" /> : <Play />}
-          {lab.status === 'waiting_for_node'
-            ? 'Waking server…'
-            : lab.status === 'provisioning' || launch.isPending
-              ? 'Launching…'
-              : lab.status === 'failed'
-                ? 'Retry launch'
-                : 'Launch lab'}
-        </Button>
+        <div className="flex w-full flex-col items-stretch gap-1.5 sm:w-auto sm:items-end">
+          <Button
+            variant="primary"
+            className="w-full sm:w-auto"
+            disabled={busy || blockedByPoints}
+            title={launchDisabledReason ?? undefined}
+            onClick={() => launch.mutate()}
+          >
+            {busy ? <Loader2 className="animate-spin" /> : <Play />}
+            {lab.status === 'waiting_for_node'
+              ? 'Starting server…'
+              : lab.status === 'provisioning' || launch.isPending
+                ? 'Launching…'
+                : lab.status === 'failed'
+                  ? 'Retry launch'
+                  : 'Launch lab'}
+          </Button>
+          {launchDisabledReason && !labEnded && !busy && (
+            <p className="text-xs text-warn-ink sm:text-right">{launchDisabledReason}</p>
+          )}
+        </div>
       </div>
 
       <NoteLinks notes={notes} className="mt-3 border-t border-line pt-3" />
@@ -531,22 +937,23 @@ export function ProvisioningSteps({
   nodeName?: string | null;
   tone?: 'day' | 'night';
 }) {
+  const admin = useIsAdmin().data;
   const night = tone === 'night';
   const activeStep = status === 'waiting_for_node' ? 0 : 1;
   const steps = [
     {
       label:
         status === 'waiting_for_node'
-          ? 'Waking standby Proxmox lab server (usually 2–3 min)…'
-          : `Allocated lab host${nodeName ? ` (${nodeName})` : ''}`,
+          ? 'Starting lab server (usually 2–3 min)…'
+          : `Lab server ready${admin && nodeName ? ` (${nodeName})` : ''}`,
     },
     {
       label:
         activeStep === 1
-          ? `Creating isolated SDN VNet & cloning ${machineCount} ${machineCount === 1 ? 'machine' : 'machines'} (15–30s)…`
-          : 'Create isolated SDN VNet & linked clones',
+          ? `Setting up your private network and ${machineCount} lab ${machineCount === 1 ? 'machine' : 'machines'} (15–30s)…`
+          : 'Setting up your private network and lab machines',
     },
-    { label: 'Verify snapshot & hand over console access' },
+    { label: 'Checking clean restore point and opening console' },
   ];
 
   return (
@@ -586,6 +993,9 @@ function MachineRow({
   domain,
   startDisabled,
   startDisabledReason,
+  rebuildDisabled,
+  rebuildDisabledReason,
+  showInlineReason,
 }: {
   m: Machine;
   ip: string | null;
@@ -593,12 +1003,19 @@ function MachineRow({
   domain: string | null;
   startDisabled?: boolean;
   startDisabledReason?: string;
+  rebuildDisabled?: boolean;
+  rebuildDisabledReason?: string;
+  showInlineReason?: boolean;
 }) {
   const act = useMachineAction(m);
-  const admin = useIsAdmin().data; // which server it runs on means nothing to a student
+  const admin = useIsAdmin().data; // raw VMIDs and server names are hidden from students
   const up = isUp(m);
   const cpuPct = Math.min(100, Math.round((m.cpu ?? 0) * 100));
   const memPct = m.maxmem ? Math.min(100, Math.round(((m.mem ?? 0) / m.maxmem) * 100)) : 0;
+  const inlineReason =
+    showInlineReason && ((!up && startDisabled && startDisabledReason) || (rebuildDisabled && rebuildDisabledReason))
+      ? (!up && startDisabled ? startDisabledReason : rebuildDisabledReason)
+      : null;
   return (
     <>
       <tr className="align-middle transition-colors hover:bg-surface-2/40">
@@ -607,11 +1024,16 @@ function MachineRow({
             <span className="font-medium">{m.name}</span>
             {ip && <CopyBadge value={ip} display={`${ip}${prefix ? `/${prefix}` : ''}`} />}
           </div>
-          <div className="data mt-0.5 text-xs text-ink-2">
-            {m.type === 'qemu' ? 'VM' : 'CT'} {m.vmid}
-            {admin && ` · ${m.node}`}
-            {domain && <span className="hidden sm:inline"> · {m.name}.{domain}</span>}
-          </div>
+          {(admin || domain) && (
+            <div className="data mt-0.5 text-xs text-ink-2">
+              {admin && `${m.type === 'qemu' ? 'VM' : 'CT'} ${m.vmid} · ${m.node}`}
+              {domain && (
+                <span className={admin ? 'hidden sm:inline' : undefined}>
+                  {admin ? ` · ${m.name}.${domain}` : `${m.name}.${domain}`}
+                </span>
+              )}
+            </div>
+          )}
           <MachineStatus m={m} pending={act.pending} className="mt-1 text-xs text-ink-2 sm:hidden" />
         </td>
         <td className="hidden px-4 py-3 sm:table-cell">
@@ -630,21 +1052,32 @@ function MachineRow({
           )}
         </td>
         <td className="whitespace-nowrap py-3 pl-1 pr-3 sm:px-5">
-          <div className="flex items-center justify-end gap-1.5 [@media(pointer:coarse)]:[&_button]:max-sm:h-9 [@media(pointer:coarse)]:[&_button]:max-sm:min-w-9">
-            {up && (
-              <Button
-                size="sm"
-                variant="primary"
-                className="max-sm:w-9 max-sm:px-0"
-                aria-label={`Open console for ${m.name}`}
-                title={`Open console for ${m.name}`}
-                onClick={() => openConsoleWindow(m)}
-              >
-                <MonitorPlay />
-                <span className="sr-only sm:not-sr-only">Console</span>
-              </Button>
-            )}
-            <MachineActions m={m} act={act} compact={up} startDisabled={startDisabled} startDisabledReason={startDisabledReason} />
+          <div className="flex flex-col items-end gap-1">
+            <div className="flex items-center justify-end gap-1.5 [@media(pointer:coarse)]:[&_button]:max-sm:h-9 [@media(pointer:coarse)]:[&_button]:max-sm:min-w-9">
+              {up && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="max-sm:w-9 max-sm:px-0"
+                  aria-label={`Open console for ${m.name}`}
+                  title={`Open console for ${m.name}`}
+                  onClick={() => openConsoleWindow(m)}
+                >
+                  <MonitorPlay />
+                  <span className="sr-only sm:not-sr-only">Console</span>
+                </Button>
+              )}
+              <MachineActions
+                m={m}
+                act={act}
+                compact={up}
+                startDisabled={startDisabled}
+                startDisabledReason={startDisabledReason}
+                rebuildDisabled={rebuildDisabled}
+                rebuildDisabledReason={rebuildDisabledReason}
+              />
+            </div>
+            {inlineReason && <p className="whitespace-normal text-right text-xs text-warn-ink">{inlineReason}</p>}
           </div>
         </td>
       </tr>
@@ -684,6 +1117,9 @@ function LabControls({ machines, blockReason }: { machines: Machine[]; blockReas
           Shut down all
         </Button>
       </div>
+      {blockReason && (
+        <p className="text-xs text-warn-ink sm:text-right">{blockReason}</p>
+      )}
       {bulk.isError && (
         <p className="text-sm text-danger" role="alert">
           {explain(bulk.error)}

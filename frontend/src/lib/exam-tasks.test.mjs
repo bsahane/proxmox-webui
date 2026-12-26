@@ -1,7 +1,7 @@
 // Run with `npm test` (Node strips the types itself).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { localDeadline, parseTasks } from './exam-tasks.ts';
+import { applyAttemptParams, localDeadline, parseTasks } from './exam-tasks.ts';
 
 const titles = (md) => parseTasks(md).map((t) => t.title);
 
@@ -34,4 +34,23 @@ test('the countdown follows the server deadline, whatever the device clock says'
   assert.equal(localDeadline(ends, serverNow, slow) - slow, 2 * 3600_000);
   // No server time (old answer): fall back to the deadline as given.
   assert.equal(localDeadline(ends, undefined, fast), Date.parse(ends));
+});
+
+test('applyAttemptParams replaces {{NAME}} tokens cleanly and leaves unknown or lowercase braces untouched', () => {
+  const md = [
+    '# Task 1: Bind httpd on port {{PORT}}',
+    'Create user `{{USER}}` with LV `{{LV_SIZE_1}}` and leave `{{UNSET}}`, `{{port}}`, and `{PORT}` alone.',
+    'Check `{{TOSTRING}}` does not read Object.prototype.',
+  ].join('\n');
+  assert.equal(
+    applyAttemptParams(md, { PORT: '8082', USER: 'natasha', LV_SIZE_1: '400M' }),
+    [
+      '# Task 1: Bind httpd on port 8082',
+      'Create user `natasha` with LV `400M` and leave `{{UNSET}}`, `{{port}}`, and `{PORT}` alone.',
+      'Check `{{TOSTRING}}` does not read Object.prototype.',
+    ].join('\n'),
+  );
+  assert.equal(applyAttemptParams(md, null), md);
+  assert.equal(applyAttemptParams(md, undefined), md);
+  assert.equal(applyAttemptParams(md, {}), md);
 });

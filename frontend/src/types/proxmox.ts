@@ -22,6 +22,7 @@ export interface AuthenticatedSessionView {
   displayName: string;
   roles: StaffRole[];
   isStudent: boolean;
+  isAlumni?: boolean;
   hasPveAdmin: boolean;
   ownerClaimed: boolean;
   csrfToken: string;
@@ -36,6 +37,7 @@ export type SessionView =
       displayName?: undefined;
       roles?: undefined;
       isStudent?: undefined;
+      isAlumni?: undefined;
       hasPveAdmin?: undefined;
       csrfToken?: undefined;
     };
@@ -143,6 +145,13 @@ export interface PointLedgerEntry {
   reason: string;
   actor: string;
   lab_id: number | null;
+}
+
+export interface PointDailyUsageEntry {
+  day: string;
+  pool: string;
+  used_seconds: number;
+  used_points: number;
 }
 
 export interface HostChange {
@@ -254,6 +263,7 @@ export interface CreateStudentsResult {
 export interface BulkResult {
   updated: string[];
   failed: { userid: string; error: string }[];
+  renewedPoints?: string[];
 }
 
 /** One machine in a blueprint. VM or container comes from the template. */
@@ -416,6 +426,7 @@ export interface StudentFleetResponse {
   labs: StudentLabSummary[];
   machines: Machine[];
   points: StudentPointsSummary | null;
+  alumni?: boolean;
 }
 
 export type NodeSchedState = 'online' | 'draining' | 'maintenance';
@@ -504,6 +515,9 @@ export interface CourseNote {
   course: string;
   pools: string[];
   gradable?: boolean;
+  is_drill?: boolean;
+  drill_minutes?: number;
+  objective_tag?: string;
 }
 
 export interface NoteInput {
@@ -515,6 +529,12 @@ export interface NoteInput {
   everyone: boolean;
   labIds: number[];
   checks?: string | null;
+  isDrill?: boolean;
+  drillMinutes?: number;
+  objectiveTag?: string;
+  is_drill?: boolean;
+  drill_minutes?: number;
+  objective_tag?: string;
 }
 
 export interface AdminNote {
@@ -527,6 +547,9 @@ export interface AdminNote {
   updated_at: string;
   updated_by: string;
   gradable?: boolean;
+  is_drill?: boolean;
+  drill_minutes?: number;
+  objective_tag?: string;
 }
 
 export interface GradeCheckResult {
@@ -535,6 +558,7 @@ export interface GradeCheckResult {
   points: number;
   earned: number;
   passed: boolean;
+  objective?: string;
   label: string;
 }
 
@@ -569,6 +593,8 @@ export interface ExamAttempt {
   tasks_review: number;
   /** The student's own Done/Review marks by task position; null on attempts saved before marks were stored. */
   marks?: Record<string, 'done' | 'review'> | null;
+  /** Per-attempt randomized template parameters (`{{NAME}}`). */
+  params?: Record<string, string> | null;
   /** The server's clock when the list was read, to count down against the server's deadline. */
   server_now?: string;
 }
@@ -586,6 +612,7 @@ export interface StartedExam {
   id: number;
   endsAt: string;
   now: string;
+  params?: Record<string, string> | null;
 }
 
 /** GET /api/admin/audit: one admin action, newest first. */
@@ -1309,6 +1336,7 @@ export interface ClassSession {
   minutes: number;
   mode: 'online' | 'offline';
   link: string;
+  recording_url?: string;
   cancelled: boolean;
   present: number;
   late: number;
@@ -1322,6 +1350,7 @@ export interface SessionInput {
   minutes: number;
   mode: 'online' | 'offline';
   link: string;
+  recordingUrl?: string;
 }
 
 export interface ClassAlerts {
@@ -1393,6 +1422,8 @@ export interface DoubtMessage {
   author: string;
   from_staff: boolean;
   body: string;
+  attachment?: string | null;
+  attachment_data?: string | null;
   created_at: string;
 }
 
@@ -1679,12 +1710,104 @@ export interface PublicCertificate {
   institute: Institute;
 }
 
+export type LessonCompletionSource = 'self' | 'exam' | 'trainer';
+
+export interface LessonInput {
+  moduleTitle: string;
+  title: string;
+  sortOrder?: number;
+  noteId: number | null;
+  homework: string;
+  dueDaysOffset: number | null;
+  objectiveTag: string;
+}
+
+export interface CourseLesson {
+  id: number;
+  course_id: number;
+  module_title: string;
+  title: string;
+  sort_order: number;
+  note_id: number | null;
+  note_title: string | null;
+  note_kind: string | null;
+  homework: string;
+  due_days_offset: number | null;
+  objective_tag: string;
+  created_at: string;
+}
+
+export interface StudentLessonView extends CourseLesson {
+  course_name: string;
+  completed: boolean;
+  completed_at: string | null;
+  source: LessonCompletionSource | null;
+  due_date: string | null;
+}
+
+export interface ObjectiveMastery {
+  objective: string;
+  passed: number;
+  total: number;
+  masteryPct: number;
+  lastCheckedAt: string | null;
+}
+
+export interface WeakObjective extends ObjectiveMastery {
+  notes: { id: number; title: string; kind: string; is_drill: boolean }[];
+}
+
+export interface ReadinessSummary {
+  readinessPct: number | null;
+  trendDelta: number | null;
+  attemptsCount: number;
+  objectives: ObjectiveMastery[];
+  weakObjectives: WeakObjective[];
+}
+
+export interface StudentTodayView {
+  displayName: string;
+  isAlumni: boolean;
+  accessExpiresAt: string | null;
+  cohorts: string[];
+  nextClass: {
+    id: number;
+    cohort: string;
+    topic: string;
+    starts_at: string;
+    minutes: number;
+    mode: 'online' | 'offline';
+    link: string;
+  } | null;
+  recentRecordings: {
+    id: number;
+    cohort: string;
+    topic: string;
+    starts_at: string;
+    recording_url: string;
+  }[];
+  pendingLessons: StudentLessonView[];
+  lessonsProgress: { completed: number; total: number };
+  readiness: ReadinessSummary;
+  streakDays: number;
+  answeredDoubtsCount: number;
+  nextInstalment: {
+    enrolmentId: number;
+    course: string;
+    due: string;
+    amount: number;
+    overdue: number;
+  } | null;
+  certificatesCount: number;
+  openPlacementsCount: number;
+}
+
 export interface MyCourse {
   cohorts: string[];
   institute: Institute;
   today: string;
-  upcoming: Pick<ClassSession, 'id' | 'cohort' | 'topic' | 'starts_at' | 'minutes' | 'mode' | 'link' | 'cancelled'>[];
-  history: { id: number; cohort: string; topic: string; starts_at: string; mode: 'online' | 'offline'; status: AttendanceMark | null }[];
+  upcoming: Pick<ClassSession, 'id' | 'cohort' | 'topic' | 'starts_at' | 'minutes' | 'mode' | 'link' | 'recording_url' | 'cancelled'>[];
+  history: { id: number; cohort: string; topic: string; starts_at: string; mode: 'online' | 'offline'; recording_url?: string; status: AttendanceMark | null }[];
   attendance: AttendanceSummary;
   fees: {
     id: number;
@@ -1701,6 +1824,7 @@ export interface MyCourse {
   }[];
   certificates: { code: string; course: string; cohort: string; issued_on: string; remark: string }[];
   syllabi: BatchSyllabus[];
+  lessons?: StudentLessonView[];
   surveys: StudentSurvey[];
   doubts: DoubtItem[];
   placements: {

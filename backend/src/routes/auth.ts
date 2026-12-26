@@ -17,17 +17,19 @@ import {
   SESSION_COOKIE,
   SESSION_TTL_MS,
   changeOwnStaffPassword,
-  completeStaffPasswordReset,
+  changeOwnStudentPassword,
+  completePasswordReset,
   createAppSession,
   createStaffUser,
   deleteAppSession,
   deleteStaffUser,
   getAppSession,
   getStaffByUsername,
+  hashPassword,
   listStaffUsers,
   markStaffLogin,
   passwordProblem,
-  requestStaffPasswordReset,
+  requestPasswordReset,
   sessionCookie,
   setStaffUserPassword,
   staffActorOf,
@@ -35,7 +37,7 @@ import {
   verifyPassword,
   verifyTotp,
 } from '../services/auth.js';
-import { syncOwnStudentOnLogin } from '../services/people.js';
+import { getPersonAuth, isPersonAlumni, savePersonPasswordHash, syncOwnStudentOnLogin } from '../services/people.js';
 import {
   authenticateProxmox,
   changeOwnProxmoxPassword,
@@ -83,14 +85,21 @@ async function toSessionView(c: {
   roles: StaffRole[];
   isStudent: boolean;
   hasPveAdmin: boolean;
+  pveTicket?: string | null;
   csrfToken: string | null;
 }) {
+  let isAlumni = false;
+  if (c.isStudent) {
+    const person = await getPersonAuth(c.actor);
+    isAlumni = isPersonAlumni(person, Boolean(c.pveTicket));
+  }
   return {
     authenticated: true as const,
     username: c.actor,
     displayName: c.displayName,
     roles: c.roles,
     isStudent: c.isStudent,
+    isAlumni,
     hasPveAdmin: c.hasPveAdmin,
     ownerClaimed: await isOwnerClaimed(),
     csrfToken: c.csrfToken ?? '',
@@ -219,6 +228,34 @@ authRouter.post('/login', authLimiter, wrap(async (req, res) => {
     return;
   }
   if (pveLogin.kind === 'error') {
+    // 3) Alumni & walk-in student fallback (`people.password_hash`) when Proxmox lab login fails
+    const fallbackUserid = (rawUser.includes('@') ? rawUser : `${rawUser}@pve`).toLowerCase();
+    const person = await getPersonAuth(fallbackUserid);
+    if (person && person.password_hash) {
+      if (await verifyPassword(password, person.password_hash)) {
+        if (!person.enabled) {
+          res.status(403).json({ message: 'This student account is disabled.' });
+          return;
+        }
+        const displayName = `${person.firstname} ${person.lastname}`.trim() || person.username;
+        const { token, session } = await createAppSession({
+          actor: person.userid,
+          displayName,
+          kind: 'student',
+          roles: [],
+          isStudent: true,
+          hasPveAdmin: false,
+          pveTicket: null,
+          pveCsrf: null,
+        });
+        setSessionCookie(req, res, token);
+        res.json(await toSessionView(session));
+        return;
+      }
+      res.status(401).json({ message: 'Invalid username or password.' });
+      return;
+    }
+
     res.status(pveLogin.status).json({
       ...(pveLogin.code && { code: pveLogin.code }),
       message: pveLogin.message,
@@ -253,6 +290,8 @@ authRouter.post('/login', authLimiter, wrap(async (req, res) => {
   if (isStudent) {
     const synced = await syncOwnStudentOnLogin(pveLogin.ticket, verified.username);
     displayName = synced.displayName;
+    const savedHash = await hashPassword(password);
+    await savePersonPasswordHash(verified.username, savedHash);
   }
 
   const { token, session } = await createAppSession({
@@ -294,6 +333,20 @@ authRouter.post('/password', requireAuthenticated, wrap(async (req, res) => {
       res.status(out.status).json({ message: out.message });
       return;
     }
+    if (caller.isStudent) {
+      await savePersonPasswordHash(caller.actor, await hashPassword(newPassword));
+    }
+    await audit(caller.actor, 'auth.password', caller.actor);
+    res.json({ ok: true });
+    return;
+  }
+
+  if (caller.isStudent) {
+    const out = await changeOwnStudentPassword(caller.actor, currentPassword, newPassword, caller.sessionId);
+    if ('error' in out) {
+      res.status(out.status).json({ message: out.error });
+      return;
+    }
     await audit(caller.actor, 'auth.password', caller.actor);
     res.json({ ok: true });
     return;
@@ -309,17 +362,17 @@ authRouter.post('/password', requireAuthenticated, wrap(async (req, res) => {
 }));
 
 authRouter.post('/forgot-password', authLimiter, wrap(async (req, res) => {
-  const out = await requestStaffPasswordReset(req.body?.username);
+  const out = await requestPasswordReset(req.body?.username);
   res.status(out.status).json({ message: out.message });
 }));
 
 authRouter.post('/reset-password', authLimiter, wrap(async (req, res) => {
-  const out = await completeStaffPasswordReset(req.body?.username, req.body?.code, req.body?.newPassword);
+  const out = await completePasswordReset(req.body?.username, req.body?.code, req.body?.newPassword);
   if ('error' in out) {
     res.status(out.status).json({ message: out.error });
     return;
   }
-  res.json({ ok: true });
+  res.json(out.pveSynced !== undefined ? { ok: true, pveSynced: out.pveSynced } : { ok: true });
 }));
 
 /* ── Owner Staff Management API (`/api/auth/staff`) ───────────────────── */

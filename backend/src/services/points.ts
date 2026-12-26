@@ -3,6 +3,7 @@ import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
 import { logger } from '../utils/logger.js';
 import { audit } from './audit.js';
 import type { BlueprintSpec } from './blueprints.js';
+import { today } from './fees.js';
 import { guestsByPool } from './labs.js';
 import { gradingPools } from './grading.js';
 import { asNodeToken, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
@@ -54,6 +55,13 @@ export interface PointLedgerEntry {
   lab_id: number | null;
 }
 
+export interface DailyPointUsageEntry {
+  day: string;
+  pool: string;
+  used_seconds: number;
+  used_points: number;
+}
+
 export interface MeteredVm {
   nodeId: number;
   nodeSlug: string;
@@ -78,6 +86,7 @@ export interface StudentMeterEvaluation {
   nextLastMeteredAtMs: number | null;
   runningVms: number;
   labBurnByLabId: Map<number, number>;
+  poolBurnByPool: Map<string, number>;
   vmsToShutdown: { vm: MeteredVm; reason: 'points_exhausted' | 'lab_quota_exhausted' }[];
 }
 
@@ -158,6 +167,7 @@ export function evaluateStudentMeterTick(input: {
   const { lastMeteredAtMs, nowMs, activeVms, labsById } = input;
   const balanceSeconds = Math.max(0, Math.floor(input.balanceSeconds));
   const labBurnByLabId = new Map<number, number>();
+  const poolBurnByPool = new Map<string, number>();
   const vmsToShutdown: { vm: MeteredVm; reason: 'points_exhausted' | 'lab_quota_exhausted' }[] = [];
 
   if (activeVms.length === 0) {
@@ -167,6 +177,7 @@ export function evaluateStudentMeterTick(input: {
       nextLastMeteredAtMs: null,
       runningVms: 0,
       labBurnByLabId,
+      poolBurnByPool,
       vmsToShutdown,
     };
   }
@@ -181,6 +192,7 @@ export function evaluateStudentMeterTick(input: {
       nextLastMeteredAtMs: nowMs,
       runningVms: activeVms.length,
       labBurnByLabId,
+      poolBurnByPool,
       vmsToShutdown,
     };
   }
@@ -205,9 +217,16 @@ export function evaluateStudentMeterTick(input: {
   const nextBalanceSeconds = balanceSeconds - burnedSeconds;
 
   if (elapsedSec > 0) {
+    let remainingPoolBurn = burnedSeconds;
     for (const vm of activeVms) {
       if (vm.labId !== null) {
         labBurnByLabId.set(vm.labId, (labBurnByLabId.get(vm.labId) ?? 0) + elapsedSec);
+      }
+      const alloc = Math.min(elapsedSec, remainingPoolBurn);
+      if (alloc > 0) {
+        const poolKey = vm.pool ?? '';
+        poolBurnByPool.set(poolKey, (poolBurnByPool.get(poolKey) ?? 0) + alloc);
+        remainingPoolBurn -= alloc;
       }
     }
   }
@@ -234,6 +253,7 @@ export function evaluateStudentMeterTick(input: {
     nextLastMeteredAtMs,
     runningVms: activeVms.length,
     labBurnByLabId,
+    poolBurnByPool,
     vmsToShutdown,
   };
 }
@@ -521,8 +541,132 @@ export async function listPointLedger(userid: string, limit = 30): Promise<Point
   }));
 }
 
+export async function listDailyPointUsage(userid: string, limit = 30): Promise<DailyPointUsageEntry[]> {
+  if (!userid) return [];
+  const cap = Math.min(180, Math.max(1, Math.trunc(limit)));
+  const rows = (
+    await query(
+      `SELECT day::text AS day, pool, used_seconds
+       FROM point_daily_usage
+       WHERE userid = $1
+       ORDER BY day DESC, pool ASC
+       LIMIT $2`,
+      [userid, cap],
+    )
+  ).rows;
+  return rows.map((r) => {
+    const usedSec = Math.max(0, Number(r.used_seconds) || 0);
+    return {
+      day: String(r.day),
+      pool: String(r.pool ?? ''),
+      used_seconds: usedSec,
+      used_points: secondsToPoints(usedSec),
+    };
+  });
+}
+
+export async function recordDailyPointUsage(
+  userid: string,
+  dayIst: string,
+  pool: string,
+  usedSeconds: number,
+): Promise<void> {
+  const sec = Math.max(0, Math.round(usedSeconds));
+  if (!userid || sec <= 0) return;
+  await query(
+    `INSERT INTO point_daily_usage (userid, day, pool, used_seconds)
+     VALUES ($1, $2::date, $3, $4)
+     ON CONFLICT (userid, day, pool)
+     DO UPDATE SET used_seconds = point_daily_usage.used_seconds + EXCLUDED.used_seconds`,
+    [userid, dayIst, pool || '', sec],
+  );
+}
+
+/**
+ * Reset one or more students' lab point balances to a fresh default allocation on term renewal
+ * (RHLS policy: unused hours do not carry over, `total_granted_seconds = freshSeconds`, `total_used_seconds = 0`,
+ * and prior `points.low` / `access.expiring` dedupe keys clear so 25%/10% and 7d/1d warnings re-arm cleanly).
+ */
+export async function renewStudentPoints(
+  userids: string[],
+  actor: string,
+): Promise<StudentPointsSummary[]> {
+  const unique = [...new Set(userids.filter(Boolean))];
+  if (!unique.length) return [];
+  await ensureStudentPoints(unique, { actor });
+
+  const labSpecs: { username: string; spec: BlueprintSpec }[] = (
+    await query(
+      `SELECT l.username, b.spec
+       FROM labs l JOIN blueprints b ON b.id = l.blueprint_id
+       WHERE l.username = ANY($1::text[])`,
+      [unique],
+    )
+  ).rows;
+  const freshByUser = new Map<string, number>();
+  for (const r of labSpecs) {
+    const budget = r.spec ? courseBudgetSeconds(r.spec) : defaultSecondsPerVm();
+    freshByUser.set(r.username, (freshByUser.get(r.username) ?? 0) + budget);
+  }
+  const singleDefaultSec = defaultSecondsPerVm();
+  const out: StudentPointsSummary[] = [];
+
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    for (const userid of unique) {
+      const row = (
+        await client.query(
+          `SELECT userid, balance_seconds, running_vms FROM student_points WHERE userid = $1 FOR UPDATE`,
+          [userid],
+        )
+      ).rows[0];
+      if (!row) continue;
+
+      const cur = Math.max(0, Number(row.balance_seconds) || 0);
+      const freshSeconds = freshByUser.get(userid) ?? singleDefaultSec;
+      const delta = freshSeconds - cur;
+
+      const updated = (
+        await client.query(
+          `UPDATE student_points
+           SET balance_seconds = $2,
+               total_granted_seconds = $2,
+               total_used_seconds = 0,
+               updated_at = NOW()
+           WHERE userid = $1
+           RETURNING userid, balance_seconds, total_granted_seconds, total_used_seconds, running_vms`,
+          [userid, freshSeconds],
+        )
+      ).rows[0];
+
+      await client.query(
+        `INSERT INTO point_ledger (userid, delta_seconds, balance_after, reason, actor)
+         VALUES ($1, $2, $3, 'Term renewed (unused points reset)', $4)`,
+        [userid, delta, freshSeconds, actor],
+      );
+      await client.query(`UPDATE labs SET used_seconds = 0 WHERE username = $1`, [userid]);
+      await client.query(
+        `UPDATE notifications
+         SET dedupe_key = NULL
+         WHERE userid = $1 AND event IN ('points.low', 'access.expiring') AND dedupe_key IS NOT NULL`,
+        [userid],
+      );
+      out.push(toPointsSummary(updated));
+    }
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+  return out;
+}
+
 export async function deleteStudentPoints(userid: string): Promise<void> {
   await query('DELETE FROM notifications WHERE userid = $1', [userid]);
+  await query('DELETE FROM point_daily_usage WHERE userid = $1', [userid]);
   await query('DELETE FROM student_points WHERE userid = $1', [userid]);
   await query('DELETE FROM point_ledger WHERE userid = $1', [userid]);
 }
@@ -626,6 +770,7 @@ export async function runPointsMeterTick(): Promise<void> {
     if (!reachableNodeIds.size) return;
 
     const nowMs = Date.now();
+    const dayIst = today(new Date(nowMs));
     const shutdownQueue: { userid: string; vm: MeteredVm; reason: 'points_exhausted' | 'lab_quota_exhausted' }[] = [];
     const lowPointsQueue: { userid: string; prevBalanceSeconds: number; nextBalanceSeconds: number; totalGrantedSeconds: number }[] = [];
 
@@ -677,6 +822,20 @@ export async function runPointsMeterTick(): Promise<void> {
         for (const [labId, burned] of evalRes.labBurnByLabId) {
           if (burned > 0) {
             await client.query(`UPDATE labs SET used_seconds = used_seconds + $2 WHERE id = $1`, [labId, burned]);
+          }
+        }
+
+        if (evalRes.burnedSeconds > 0) {
+          for (const [pool, burned] of evalRes.poolBurnByPool) {
+            if (burned > 0) {
+              await client.query(
+                `INSERT INTO point_daily_usage (userid, day, pool, used_seconds)
+                 VALUES ($1, $2::date, $3, $4)
+                 ON CONFLICT (userid, day, pool)
+                 DO UPDATE SET used_seconds = point_daily_usage.used_seconds + EXCLUDED.used_seconds`,
+                [userid, dayIst, pool, burned],
+              );
+            }
           }
         }
 

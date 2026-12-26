@@ -4,7 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { BookOpen, Check, FileQuestion, Flag, HelpCircle, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TaskSlot, countMarks, markTask, type ExamSession, type Mark } from '@/lib/exam';
-import type { ExamTask } from '@/lib/exam-tasks';
+import { applyAttemptParams, type ExamTask } from '@/lib/exam-tasks';
 import { NOTE_KIND, useNoteBody } from '@/lib/notes';
 import { useWhileOpen } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
@@ -57,6 +57,8 @@ export interface Tracker {
   noteId: number;
   tasks: ExamTask[];
   marks: ExamSession['marks'];
+  attemptId?: number;
+  params?: Record<string, string> | null;
 }
 
 /** Reader: pick a document, scroll it. Fills its container, so the host decides whether it's docked, a sheet or full screen. */
@@ -76,7 +78,14 @@ export function NotesPanel({
   const night = tone === 'night';
   const [picked, setPicked] = useState(initialId);
   const note = notes.find((n) => n.id === picked) ?? notes[0];
-  const body = useNoteBody(note);
+  const isTrackedPaper = Boolean(tracker && note && tracker.noteId === note.id);
+  const body = useNoteBody(note, isTrackedPaper ? tracker?.attemptId : undefined);
+  const renderedBody =
+    body.data !== undefined
+      ? isTrackedPaper
+        ? applyAttemptParams(body.data, tracker?.params)
+        : body.data
+      : undefined;
   const scroller = useRef<HTMLDivElement>(null);
   const tracked = tracker && tracker.tasks.length > 0 && tracker.noteId === note?.id ? tracker : null;
   const slot = useCallback(
@@ -139,10 +148,10 @@ export function NotesPanel({
       )}
       {/* Keyed by document: switching starts at the top. Focusable so the keyboard can scroll it. */}
       <div key={note.id} ref={scroller} tabIndex={0} role="region" aria-label={note.title} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-10 pt-4 focus-visible:-outline-offset-2 sm:px-5">
-        {body.data !== undefined ? (
+        {renderedBody !== undefined ? (
           <Suspense fallback={loading}>
             <TaskSlot.Provider value={tracked ? slot : null}>
-              <MarkdownBody text={body.data} />
+              <MarkdownBody text={renderedBody} />
             </TaskSlot.Provider>
           </Suspense>
         ) : body.isError ? (

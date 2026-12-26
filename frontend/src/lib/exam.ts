@@ -18,6 +18,8 @@ export interface ExamSession {
   paperId?: number;
   /** Its row in the exam history; missing when the server couldn't be reached at the start. */
   attemptId?: number;
+  /** Per-attempt randomized template parameters (`{{NAME}}`). */
+  params?: Record<string, string> | null;
   /** By task position in the paper. */
   marks?: Record<number, Mark>;
   /** Tasks in the paper, kept for when its text can't be loaded. */

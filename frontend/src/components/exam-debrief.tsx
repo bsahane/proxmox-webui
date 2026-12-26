@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { attemptTime, describeMarks, examProgress, useMyExams, type ExamSession } from '@/lib/exam';
 import type { ExamTask } from '@/lib/exam-tasks';
 import { formatDuration, isUp, useBulkPower, useMyFleet, useNow } from '@/lib/lab';
+import { useNotes } from '@/lib/notes';
 import { plural } from '@/lib/updates';
 import { cn } from '@/lib/utils';
 import { explain } from '@/services/proxmox-api';
@@ -139,6 +140,7 @@ export function ExamDebrief({
 
 /** The auto-graded score and every check, passed or failed. Never the check commands. */
 function GradeResult({ grade, rebuilt, className }: { grade: ExamGrade; rebuilt?: boolean; className?: string }) {
+  const notes = useNotes();
   return (
     <section className={cn('overflow-hidden rounded-lg border border-night-line bg-night-2', className)} aria-label="Auto-graded score">
       <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-night-line px-4 py-4 sm:px-5">
@@ -161,18 +163,54 @@ function GradeResult({ grade, rebuilt, className }: { grade: ExamGrade; rebuilt?
         </p>
       ))}
       <ul className="divide-y divide-night-line">
-        {grade.checks.map((c, idx) => (
-          <li key={idx} className="flex items-start justify-between gap-4 px-4 py-2.5 text-sm sm:px-5">
-            <span className="min-w-0">
-              <span className="data text-xs text-night-ink-2">Task {c.task} · {c.machine}</span>
-              <span className="block [overflow-wrap:anywhere]">{c.label}</span>
-            </span>
-            <span className={cn('data inline-flex shrink-0 items-center gap-1.5 text-xs font-medium', c.passed ? 'text-ok' : 'text-night-danger-ink')}>
-              {c.passed ? <Check className="h-3.5 w-3.5" aria-hidden /> : <X className="h-3.5 w-3.5" aria-hidden />}
-              {c.earned} / {c.points}
-            </span>
-          </li>
-        ))}
+        {grade.checks.map((c, idx) => {
+          const obj = c.objective?.trim().toLowerCase() ?? '';
+          const matchedNote =
+            !c.passed && obj
+              ? notes.find(
+                  (n) =>
+                    n.kind === 'notes' &&
+                    ((n.objective_tag ?? '').trim().toLowerCase() === obj || n.title.toLowerCase().includes(obj)),
+                )
+              : undefined;
+          return (
+            <li key={idx} className="flex items-start justify-between gap-4 px-4 py-2.5 text-sm sm:px-5">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="data text-xs text-night-ink-2">Task {c.task} · {c.machine}</span>
+                  {c.objective && (
+                    <span className="data rounded border border-night-line bg-night px-1.5 py-0.5 text-[11px] text-night-ink-2">
+                      {c.objective}
+                    </span>
+                  )}
+                </div>
+                <span className="mt-0.5 block [overflow-wrap:anywhere]">{c.label}</span>
+                {!c.passed && c.objective && (
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                    {matchedNote && (
+                      <Link
+                        to="/course"
+                        className="font-medium text-night-ink underline decoration-night-line underline-offset-2 hover:decoration-current"
+                      >
+                        Review note: {matchedNote.title}
+                      </Link>
+                    )}
+                    <Link
+                      to={matchedNote ? `/course?tab=doubts&note=${matchedNote.id}` : '/course?tab=doubts'}
+                      className="font-medium text-night-accent underline underline-offset-2"
+                    >
+                      Ask instructor doubt
+                    </Link>
+                  </div>
+                )}
+              </div>
+              <span className={cn('data inline-flex shrink-0 items-center gap-1.5 text-xs font-medium', c.passed ? 'text-ok' : 'text-night-danger-ink')}>
+                {c.passed ? <Check className="h-3.5 w-3.5" aria-hidden /> : <X className="h-3.5 w-3.5" aria-hidden />}
+                {c.earned} / {c.points}
+              </span>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

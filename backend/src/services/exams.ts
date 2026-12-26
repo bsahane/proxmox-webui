@@ -1,5 +1,5 @@
 import { query } from '../database/index.js';
-import { isLabBeingGraded, recordStartAgentPing, triggerGraderNow } from './grading.js';
+import { chooseAttemptParams, isLabBeingGraded, parseChecks, recordStartAgentPing, triggerGraderNow } from './grading.js';
 
 /**
  * A record of timed practice exams. The countdown itself runs in the student's browser and never locks or stops
@@ -77,7 +77,7 @@ export function readExamProgress(raw: any): ExamProgress | { error: string } {
 const DEADLINE = `started_at + minutes * interval '1 minute'`;
 // `server_now` lets the browser count down against the server's deadline (the grader reboots at it), not the device clock.
 const COLUMNS = `
-  id, userid, pool, course, paper, note_id, rebuilt, grade_state, grade, marks,
+  id, userid, pool, course, paper, note_id, rebuilt, grade_state, grade, marks, params,
   minutes, started_at, tasks_total, tasks_done, tasks_review, ${DEADLINE} AS ends_at, NOW() AS server_now,
   COALESCE(ended_at, CASE WHEN ${DEADLINE} <= NOW() THEN ${DEADLINE} END) AS ended_at`;
 
@@ -85,6 +85,7 @@ export interface StartedExam {
   id: number;
   endsAt: string;
   now: string;
+  params: Record<string, string> | null;
 }
 
 /**
@@ -100,11 +101,12 @@ export async function startExam(userid: string, s: ExamStart, isAdmin = false): 
   let verifiedNoteId: number | null = null;
   let paperTitle = s.paper;
   let gradable = false;
+  let attemptParams: Record<string, string> | null = null;
 
   if (s.noteId) {
     const noteRow = (
       await query(
-        `SELECT n.id, n.title, (n.checks IS NOT NULL AND length(trim(n.checks)) > 0) AS gradable
+        `SELECT n.id, n.title, n.checks, (n.checks IS NOT NULL AND length(trim(n.checks)) > 0) AS gradable
          FROM notes n
          JOIN labs l ON l.blueprint_id = n.blueprint_id
          LEFT JOIN note_labs nl ON nl.note_id = n.id AND nl.lab_id = l.id
@@ -120,6 +122,12 @@ export async function startExam(userid: string, s: ExamStart, isAdmin = false): 
     verifiedNoteId = noteRow.id;
     paperTitle = noteRow.title;
     gradable = Boolean(noteRow.gradable);
+    if (typeof noteRow.checks === 'string' && noteRow.checks.trim()) {
+      const parsed = parseChecks(noteRow.checks);
+      if (!('error' in parsed) && Object.keys(parsed.paramsSpec).length > 0) {
+        attemptParams = chooseAttemptParams(parsed.paramsSpec);
+      }
+    }
   }
 
   const row = (
@@ -127,21 +135,36 @@ export async function startExam(userid: string, s: ExamStart, isAdmin = false): 
       `WITH closed AS (
          UPDATE exam_attempts SET ended_at = LEAST(NOW(), ${DEADLINE}) WHERE userid = $1 AND ended_at IS NULL
        )
-       INSERT INTO exam_attempts (userid, pool, course, paper, note_id, rebuilt, minutes, tasks_total)
+       INSERT INTO exam_attempts (userid, pool, course, paper, note_id, rebuilt, minutes, tasks_total, params)
        VALUES (
          $1, $2,
          (SELECT b.name FROM labs l JOIN blueprints b ON b.id = l.blueprint_id WHERE l.pool = $2 AND ($8::boolean OR l.username = $1) LIMIT 1),
-         $3, $4, $5, $6, $7
+         $3, $4, $5, $6, $7, $9::jsonb
        )
-       RETURNING id, ${DEADLINE} AS ends_at, NOW() AS now`,
-      [userid, s.pool, paperTitle, verifiedNoteId, s.rebuilt === true, s.minutes, s.tasksTotal, isAdmin],
+       RETURNING id, ${DEADLINE} AS ends_at, NOW() AS now, params`,
+      [
+        userid,
+        s.pool,
+        paperTitle,
+        verifiedNoteId,
+        s.rebuilt === true,
+        s.minutes,
+        s.tasksTotal,
+        isAdmin,
+        attemptParams ? JSON.stringify(attemptParams) : null,
+      ],
     )
   ).rows[0];
 
   if (gradable && s.pool) {
     void recordStartAgentPing(row.id, userid, s.pool);
   }
-  return { id: row.id, endsAt: new Date(row.ends_at).toISOString(), now: new Date(row.now).toISOString() };
+  return {
+    id: row.id,
+    endsAt: new Date(row.ends_at).toISOString(),
+    now: new Date(row.now).toISOString(),
+    params: (row.params as Record<string, string> | null) ?? null,
+  };
 }
 
 /**

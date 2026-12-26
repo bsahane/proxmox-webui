@@ -19,11 +19,11 @@ export function useNotes(): CourseNote[] {
 }
 
 /** One document's text. updated_at is in the key, so an edited document replaces the cached text on the next poll. */
-export function useNoteBody(note: CourseNote | undefined) {
+export function useNoteBody(note: CourseNote | undefined, attemptId?: number) {
   const username = useAuthStore((s) => s.username);
   return useQuery({
-    queryKey: ['note-body', username, note?.id, note?.updated_at],
-    queryFn: () => proxmoxApi.noteBody(note!.id),
+    queryKey: ['note-body', username, note?.id, note?.updated_at, attemptId ?? null],
+    queryFn: () => proxmoxApi.noteBody(note!.id, attemptId),
     enabled: Boolean(note),
     staleTime: Infinity,
   });
