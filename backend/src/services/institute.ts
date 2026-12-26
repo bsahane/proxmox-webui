@@ -1076,6 +1076,7 @@ export interface CorporateClientInput {
   cohorts: string[];
   portalEnabled: boolean;
   note: string;
+  expiresAt?: string | null;
 }
 
 export function readCorporateClient(raw: any): CorporateClientInput | { error: string } {
@@ -1086,6 +1087,23 @@ export function readCorporateClient(raw: any): CorporateClientInput | { error: s
   const cohortsRaw = raw?.cohorts ?? [];
   if (!Array.isArray(cohortsRaw) || cohortsRaw.length === 0 || cohortsRaw.length > 25 || !cohortsRaw.every((c) => typeof c === 'string' && COHORT_RE.test(c)))
     return { error: 'Pick at least one batch (cohort) belonging to this corporate client.' };
+
+  let expiresAt: string | null = null;
+  const rawExp = raw?.expiresAt ?? raw?.expires_at;
+  if (rawExp !== undefined && rawExp !== null && rawExp !== '') {
+    if (isDay(rawExp)) {
+      expiresAt = new Date(`${rawExp}T23:59:59+05:30`).toISOString();
+    } else if (typeof rawExp === 'string') {
+      const d = new Date(rawExp);
+      if (Number.isNaN(d.getTime()) || d.getUTCFullYear() < 2020 || d.getUTCFullYear() > 2100) {
+        return { error: 'Choose a valid expiry date for the report link, or leave it empty.' };
+      }
+      expiresAt = d.toISOString();
+    } else {
+      return { error: 'Choose a valid expiry date for the report link, or leave it empty.' };
+    }
+  }
+
   return {
     company,
     contactName: text(raw?.contactName, 100),
@@ -1094,6 +1112,7 @@ export function readCorporateClient(raw: any): CorporateClientInput | { error: s
     cohorts: [...new Set(cohortsRaw as string[])],
     portalEnabled: raw?.portalEnabled !== false,
     note: text(raw?.note, 1000),
+    expiresAt,
   };
 }
 
@@ -1101,16 +1120,16 @@ export async function saveCorporateClient(id: number | null, c: CorporateClientI
   if (id === null) {
     const code = newPortalCode();
     const r = await query(
-      `INSERT INTO corporate_clients (company, contact_name, email, phone, cohorts, portal_code, portal_enabled, note, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, portal_code`,
-      [c.company, c.contactName, c.email, c.phone, c.cohorts, code, c.portalEnabled, c.note, by],
+      `INSERT INTO corporate_clients (company, contact_name, email, phone, cohorts, portal_code, portal_enabled, note, expires_at, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, portal_code`,
+      [c.company, c.contactName, c.email, c.phone, c.cohorts, code, c.portalEnabled, c.note, c.expiresAt ?? null, by],
     );
     return { id: r.rows[0].id, portalCode: r.rows[0].portal_code };
   }
   const r = await query(
-    `UPDATE corporate_clients SET company=$1, contact_name=$2, email=$3, phone=$4, cohorts=$5, portal_enabled=$6, note=$7
-     WHERE id=$8 RETURNING id, portal_code`,
-    [c.company, c.contactName, c.email, c.phone, c.cohorts, c.portalEnabled, c.note, id],
+    `UPDATE corporate_clients SET company=$1, contact_name=$2, email=$3, phone=$4, cohorts=$5, portal_enabled=$6, note=$7, expires_at=$8
+     WHERE id=$9 RETURNING id, portal_code`,
+    [c.company, c.contactName, c.email, c.phone, c.cohorts, c.portalEnabled, c.note, c.expiresAt ?? null, id],
   );
   return r.rows[0] ? { id: r.rows[0].id, portalCode: r.rows[0].portal_code } : null;
 }
@@ -1127,21 +1146,23 @@ export const deleteCorporateClient = async (id: number): Promise<string | undefi
 export const listCorporateClients = async () =>
   (
     await query(
-      `SELECT id, company, contact_name, email, phone, cohorts, portal_code, portal_enabled, note, created_by, created_at
+      `SELECT id, company, contact_name, email, phone, cohorts, portal_code, portal_enabled, note,
+              expires_at, views_count, last_viewed_at, created_by, created_at
        FROM corporate_clients ORDER BY company, id DESC`,
     )
   ).rows;
 
 /**
  * Compile a batch training report for one corporate client across its cohorts.
- * Never exposes internal admin notes, passwords or fee figures, so the same structure powers the HR portal link.
+ * Scopes learner lab hours (`point_ledger` negative usage rows) and practice exam attempts to the cohort's
+ * class session date window (`MIN(starts_at) - 7 days` .. `MAX(starts_at) + 30 days`) when sessions exist.
  */
 export async function buildCorporateReport(
   clientRow: { id: number; company: string; contact_name: string; cohorts: string[] },
   liveRoster?: RosterMember[],
 ) {
   const cohorts = clientRow.cohorts;
-  const [sessions, marks, syllabi, points, attempts, certs, enrolNames] = await Promise.all([
+  const [sessions, marks, syllabi, certs, enrolNames, dbPeople] = await Promise.all([
     query('SELECT id, cohort, topic, starts_at, minutes, cancelled FROM class_sessions WHERE cohort = ANY($1) ORDER BY starts_at', [cohorts]),
     query(
       `SELECT s.cohort, a.userid, a.status FROM attendance a
@@ -1150,25 +1171,72 @@ export async function buildCorporateReport(
       [cohorts],
     ),
     Promise.all(cohorts.map((c) => getBatchSyllabus(c))),
-    query('SELECT userid, total_used_seconds FROM student_points'),
-    query(
-      `SELECT userid, count(*)::int AS runs,
-              MAX((grade->>'score')::int) FILTER (WHERE grade_state = 'done' AND grade ? 'score') AS best_score,
-              MAX((grade->>'maxScore')::int) FILTER (WHERE grade_state = 'done' AND grade ? 'maxScore') AS max_score
-       FROM exam_attempts GROUP BY userid`,
-    ),
     query(
       `SELECT userid, student, code, course, cohort, issued_on::text AS issued_on
        FROM certificates WHERE cohort = ANY($1) AND revoked_at IS NULL ORDER BY issued_on DESC`,
       [cohorts],
     ),
     query('SELECT DISTINCT userid, student, batch AS cohort FROM enrolments WHERE batch = ANY($1)', [cohorts]),
+    query('SELECT userid, username, firstname, lastname, cohort FROM people WHERE cohort = ANY($1)', [cohorts]),
   ]);
 
-  // Build participant list from live Proxmox roster when available, plus anyone with records in these cohorts.
+  const activeSessionTimes = sessions.rows
+    .filter((s) => !s.cancelled)
+    .map((s) => new Date(s.starts_at).getTime())
+    .filter((ms) => !Number.isNaN(ms));
+
+  const DAY = 24 * 60 * 60 * 1000;
+  const windowStart = activeSessionTimes.length ? new Date(Math.min(...activeSessionTimes) - 7 * DAY).toISOString() : null;
+  const windowEnd = activeSessionTimes.length ? new Date(Math.max(...activeSessionTimes) + 30 * DAY).toISOString() : null;
+
+  const [points, attempts] =
+    windowStart && windowEnd
+      ? await Promise.all([
+          query(
+            `SELECT userid, COALESCE(SUM(-delta_seconds), 0)::bigint AS total_used_seconds
+             FROM point_ledger
+             WHERE delta_seconds < 0 AND at >= $1::timestamptz AND at <= $2::timestamptz
+             GROUP BY userid`,
+            [windowStart, windowEnd],
+          ),
+          query(
+            `SELECT userid, count(*)::int AS runs,
+                    MAX((grade->>'score')::int) FILTER (WHERE grade_state = 'done' AND grade ? 'score') AS best_score,
+                    MAX((grade->>'maxScore')::int) FILTER (WHERE grade_state = 'done' AND grade ? 'maxScore') AS max_score
+             FROM exam_attempts
+             WHERE started_at >= $1::timestamptz AND started_at <= $2::timestamptz
+             GROUP BY userid`,
+            [windowStart, windowEnd],
+          ),
+        ])
+      : await Promise.all([
+          query(
+            `SELECT COALESCE(l.userid, sp.userid) AS userid,
+                    COALESCE(l.used_seconds, sp.total_used_seconds, 0)::bigint AS total_used_seconds
+             FROM (
+               SELECT userid, SUM(-delta_seconds)::bigint AS used_seconds
+               FROM point_ledger WHERE delta_seconds < 0 GROUP BY userid
+             ) l
+             FULL OUTER JOIN student_points sp ON sp.userid = l.userid`,
+          ),
+          query(
+            `SELECT userid, count(*)::int AS runs,
+                    MAX((grade->>'score')::int) FILTER (WHERE grade_state = 'done' AND grade ? 'score') AS best_score,
+                    MAX((grade->>'maxScore')::int) FILTER (WHERE grade_state = 'done' AND grade ? 'maxScore') AS max_score
+             FROM exam_attempts GROUP BY userid`,
+          ),
+        ]);
+
+  // Build participant list from live Proxmox roster when available, app-owned people, plus anyone with records in these cohorts.
   const participants = new Map<string, { userid: string; name: string; cohort: string }>();
   for (const r of liveRoster ?? []) {
     if (cohorts.includes(r.cohort)) participants.set(r.userid, r);
+  }
+  for (const p of dbPeople.rows) {
+    if (USERID_RE.test(p.userid) && !participants.has(p.userid)) {
+      const full = `${p.firstname ?? ''} ${p.lastname ?? ''}`.trim() || p.username;
+      participants.set(p.userid, { userid: p.userid, name: full, cohort: p.cohort });
+    }
   }
   for (const r of enrolNames.rows) {
     if (USERID_RE.test(r.userid) && !participants.has(r.userid)) participants.set(r.userid, { userid: r.userid, name: r.student, cohort: r.cohort });
@@ -1227,6 +1295,8 @@ export async function buildCorporateReport(
     company: clientRow.company,
     contactName: clientRow.contact_name,
     generatedAt: new Date().toISOString(),
+    windowStart,
+    windowEnd,
     batches,
     learners,
   };
@@ -1235,11 +1305,25 @@ export async function buildCorporateReport(
 export async function publicCorporateReport(code: string) {
   if (!PORTAL_CODE_RE.test(code)) return null;
   const row = (
-    await query('SELECT id, company, contact_name, cohorts FROM corporate_clients WHERE portal_code = $1 AND portal_enabled', [code])
+    await query(
+      `UPDATE corporate_clients
+       SET views_count = views_count + 1, last_viewed_at = NOW()
+       WHERE portal_code = $1
+         AND portal_enabled = TRUE
+         AND (expires_at IS NULL OR expires_at >= NOW())
+       RETURNING id, company, contact_name, cohorts, expires_at`,
+      [code],
+    )
   ).rows[0];
   if (!row) return null;
   const roster = await defaultRosterLoader().catch(() => undefined);
-  return { ...(await buildCorporateReport(row, roster)), institute: publicInstitute(settings().institute) };
+  const report = await buildCorporateReport(row, roster);
+  return {
+    ...report,
+    expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    learners: report.learners.map(({ username: _username, ...publicLearner }) => publicLearner),
+    institute: publicInstitute(settings().institute),
+  };
 }
 
 /* ── Student deletion cleanup ─────────────────────────────────────────── */

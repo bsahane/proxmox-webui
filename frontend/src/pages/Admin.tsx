@@ -479,14 +479,17 @@ function InstituteForm({ initial }: { initial: Institute }) {
       qc.setQueryData(['institute'], data);
       setStaff((data.staffPhones ?? []).map((p) => `+${p}`).join(', '));
       qc.invalidateQueries({ queryKey: ['public-courses'] });
+      qc.invalidateQueries({ queryKey: ['public-home'] });
+      qc.invalidateQueries({ queryKey: ['admin-public-site'] });
     },
   });
-  const fields: { key: 'name' | 'signatory' | 'tagline' | 'phone' | 'address'; label: string; placeholder: string; wide?: boolean }[] = [
+  const fields: { key: 'name' | 'signatory' | 'tagline' | 'phone' | 'email' | 'address'; label: string; placeholder: string; wide?: boolean; type?: string }[] = [
     { key: 'name', label: 'Name', placeholder: 'Skynet Linux Training Institute' },
     { key: 'signatory', label: 'Signatory', placeholder: 'Kishor Ahire, Director' },
     { key: 'tagline', label: 'Tagline on the course page', placeholder: 'Red Hat, AWS and DevOps training with real lab machines', wide: true },
     { key: 'phone', label: 'Phone', placeholder: '+91 98816 99810' },
-    { key: 'address', label: 'Address', placeholder: 'Gangapur Rd, Nashik 422013' },
+    { key: 'email', label: 'Public email', placeholder: 'admissions@skynetlinux.in', type: 'email' },
+    { key: 'address', label: 'Address', placeholder: 'Gangapur Rd, Nashik 422013', wide: true },
   ];
   return (
     <form
@@ -502,10 +505,26 @@ function InstituteForm({ initial }: { initial: Institute }) {
             <label htmlFor={`inst-${x.key}`} className="field-label">
               {x.label}
             </label>
-            <input id={`inst-${x.key}`} className="field" placeholder={x.placeholder} value={f[x.key]} required={x.key === 'name'} onChange={(e) => setF({ ...f, [x.key]: e.target.value })} />
+            <input
+              id={`inst-${x.key}`}
+              type={x.type ?? 'text'}
+              className="field"
+              placeholder={x.placeholder}
+              value={f[x.key] ?? ''}
+              required={x.key === 'name'}
+              onChange={(e) => setF({ ...f, [x.key]: e.target.value })}
+            />
           </div>
         ))}
       </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={f.showLiveStats !== false}
+          onChange={(e) => setF({ ...f, showLiveStats: e.target.checked })}
+        />
+        Show live certificate, pass-rate and placement counts on the public site
+      </label>
       <fieldset className="space-y-4 border-t border-line pt-4">
         <legend className="float-left mb-1 w-full font-medium">New enquiries on WhatsApp</legend>
         <p className="clear-left text-sm text-ink-2">

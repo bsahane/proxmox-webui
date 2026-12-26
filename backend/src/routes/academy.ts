@@ -1,13 +1,19 @@
 import { Router, type Request, type Response } from 'express';
 import {
-  CsrfError, requireOwnerOrPveAdmin, requireRole, requireStaff, resolveCaller, wrap, type Caller,
+  CsrfError, hasRole, isOwnerClaimed, requireOwnerOrPveAdmin, requireRole, requireStaff, resolveCaller, wrap, type Caller,
 } from '../middleware/admin.js';
 import { query } from '../database/index.js';
 import { audit } from '../services/audit.js';
 import {
-  addSessions, changeEnquiry, changeSession, cohortAttendance, deleteEnquiry, deleteSession, issueCertificate, listCertificates, listEnquiries,
+  addSessions, changeEnquiry, changeSession, cohortAttendance, deleteSession, issueCertificate, listCertificates, listEnquiries,
   listSessions, myCourse, readCertificate, readEnquiryChange, readInstitute, readMarks, readRepeat, readSession, revokeCertificate, saveMarks, sessionDates, sessionMarks,
 } from '../services/academy.js';
+import {
+  admitLead, archiveEnquiry, computePublicStats, deleteDemoSlot, deletePublicTestimonial, deletePublicTrainer, getLeadTimeline,
+  listAdminBatches, listAdminDemos, listAdminTestimonials, listAdminTrainers, readBatchMeta, readDemoSlot, readManualLeadInput,
+  readPublicTestimonial, readPublicTrainer, saveBatchMeta, saveDemoSlot, savePublicTestimonial, savePublicTrainer, submitLead,
+  updateDemoBookingStatus,
+} from '../services/leads.js';
 import {
   applyToPlacement, bookExamSlot, buildCorporateReport, cancelOwnExamBooking, createDoubt, createSurvey, deleteCorporateClient,
   deleteExamSlot, deletePlacementJob, deleteSurvey, draftDoubtReply, getBatchSyllabus, getDoubtThread, listAdminDoubts,
@@ -42,7 +48,13 @@ academyRouter.put('/institute', requireOwnerOrPveAdmin, wrap(async (req, res) =>
   const i = readInstitute(req.body);
   if ('error' in i) return bad(res, i.error);
   await saveSettings({ institute: i });
-  await audit(res.locals.admin, 'settings.institute', i.name, { enquiryNumberId: i.enquiryNumberId, enquiryReply: Boolean(i.enquiryReply), staffPhones: i.staffPhones.length });
+  await audit(res.locals.admin, 'settings.institute', i.name, {
+    email: Boolean(i.email),
+    showLiveStats: i.showLiveStats,
+    enquiryNumberId: i.enquiryNumberId,
+    enquiryReply: Boolean(i.enquiryReply),
+    staffPhones: i.staffPhones.length,
+  });
   res.json(i);
 }));
 
@@ -73,11 +85,33 @@ academyRouter.put('/notification-settings', requireOwnerOrPveAdmin, wrap(async (
   res.json(getNotificationSettingsView());
 }));
 
-/* Enquiries (owner, counsellor, or legacy Proxmox admin) */
+/* Enquiries / Unified Leads (owner, counsellor, or legacy Proxmox admin) */
 const canAdmissions = requireRole('owner', 'counsellor', 'lab_admin');
+const canAdmitLead = requireRole('owner', 'counsellor', 'accountant');
+const canBatchesOrDemos = requireRole('owner', 'counsellor', 'trainer', 'lab_admin');
+const canPublicSite = requireRole('owner', 'counsellor');
 
-academyRouter.get('/enquiries', canAdmissions, wrap(async (_req, res) => {
-  res.json(await listEnquiries());
+academyRouter.get('/enquiries', canAdmissions, wrap(async (req, res) => {
+  const includeArchived = req.query.archived === '1' || req.query.archived === 'true';
+  res.json(await listEnquiries({ includeArchived }));
+}));
+
+academyRouter.post('/enquiries', canAdmissions, wrap(async (req, res) => {
+  const parsed = readManualLeadInput(req.body, res.locals.admin);
+  if ('error' in parsed) return bad(res, parsed.error);
+  const saved = await submitLead(parsed);
+  await audit(res.locals.admin, 'enquiry.create', parsed.name, {
+    id: saved.id,
+    source: parsed.source,
+    leadType: parsed.leadType,
+  });
+  res.status(201).json({ id: saved.id });
+}));
+
+academyRouter.get('/enquiries/:id/events', requireRole('owner', 'counsellor', 'accountant', 'lab_admin'), wrap(async (req, res) => {
+  const timeline = await getLeadTimeline(idOf(req.params.id));
+  if (!timeline) return bad(res, 'That enquiry wasn’t found.', 404);
+  res.json(timeline);
 }));
 
 academyRouter.patch('/enquiries/:id', canAdmissions, wrap(async (req, res) => {
@@ -85,14 +119,149 @@ academyRouter.patch('/enquiries/:id', canAdmissions, wrap(async (req, res) => {
   if ('error' in c) return bad(res, c.error);
   const name = await changeEnquiry(idOf(req.params.id), c, res.locals.admin);
   if (!name) return bad(res, 'That enquiry was deleted. Reload the page.', 404);
-  await audit(res.locals.admin, 'enquiry.change', name, { id: idOf(req.params.id), status: c.status });
+  await audit(res.locals.admin, 'enquiry.change', name, {
+    id: idOf(req.params.id),
+    status: c.status,
+    ...(c.assignedTo !== undefined ? { assignedTo: c.assignedTo } : {}),
+    ...(c.lostReason !== undefined ? { lostReason: c.lostReason } : {}),
+  });
   res.status(204).end();
 }));
 
 academyRouter.delete('/enquiries/:id', canAdmissions, wrap(async (req, res) => {
-  const name = await deleteEnquiry(idOf(req.params.id));
-  if (!name) return bad(res, 'That enquiry was already deleted.', 404);
-  await audit(res.locals.admin, 'enquiry.delete', name, { id: idOf(req.params.id) });
+  const name = await archiveEnquiry(idOf(req.params.id), res.locals.admin);
+  if (!name) return bad(res, 'That enquiry was already archived.', 404);
+  await audit(res.locals.admin, 'enquiry.archive', name, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+academyRouter.post('/enquiries/:id/admit', canAdmitLead, wrap(async (req, res) => {
+  const caller = res.locals.caller as Caller;
+  const canCustomTerms =
+    hasRole(caller, 'owner', 'accountant') || (caller.hasPveAdmin && !(await isOwnerClaimed()));
+  const out = await admitLead(idOf(req.params.id), req.body, {
+    actor: res.locals.admin,
+    canCustomTerms,
+  });
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'enquiry.admit', out.userid, {
+    enquiryId: idOf(req.params.id),
+    cohort: out.student.cohort,
+    enrolmentId: out.enrolmentId,
+  });
+  res.status(201).json(out);
+}));
+
+/* Batches metadata (schedule, seat capacity, trainer, public listing) */
+
+academyRouter.get('/batches', canBatchesOrDemos, wrap(async (_req, res) => {
+  res.json(await listAdminBatches(rosterPve(res.locals)));
+}));
+
+academyRouter.put('/batches/:id', canBatchesOrDemos, wrap(async (req, res) => {
+  const batchId = String(req.params.id ?? '');
+  if (!COHORT_RE.test(batchId)) return bad(res, 'Pick a valid batch.');
+  const meta = readBatchMeta(req.body);
+  if ('error' in meta) return bad(res, meta.error);
+  const out = await saveBatchMeta(batchId, meta, rosterPve(res.locals));
+  if ('error' in out) return bad(res, out.error, out.status);
+  await audit(res.locals.admin, 'batch.update', batchId, {
+    courseId: meta.courseId,
+    startsOn: meta.startsOn,
+    capacity: meta.capacity,
+    listed: meta.listed,
+  });
+  res.json(out.batch);
+}));
+
+/* Free demo slots & bookings */
+
+academyRouter.get('/demos', canBatchesOrDemos, wrap(async (_req, res) => {
+  res.json(await listAdminDemos());
+}));
+
+const putDemoSlot = wrap(async (req, res) => {
+  const s = readDemoSlot(req.body);
+  if ('error' in s) return bad(res, s.error);
+  try {
+    const isCreate = req.params.id === undefined;
+    const id = await saveDemoSlot(isCreate ? null : idOf(req.params.id), s, res.locals.admin);
+    if (id === null) return bad(res, 'That demo slot wasn’t found.', 404);
+    await audit(res.locals.admin, 'demo.slot', s.title, { id, startsAt: s.startsAt.toISOString(), seats: s.seats });
+    res.status(isCreate ? 201 : 200).json({ id });
+  } catch (e) {
+    if ((e as { code?: string }).code === '23503') return bad(res, 'That course doesn’t exist.', 404);
+    throw e;
+  }
+});
+academyRouter.post('/demos', canBatchesOrDemos, putDemoSlot);
+academyRouter.put('/demos/:id', canBatchesOrDemos, putDemoSlot);
+
+academyRouter.delete('/demos/:id', canBatchesOrDemos, wrap(async (req, res) => {
+  const title = await deleteDemoSlot(idOf(req.params.id));
+  if (!title) return bad(res, 'That demo slot was already deleted.', 404);
+  await audit(res.locals.admin, 'demo.slot.delete', title, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+academyRouter.patch('/demos/bookings/:id', canBatchesOrDemos, wrap(async (req, res) => {
+  const out = await updateDemoBookingStatus(idOf(req.params.id), req.body?.status, res.locals.admin);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'demo.booking', out.name, { id: idOf(req.params.id), status: out.status });
+  res.status(204).end();
+}));
+
+/* Public site trust content (trainers & student testimonials) */
+
+academyRouter.get('/public-site', canPublicSite, wrap(async (_req, res) => {
+  const [trainers, testimonials, stats] = await Promise.all([
+    listAdminTrainers(),
+    listAdminTestimonials(),
+    computePublicStats(true),
+  ]);
+  res.json({
+    institute: settings().institute,
+    trainers,
+    testimonials,
+    stats,
+  });
+}));
+
+const putTrainer = wrap(async (req, res) => {
+  const t = readPublicTrainer(req.body);
+  if ('error' in t) return bad(res, t.error);
+  const isCreate = req.params.id === undefined;
+  const id = await savePublicTrainer(isCreate ? null : idOf(req.params.id), t);
+  if (id === null) return bad(res, 'That trainer profile wasn’t found.', 404);
+  await audit(res.locals.admin, 'public.trainer', t.name, { id, listed: t.listed });
+  res.status(isCreate ? 201 : 200).json({ id });
+});
+academyRouter.post('/trainers', canPublicSite, putTrainer);
+academyRouter.put('/trainers/:id', canPublicSite, putTrainer);
+
+academyRouter.delete('/trainers/:id', canPublicSite, wrap(async (req, res) => {
+  const name = await deletePublicTrainer(idOf(req.params.id));
+  if (!name) return bad(res, 'That trainer profile was already deleted.', 404);
+  await audit(res.locals.admin, 'public.trainer.delete', name, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+const putTestimonial = wrap(async (req, res) => {
+  const t = readPublicTestimonial(req.body);
+  if ('error' in t) return bad(res, t.error);
+  const isCreate = req.params.id === undefined;
+  const id = await savePublicTestimonial(isCreate ? null : idOf(req.params.id), t);
+  if (id === null) return bad(res, 'That testimonial wasn’t found.', 404);
+  await audit(res.locals.admin, 'public.testimonial', t.studentName, { id, listed: t.listed });
+  res.status(isCreate ? 201 : 200).json({ id });
+});
+academyRouter.post('/testimonials', canPublicSite, putTestimonial);
+academyRouter.put('/testimonials/:id', canPublicSite, putTestimonial);
+
+academyRouter.delete('/testimonials/:id', canPublicSite, wrap(async (req, res) => {
+  const name = await deletePublicTestimonial(idOf(req.params.id));
+  if (!name) return bad(res, 'That testimonial was already deleted.', 404);
+  await audit(res.locals.admin, 'public.testimonial.delete', name, { id: idOf(req.params.id) });
   res.status(204).end();
 }));
 

@@ -15,10 +15,15 @@ import { settings, type Institute } from './settings.js';
 
 export const MODES = ['both', 'online', 'offline'] as const;
 export const ENQUIRY_STATUSES = ['new', 'contacted', 'demo', 'joined', 'lost'] as const;
+export const LEAD_SOURCES = ['web', 'whatsapp', 'walk_in', 'phone', 'referral', 'google', 'instagram', 'corporate'] as const;
+export const LEAD_TYPES = ['student', 'corporate'] as const;
+export const CONSENT_VERSION = '2026-12';
 export const MARKS = ['present', 'late', 'absent'] as const;
 export const REPEATS = ['none', 'weekly', 'weekdays'] as const;
 export type Mode = (typeof MODES)[number];
 export type EnquiryStatus = (typeof ENQUIRY_STATUSES)[number];
+export type LeadSource = (typeof LEAD_SOURCES)[number];
+export type LeadType = (typeof LEAD_TYPES)[number];
 export type Mark = (typeof MARKS)[number];
 export type Repeat = (typeof REPEATS)[number];
 
@@ -33,6 +38,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export function readInstitute(raw: any): Institute | { error: string } {
   const i = { name: text(raw?.name, 100), tagline: text(raw?.tagline, 200), phone: text(raw?.phone, 40), address: text(raw?.address, 300), signatory: text(raw?.signatory, 100) };
   if (!i.name) return { error: 'Give the institute’s name. It heads the course page and every certificate.' };
+  const email = text(raw?.email, 200);
+  if (email && !EMAIL_RE.test(email)) return { error: 'That institute email address doesn’t look right. Leave it empty if you prefer.' };
+  const showLiveStats = raw?.showLiveStats !== false;
   const enquiryNumberId = text(raw?.enquiryNumberId, 80);
   if (enquiryNumberId && !NUMBER_ID_RE.test(enquiryNumberId)) return { error: 'Pick the WhatsApp number that answers enquiries from the list.' };
   const enquiryReply = text(raw?.enquiryReply, 1000);
@@ -46,18 +54,55 @@ export function readInstitute(raw: any): Institute | { error: string } {
     if (!staffPhones.includes(p)) staffPhones.push(p);
   }
   if (staffPhones.length > 5) return { error: 'Alert up to 5 staff numbers.' };
-  return { ...i, enquiryNumberId, enquiryReply, staffPhones };
+  return { ...i, email, showLiveStats, enquiryNumberId, enquiryReply, staffPhones };
 }
 
-/** Courses the owner chose to list. The fee only when they chose to show it. */
-export const catalogue = async () =>
-  (
-    await query(
-      `SELECT id, name, duration, summary, syllabus, modes,
+/** Courses the owner chose to list. The fee only when they chose to show it, enriched with slug, FAQ, brochure and upcoming batches. */
+export async function catalogue() {
+  const [coursesRes, batchesRes] = await Promise.all([
+    query(
+      `SELECT id, slug, name, duration, summary, syllabus, modes, faq, trainer_name, brochure_url,
               CASE WHEN show_fee THEN fee END AS fee, CASE WHEN show_fee THEN instalments END AS instalments
        FROM courses WHERE active AND listed ORDER BY name`,
-    )
-  ).rows;
+    ),
+    query(
+      `SELECT b.id, b.comment, b.course_id,
+              COALESCE(c.name, '') AS course_name, COALESCE(c.slug, '') AS course_slug,
+              b.starts_on::text AS starts_on, b.ends_on::text AS ends_on,
+              b.timing, b.mode, b.capacity, b.trainer,
+              COALESCE(p.cnt, 0)::int AS enrolled_count
+       FROM batches b
+       LEFT JOIN courses c ON c.id = b.course_id
+       LEFT JOIN (SELECT cohort, COUNT(*)::int AS cnt FROM people WHERE cohort <> '' GROUP BY cohort) p ON p.cohort = b.id
+       WHERE b.listed = TRUE AND (b.ends_on IS NULL OR b.ends_on >= CURRENT_DATE)
+         AND (c.id IS NULL OR (c.active AND c.listed))
+       ORDER BY b.starts_on ASC NULLS LAST, b.id ASC`,
+    ),
+  ]);
+  const batches = batchesRes.rows.map((b) => {
+    const seatsLeft = b.capacity > 0 ? Math.max(0, b.capacity - b.enrolled_count) : null;
+    return {
+      id: b.id,
+      comment: b.comment,
+      course_id: b.course_id,
+      course_name: b.course_name,
+      course_slug: b.course_slug,
+      starts_on: b.starts_on,
+      ends_on: b.ends_on,
+      timing: b.timing,
+      mode: b.mode,
+      capacity: b.capacity,
+      trainer: b.trainer,
+      enrolledCount: b.enrolled_count,
+      seatsLeft,
+      seats_left: seatsLeft,
+    };
+  });
+  return coursesRes.rows.map((c) => ({
+    ...c,
+    upcomingBatches: batches.filter((b) => b.course_id === c.id),
+  }));
+}
 
 /** A phone a visitor typed. A plain 10-digit Indian mobile is accepted as it is usually written. */
 export function visitorPhone(raw: unknown): string | null {
@@ -76,7 +121,28 @@ export interface EnquiryInput {
   message: string;
 }
 
+export interface LeadExtraInput {
+  leadType?: LeadType;
+  source?: LeadSource;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  referrerCode?: string;
+  company?: string;
+  headcount?: number | null;
+  consent?: boolean;
+  assignedTo?: string | null;
+  note?: string;
+  followUp?: string | null;
+  actor?: string;
+  allowUnlistedCourse?: boolean;
+  skipDedupe?: boolean;
+}
+
 export function readEnquiry(raw: any): EnquiryInput | { error: string } {
+  if (raw?.consent === false) {
+    return { error: 'Please tick the consent box so we can contact you about your enquiry.' };
+  }
   const name = text(raw?.name, 80);
   if (name.length < 2) return { error: 'Tell us your name.' };
   const phone = visitorPhone(raw.phone);
@@ -90,24 +156,146 @@ export function readEnquiry(raw: any): EnquiryInput | { error: string } {
 }
 
 /**
- * Saves an enquiry. The same number again within 10 minutes is a double send, so it updates the first one instead.
+ * Saves an enquiry (lead). The same number again within 10 minutes is a double send / follow-up, so it updates the
+ * open record while preserving the previous message in `lead_events` (`kind = 'followup_message'`) so nothing is lost.
  * `isNew` is false for that update: only a new enquiry is answered and announced on WhatsApp.
  */
-export async function addEnquiry(e: EnquiryInput): Promise<{ id: number; isNew: boolean; course: string }> {
-  const course = e.courseId === null ? null : (await query('SELECT id, name FROM courses WHERE id = $1 AND active AND listed', [e.courseId])).rows[0];
-  const again = await query(
-    `UPDATE enquiries SET name = $2, email = $3, course_id = $4, course = $5, mode = $6, message = $7, updated_at = NOW()
-     WHERE id = (SELECT id FROM enquiries WHERE phone = $1 AND created_at > NOW() - interval '10 minutes' ORDER BY id DESC LIMIT 1)
-     RETURNING id`,
-    [e.phone, e.name, e.email, course?.id ?? null, course?.name ?? '', e.mode, e.message],
-  );
-  if (again.rows[0]) return { id: again.rows[0].id, isNew: false, course: course?.name ?? '' };
+export async function addEnquiry(e: EnquiryInput & LeadExtraInput): Promise<{ id: number; isNew: boolean; course: string }> {
+  const course =
+    e.courseId === null
+      ? null
+      : (
+          await query(
+            'SELECT id, name FROM courses WHERE id = $1 AND active AND ($2::boolean OR listed)',
+            [e.courseId, Boolean(e.allowUnlistedCourse)],
+          )
+        ).rows[0];
+
+  const consentStamped = e.consent === true;
+  if (!e.skipDedupe) {
+    const prev = (
+      await query(
+        `SELECT id, name, email, course_id, course, mode, message
+         FROM enquiries
+         WHERE phone = $1 AND archived_at IS NULL AND created_at > NOW() - interval '10 minutes'
+         ORDER BY id DESC LIMIT 1`,
+        [e.phone],
+      )
+    ).rows[0];
+
+    if (prev) {
+      const detailParts: string[] = [];
+      if (prev.message) detailParts.push(`Previous: ${prev.message}`);
+      if (e.message && e.message !== prev.message) detailParts.push(`Follow-up: ${e.message}`);
+      if (!detailParts.length) detailParts.push('Repeated enquiry submission');
+
+      await query(
+        `UPDATE enquiries SET
+           name = $2,
+           email = COALESCE(NULLIF($3, ''), email),
+           course_id = COALESCE($4, course_id),
+           course = CASE WHEN $5 <> '' THEN $5 ELSE course END,
+           mode = CASE WHEN $6 <> '' THEN $6 ELSE mode END,
+           message = CASE WHEN $7 <> '' THEN $7 ELSE message END,
+           utm_source = COALESCE(NULLIF($8, ''), utm_source),
+           utm_medium = COALESCE(NULLIF($9, ''), utm_medium),
+           utm_campaign = COALESCE(NULLIF($10, ''), utm_campaign),
+           referrer_code = COALESCE(NULLIF($11, ''), referrer_code),
+           company = COALESCE(NULLIF($12, ''), company),
+           headcount = COALESCE($13, headcount),
+           consent_at = CASE WHEN $14::boolean THEN COALESCE(consent_at, NOW()) ELSE consent_at END,
+           consent_version = CASE WHEN $14::boolean AND consent_version = '' THEN $15 ELSE consent_version END,
+           updated_at = NOW()
+         WHERE id = $1`,
+        [
+          prev.id,
+          e.name,
+          e.email,
+          course?.id ?? null,
+          course?.name ?? '',
+          e.mode,
+          e.message,
+          e.utmSource ?? '',
+          e.utmMedium ?? '',
+          e.utmCampaign ?? '',
+          e.referrerCode ?? '',
+          e.company ?? '',
+          e.headcount ?? null,
+          consentStamped,
+          CONSENT_VERSION,
+        ],
+      );
+      await query(
+        `INSERT INTO lead_events (enquiry_id, kind, detail, actor) VALUES ($1, 'followup_message', $2, $3)`,
+        [prev.id, detailParts.join(' | ').slice(0, 1500), e.actor ?? 'visitor'],
+      );
+      return { id: prev.id, isNew: false, course: course?.name || prev.course || '' };
+    }
+  }
+
+  const leadType: LeadType = e.leadType === 'corporate' ? 'corporate' : 'student';
+  const source: LeadSource = e.source && oneOf(LEAD_SOURCES, e.source) ? e.source : 'web';
+  const staffActor = e.actor && e.actor !== 'visitor' ? e.actor : null;
+
   const id: number = (
     await query(
-      'INSERT INTO enquiries (name, phone, email, course_id, course, mode, message) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
-      [e.name, e.phone, e.email, course?.id ?? null, course?.name ?? '', e.mode, e.message],
+      `INSERT INTO enquiries (
+         name, phone, email, course_id, course, mode, message,
+         lead_type, source, utm_source, utm_medium, utm_campaign, referrer_code,
+         company, headcount, assigned_to, note, follow_up,
+         consent_at, consent_version, first_responded_at, updated_by
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7,
+         $8, $9, $10, $11, $12, $13,
+         $14, $15, $16, $17, $18,
+         CASE WHEN $19::boolean THEN NOW() ELSE NULL END,
+         CASE WHEN $19::boolean THEN $20 ELSE '' END,
+         CASE WHEN $21::text IS NOT NULL THEN NOW() ELSE NULL END,
+         $21
+       )
+       RETURNING id`,
+      [
+        e.name,
+        e.phone,
+        e.email,
+        course?.id ?? null,
+        course?.name ?? '',
+        e.mode,
+        e.message,
+        leadType,
+        source,
+        e.utmSource ?? '',
+        e.utmMedium ?? '',
+        e.utmCampaign ?? '',
+        e.referrerCode ?? '',
+        e.company ?? '',
+        e.headcount ?? null,
+        e.assignedTo ?? null,
+        e.note ?? '',
+        e.followUp ?? null,
+        consentStamped,
+        CONSENT_VERSION,
+        staffActor,
+      ],
     )
   ).rows[0].id;
+
+  const createdSummary = [
+    `Source: ${source}`,
+    course?.name ? `Course: ${course.name}` : '',
+    e.company ? `Company: ${e.company}` : '',
+    e.message ? e.message : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, 1500);
+
+  await query(
+    `INSERT INTO lead_events (enquiry_id, kind, detail, actor) VALUES ($1, 'created', $2, $3)`,
+    [id, createdSummary, e.actor ?? 'visitor'],
+  );
+
   return { id, isNew: true, course: course?.name ?? '' };
 }
 
@@ -162,11 +350,18 @@ export async function queueEnquiryAlerts(e: SavedEnquiry, isNew: boolean, cfg = 
 }
 
 // ponytail: the newest 1,000; page by month when a year of enquiries outgrows that.
-export const listEnquiries = async () =>
+export const listEnquiries = async (opts?: { includeArchived?: boolean }) =>
   (
     await query(
-      `SELECT id, name, phone, email, course_id, course, mode, message, status, note, follow_up::text AS follow_up, created_at, updated_at, updated_by
-       FROM enquiries ORDER BY created_at DESC LIMIT 1000`,
+      `SELECT id, name, phone, email, course_id, course, mode, message, status, note,
+              follow_up::text AS follow_up, created_at, updated_at, updated_by,
+              lead_type, source, utm_source, utm_medium, utm_campaign, referrer_code,
+              company, headcount, assigned_to, lost_reason, converted_userid, desk_chat_id,
+              consent_at, consent_version, archived_at, first_responded_at, escalated_at
+       FROM enquiries
+       WHERE ($1::boolean OR archived_at IS NULL)
+       ORDER BY created_at DESC LIMIT 1000`,
+      [Boolean(opts?.includeArchived)],
     )
   ).rows;
 
@@ -174,21 +369,100 @@ export interface EnquiryChange {
   status: EnquiryStatus;
   note: string;
   followUp: string | null;
+  assignedTo?: string | null;
+  lostReason?: string;
 }
+
+const ASSIGNEE_RE = /^[A-Za-z0-9._@-]{1,80}$/;
 
 export function readEnquiryChange(raw: any): EnquiryChange | { error: string } {
   if (!oneOf(ENQUIRY_STATUSES, raw?.status)) return { error: 'Choose where this enquiry stands.' };
   const followUp = raw.followUp || null;
   if (followUp !== null && !isDay(followUp)) return { error: 'Choose a real date to follow up, or leave it empty.' };
-  return { status: raw.status, note: text(raw.note, 1000), followUp };
+
+  const out: EnquiryChange = { status: raw.status, note: text(raw.note, 1000), followUp };
+
+  if (raw.status === 'lost') {
+    const lostReason = text(raw.lostReason, 300);
+    if (!lostReason) return { error: 'Choose or enter why they aren’t joining.' };
+    out.lostReason = lostReason;
+  } else if (raw.lostReason !== undefined) {
+    out.lostReason = text(raw.lostReason, 300);
+  }
+
+  if (raw.assignedTo !== undefined) {
+    if (raw.assignedTo === null || raw.assignedTo === '') {
+      out.assignedTo = null;
+    } else {
+      const assigned = text(raw.assignedTo, 80);
+      if (!ASSIGNEE_RE.test(assigned)) return { error: 'Pick a valid staff member to assign this lead to.' };
+      out.assignedTo = assigned;
+    }
+  }
+
+  return out;
 }
 
-export const changeEnquiry = async (id: number, c: EnquiryChange, by: string) =>
-  (
-    await query('UPDATE enquiries SET status = $2, note = $3, follow_up = $4, updated_at = NOW(), updated_by = $5 WHERE id = $1 RETURNING name', [
-      id, c.status, c.note, c.followUp, by,
-    ])
-  ).rows[0]?.name as string | undefined;
+export async function changeEnquiry(id: number, c: EnquiryChange, by: string): Promise<string | undefined> {
+  const prev = (
+    await query('SELECT id, name, status, note, assigned_to, lost_reason FROM enquiries WHERE id = $1', [id])
+  ).rows[0];
+  if (!prev) return undefined;
+
+  const hasAssigned = c.assignedTo !== undefined;
+  const hasLostReason = c.lostReason !== undefined;
+  const responded = c.status !== 'new' || (Boolean(c.note) && c.note !== prev.note);
+
+  await query(
+    `UPDATE enquiries SET
+       status = $2,
+       note = $3,
+       follow_up = $4,
+       updated_at = NOW(),
+       updated_by = $5,
+       assigned_to = CASE WHEN $6::boolean THEN $7 ELSE assigned_to END,
+       lost_reason = CASE WHEN $8::boolean THEN $9 ELSE lost_reason END,
+       first_responded_at = CASE WHEN $10::boolean THEN COALESCE(first_responded_at, NOW()) ELSE first_responded_at END
+     WHERE id = $1`,
+    [
+      id,
+      c.status,
+      c.note,
+      c.followUp,
+      by,
+      hasAssigned,
+      c.assignedTo ?? null,
+      hasLostReason,
+      c.lostReason ?? '',
+      responded,
+    ],
+  );
+
+  if (c.status !== prev.status) {
+    const detail =
+      c.status === 'lost' && c.lostReason
+        ? `${prev.status} → lost (${c.lostReason})`
+        : `${prev.status} → ${c.status}`;
+    await query(
+      `INSERT INTO lead_events (enquiry_id, kind, detail, actor) VALUES ($1, 'status_changed', $2, $3)`,
+      [id, detail, by],
+    );
+  }
+  if (hasAssigned && (c.assignedTo ?? null) !== (prev.assigned_to ?? null)) {
+    await query(
+      `INSERT INTO lead_events (enquiry_id, kind, detail, actor) VALUES ($1, 'assigned', $2, $3)`,
+      [id, c.assignedTo ? `Assigned to ${c.assignedTo}` : 'Unassigned', by],
+    );
+  }
+  if (c.note && c.note !== prev.note) {
+    await query(
+      `INSERT INTO lead_events (enquiry_id, kind, detail, actor) VALUES ($1, 'note', $2, $3)`,
+      [id, c.note, by],
+    );
+  }
+
+  return prev.name as string;
+}
 
 /** Also forgets the WhatsApp copies of its reply. */
 export async function deleteEnquiry(id: number) {

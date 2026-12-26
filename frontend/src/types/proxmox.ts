@@ -836,6 +836,11 @@ export interface OwnerState {
   owners: string[];
 }
 
+export interface CourseFaqItem {
+  q: string;
+  a: string;
+}
+
 export interface CourseInput {
   name: string;
   duration: string;
@@ -848,12 +853,17 @@ export interface CourseInput {
   modes: CourseMode;
   listed: boolean;
   showFee: boolean;
+  slug?: string;
+  faq?: CourseFaqItem[];
+  trainerName?: string;
+  brochureUrl?: string;
 }
 
 export type CourseMode = 'both' | 'online' | 'offline';
 
 export interface Course {
   id: number;
+  slug?: string | null;
   name: string;
   duration: string;
   fee: number;
@@ -868,6 +878,9 @@ export interface Course {
   modes: CourseMode;
   listed: boolean;
   show_fee: boolean;
+  faq?: CourseFaqItem[];
+  trainer_name?: string;
+  brochure_url?: string;
 }
 
 export interface Instalment {
@@ -934,28 +947,159 @@ export interface Institute {
   name: string;
   tagline: string;
   phone: string;
+  email?: string;
   address: string;
   signatory: string;
+  showLiveStats?: boolean;
   /** Settings → Institute only; never sent to visitors. */
   enquiryNumberId?: string;
   enquiryReply?: string;
   staffPhones?: string[];
 }
 
+export interface PublicBatch {
+  id: string;
+  comment: string;
+  course_id: number | null;
+  course_name: string;
+  course_slug: string;
+  starts_on: string | null;
+  ends_on: string | null;
+  timing: string;
+  mode: CourseMode;
+  capacity: number;
+  trainer: string;
+  enrolledCount: number;
+  seatsLeft: number | null;
+  seats_left?: number | null;
+}
+
 export interface PublicCourse {
   id: number;
+  slug?: string | null;
   name: string;
   duration: string;
   summary: string;
   syllabus: string;
   modes: CourseMode;
+  faq?: CourseFaqItem[];
+  trainer_name?: string;
+  trainerName?: string;
+  brochure_url?: string;
+  brochureUrl?: string;
   fee: number | null; // only when the owner shows it
   instalments: number | null;
+  upcomingBatches?: PublicBatch[];
+}
+
+export interface PublicDemoSlot {
+  id: number;
+  course_id: number | null;
+  course_name: string;
+  course_slug: string;
+  title: string;
+  starts_at: string;
+  duration_minutes: number;
+  mode: CourseMode;
+  trainer: string;
+  seats: number;
+  booked: number;
+  seats_left: number;
+  seatsLeft: number;
+}
+
+export interface PublicStats {
+  verifiedCertificates: number;
+  redhatPassRatePct: number | null;
+  placementsCount: number;
+}
+
+export interface PublicTrainer {
+  id: number;
+  name: string;
+  title: string;
+  certifications: string;
+  experience_years: number;
+  bio: string;
+  photo_url: string;
+  sort_order: number;
+  listed?: boolean;
+  created_at?: string;
+}
+
+export interface PublicTrainerInput {
+  name: string;
+  title: string;
+  certifications: string;
+  experienceYears: number;
+  bio: string;
+  photoUrl?: string;
+  sortOrder?: number;
+  listed: boolean;
+}
+
+export interface PublicTestimonial {
+  id: number;
+  student_name: string;
+  role_company: string;
+  course: string;
+  quote: string;
+  rating: number;
+  verified_code: string;
+  listed?: boolean;
+  created_at: string;
+}
+
+export interface PublicTestimonialInput {
+  studentName: string;
+  roleCompany: string;
+  course: string;
+  quote: string;
+  rating: number;
+  verifiedCode: string;
+  listed: boolean;
+}
+
+export interface PublicHomeResponse {
+  institute: Institute;
+  courses: PublicCourse[];
+  upcomingBatches: PublicBatch[];
+  demoSlots: PublicDemoSlot[];
+  stats: PublicStats | null;
+  trainers: PublicTrainer[];
+  testimonials: PublicTestimonial[];
+}
+
+export interface PublicCourseDetailResponse {
+  institute: Institute;
+  course: PublicCourse;
+  upcomingBatches: PublicBatch[];
+  demoSlots: PublicDemoSlot[];
+  trainers: PublicTrainer[];
+  testimonials: PublicTestimonial[];
+}
+
+export interface AdminPublicSiteResponse {
+  institute: Institute;
+  trainers: PublicTrainer[];
+  testimonials: PublicTestimonial[];
+  stats: PublicStats | null;
+}
+
+export const LEAD_SOURCES = ['web', 'whatsapp', 'walk_in', 'phone', 'referral', 'google', 'instagram', 'corporate'] as const;
+export type LeadSource = (typeof LEAD_SOURCES)[number];
+export type LeadType = 'student' | 'corporate';
+
+export interface LeadAttribution {
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  referrerCode?: string;
 }
 
 export type EnquiryStatus = 'new' | 'contacted' | 'demo' | 'joined' | 'lost';
 
-export interface EnquiryInput {
+export interface EnquiryInput extends LeadAttribution {
   name: string;
   phone: string;
   email: string;
@@ -963,6 +1107,43 @@ export interface EnquiryInput {
   mode: '' | 'online' | 'offline';
   message: string;
   website: string; // the hidden field; people leave it empty
+  consent?: boolean;
+}
+
+export interface DemoBookingRequest extends LeadAttribution {
+  name: string;
+  phone: string;
+  email: string;
+  consent: boolean;
+  website?: string;
+}
+
+export interface CorporateEnquiryInput extends LeadAttribution {
+  company: string;
+  headcount: number | null;
+  name: string;
+  phone: string;
+  email: string;
+  mode: '' | 'online' | 'offline';
+  message: string;
+  consent: boolean;
+  website?: string;
+}
+
+export interface ManualLeadInput {
+  name: string;
+  phone: string;
+  email?: string;
+  courseId?: number | null;
+  mode?: '' | 'online' | 'offline';
+  message?: string;
+  leadType?: LeadType;
+  source?: LeadSource;
+  company?: string;
+  headcount?: number | null;
+  assignedTo?: string | null;
+  note?: string;
+  followUp?: string | null;
 }
 
 export interface Enquiry {
@@ -980,6 +1161,134 @@ export interface Enquiry {
   created_at: string;
   updated_at: string;
   updated_by: string | null;
+  lead_type: LeadType;
+  source: LeadSource;
+  utm_source: string;
+  utm_medium: string;
+  utm_campaign: string;
+  referrer_code: string;
+  company: string;
+  headcount: number | null;
+  assigned_to: string | null;
+  lost_reason: string;
+  converted_userid: string | null;
+  desk_chat_id: number | null;
+  consent_at: string | null;
+  consent_version: string;
+  archived_at: string | null;
+  first_responded_at: string | null;
+  escalated_at: string | null;
+}
+
+export interface LeadEvent {
+  id: number;
+  enquiry_id: number;
+  kind: string;
+  detail: string;
+  actor: string;
+  created_at: string;
+}
+
+export interface LeadTimeline {
+  events: LeadEvent[];
+  deskChatId: number | null;
+  deskMessages: DeskMessage[];
+}
+
+export interface AdmitLeadInput {
+  username: string;
+  firstname?: string;
+  lastname?: string;
+  email?: string;
+  cohort: string;
+  courseId?: number | null;
+  fee?: number;
+  instalments?: number;
+  plan?: Instalment[];
+  note?: string;
+}
+
+export interface AdmitLeadResult {
+  userid: string;
+  student: Student;
+  enrolmentId: number | null;
+}
+
+export interface BatchAdminItem {
+  id: string;
+  comment: string;
+  course_id: number | null;
+  course_name: string;
+  course_slug: string;
+  starts_on: string | null;
+  ends_on: string | null;
+  timing: string;
+  mode: CourseMode;
+  capacity: number;
+  trainer: string;
+  listed: boolean;
+  updated_at: string;
+  enrolledCount: number;
+  seatsLeft: number | null;
+}
+
+export interface BatchMetaInput {
+  courseId: number | null;
+  startsOn: string | null;
+  endsOn: string | null;
+  timing: string;
+  mode: CourseMode;
+  capacity: number;
+  trainer: string;
+  listed: boolean;
+  comment?: string;
+}
+
+export type DemoBookingStatus = 'booked' | 'attended' | 'no_show' | 'cancelled';
+
+export interface DemoSlotAdmin {
+  id: number;
+  course_id: number | null;
+  course_name: string;
+  course_slug: string;
+  title: string;
+  starts_at: string;
+  duration_minutes: number;
+  mode: CourseMode;
+  meeting_link: string;
+  trainer: string;
+  seats: number;
+  active: boolean;
+  created_by: string;
+  created_at: string;
+  booked: number;
+  seats_left: number;
+}
+
+export interface DemoSlotInput {
+  courseId: number | null;
+  title: string;
+  startsAt: string;
+  durationMinutes: number;
+  mode: CourseMode;
+  meetingLink: string;
+  trainer: string;
+  seats: number;
+  active: boolean;
+}
+
+export interface DemoBookingAdmin {
+  id: number;
+  slot_id: number;
+  enquiry_id: number | null;
+  slot_title: string;
+  starts_at: string;
+  name: string;
+  phone: string;
+  email: string;
+  status: DemoBookingStatus;
+  reminded_at: string | null;
+  created_at: string;
 }
 
 export type AttendanceMark = 'present' | 'late' | 'absent';
@@ -1286,6 +1595,9 @@ export interface CorporateClient {
   portal_code: string;
   portal_enabled: boolean;
   note: string;
+  expires_at: string | null;
+  views_count: number;
+  last_viewed_at: string | null;
   created_by: string;
   created_at: string;
 }
@@ -1298,12 +1610,16 @@ export interface CorporateClientInput {
   cohorts: string[];
   portalEnabled: boolean;
   note: string;
+  expiresAt?: string | null;
 }
 
 export interface CorporateReport {
   company: string;
   contactName: string;
   generatedAt: string;
+  expiresAt?: string | null;
+  windowStart?: string | null;
+  windowEnd?: string | null;
   institute: Institute;
   batches: {
     cohort: string;
@@ -1315,7 +1631,7 @@ export interface CorporateReport {
     syllabusPercent: number | null;
   }[];
   learners: {
-    username: string;
+    username?: string;
     name: string;
     cohort: string;
     attendance: AttendanceSummary;

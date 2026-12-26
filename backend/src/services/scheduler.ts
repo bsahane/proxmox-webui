@@ -8,6 +8,7 @@ import { proposeJob } from './jobs.js';
 import { audit } from './audit.js';
 import { END_GRACE_DAYS, claimLabs, endedLabs, expiredLabs, guestsByPool, tagged } from './labs.js';
 import { sendDueClassReminders } from './institute.js';
+import { runLeadsTick } from './leads.js';
 import { gradingPools } from './grading.js';
 
 let schedulerTask: cron.ScheduledTask | null = null;
@@ -180,6 +181,7 @@ export function startAutoStopScheduler(): void {
     await processPendingSchedules();
     await processEndedLabs();
     await sendDueClassReminders().catch((e) => logger.error(`Error sending class reminders: ${(e as Error).message}`));
+    await runLeadsTick().catch((e) => logger.error(`Error in leads scheduler tick: ${(e as Error).message}`));
   });
 
   // Cleanup old schedules daily at 2 AM

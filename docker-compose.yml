@@ -90,6 +90,7 @@ services:
       PROXMOX_API_TOKEN: ${PROXMOX_API_TOKEN:-}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
       LAB_SNAPSHOT: ${LAB_SNAPSHOT:-initial}
+      PUBLIC_DOMAIN_NAME: ${PUBLIC_DOMAIN_NAME:-}
       # WhatsApp stays off until a key is set here or on the admin page.
       OPENWA_URL: ${OPENWA_URL:-http://openwa:2785}
       OPENWA_API_KEY: ${OPENWA_API_KEY:-}
@@ -141,6 +142,7 @@ services:
     environment:
       BACKEND_HOST: ${BACKEND_HOST:-backend}
       BACKEND_PORT: ${BACKEND_PORT:-3000}
+      PUBLIC_DOMAIN_NAME: ${PUBLIC_DOMAIN_NAME:-}
     volumes:
       - ssl-certs:/etc/nginx/ssl:ro
       - nginx-logs:/var/log/nginx

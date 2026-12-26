@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { initDatabase, query } from '../database/index.js';
+import { closePool, initDatabase, query } from '../database/index.js';
 import { errorHandler } from '../middleware/errorHandler.js';
 import { createAppSession, createStaffUser } from '../services/auth.js';
 import { loadSettings } from '../services/settings.js';
@@ -54,6 +54,7 @@ describe('HTTP session, CSRF, and 6-role workspace route guards', () => {
       await query('DELETE FROM staff_users WHERE username = $1', [u]).catch(() => {});
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closePool();
   });
 
   it('issues HttpOnly SameSite=Strict el_session cookies (never PVEAuthCookie) and enforces CSRF + workspace roles', async () => {

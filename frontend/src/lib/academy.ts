@@ -1,6 +1,6 @@
 import type {
-  ApplicationStatus, AttendanceMark, BookingResult, BookingStatus, CourseMode, DoubtStatus, EnquiryStatus,
-  JobKind, JobMode, SurveyPace,
+  ApplicationStatus, AttendanceMark, BookingResult, BookingStatus, CourseMode, DemoBookingStatus, DoubtStatus,
+  EnquiryStatus, JobKind, JobMode, LeadAttribution, LeadSource, SurveyPace,
 } from '@/types/proxmox';
 
 /** Shared words and formats for the course page, enquiries, timetable, attendance, doubts, placements, exam centre and certificates. */
@@ -9,6 +9,24 @@ export const MODE_LABEL: Record<CourseMode, string> = { both: 'Online and classr
 
 export const ENQUIRY_LABEL: Record<EnquiryStatus, string> = { new: 'New', contacted: 'Contacted', demo: 'Demo booked', joined: 'Joined', lost: 'Not joining' };
 export const ENQUIRY_ORDER: EnquiryStatus[] = ['new', 'contacted', 'demo', 'joined', 'lost'];
+
+export const LEAD_SOURCE_LABEL: Record<LeadSource, string> = {
+  web: 'Web',
+  whatsapp: 'WhatsApp Desk',
+  walk_in: 'Walk-in',
+  phone: 'Phone',
+  referral: 'Referral',
+  google: 'Google',
+  instagram: 'Instagram',
+  corporate: 'Corporate',
+};
+
+export const DEMO_BOOKING_LABEL: Record<DemoBookingStatus, string> = {
+  booked: 'Booked',
+  attended: 'Attended',
+  no_show: 'No-show',
+  cancelled: 'Cancelled',
+};
 
 export const MARK_LABEL: Record<AttendanceMark, string> = { present: 'Present', late: 'Late', absent: 'Absent' };
 
@@ -55,6 +73,12 @@ export function toLocalInput(iso: string): string {
 /** The reverse: a datetime-local value read as India time. */
 export const fromLocalInput = (v: string) => new Date(Date.parse(`${v}:00+05:30`)).toISOString();
 
+/** The institute's phone as wa.me wants it; a plain 10-digit Indian mobile gets 91. */
+export function dialDigits(phone: string): string {
+  const d = phone.replace(/\D/g, '').replace(/^00/, '');
+  return /^[6-9]\d{9}$/.test(d) ? `91${d}` : d;
+}
+
 /** 919881699810 → +91 98816 99810. Other countries just get a plus. */
 export function showPhone(digits: string): string {
   if (/^91\d{10}$/.test(digits)) return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
@@ -69,4 +93,101 @@ export const attendanceTone = (percent: number | null) => (percent === null ? 'c
 export function typedCode(raw: string): string {
   const c = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
   return c.match(/.{1,4}/g)?.join('-') ?? '';
+}
+
+/* ── Visitor UTM & Referrer attribution ───────────────────────────────── */
+
+const ATTRIBUTION_KEY = 'skynet_utm_attribution';
+
+interface AttributionStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function defaultAttributionStore(): AttributionStore | null {
+  try {
+    if (typeof sessionStorage !== 'undefined') return sessionStorage;
+  } catch {
+    /* private mode or disabled storage */
+  }
+  return null;
+}
+
+const trimMax = (v: string | null | undefined, max: number) => (v ?? '').trim().slice(0, max);
+
+/** Read stored visitor campaign attribution (`utm_*` + referral code) for enquiry and demo forms. */
+export function currentAttribution(store: AttributionStore | null = defaultAttributionStore()): Required<LeadAttribution> {
+  const empty: Required<LeadAttribution> = { utmSource: '', utmMedium: '', utmCampaign: '', referrerCode: '' };
+  if (!store) return empty;
+  try {
+    const raw = store.getItem(ATTRIBUTION_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<LeadAttribution>;
+    return {
+      utmSource: trimMax(parsed.utmSource, 100),
+      utmMedium: trimMax(parsed.utmMedium, 100),
+      utmCampaign: trimMax(parsed.utmCampaign, 120),
+      referrerCode: trimMax(parsed.referrerCode, 64),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * Capture `utm_source`, `utm_medium`, `utm_campaign` and `ref` / `referrer_code` from URL search params
+ * into `sessionStorage` on visitor landing without wiping attribution on subsequent internal navigation.
+ */
+export function captureUtmFromSearch(
+  search: string,
+  store: AttributionStore | null = defaultAttributionStore(),
+): Required<LeadAttribution> {
+  const prev = currentAttribution(store);
+  const q = String(search ?? '').replace(/^\?/, '');
+  if (!q) return prev;
+
+  const params = new URLSearchParams(q);
+  const utmSource = trimMax(params.get('utm_source') ?? params.get('utmSource'), 100);
+  const utmMedium = trimMax(params.get('utm_medium') ?? params.get('utmMedium'), 100);
+  const utmCampaign = trimMax(params.get('utm_campaign') ?? params.get('utmCampaign'), 120);
+  const referrerCode = trimMax(
+    params.get('ref') ?? params.get('referrer_code') ?? params.get('referrerCode') ?? params.get('referrer'),
+    64,
+  );
+
+  if (!utmSource && !utmMedium && !utmCampaign && !referrerCode) {
+    return prev;
+  }
+
+  // A new UTM landing replaces stale UTM campaign values; a standalone ?ref= preserves existing UTM or vice versa.
+  const hasNewUtm = Boolean(utmSource || utmMedium || utmCampaign);
+  const next: Required<LeadAttribution> = {
+    utmSource: hasNewUtm ? utmSource : prev.utmSource,
+    utmMedium: hasNewUtm ? utmMedium : prev.utmMedium,
+    utmCampaign: hasNewUtm ? utmCampaign : prev.utmCampaign,
+    referrerCode: referrerCode || prev.referrerCode,
+  };
+
+  if (store) {
+    try {
+      store.setItem(ATTRIBUTION_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore quota errors */
+    }
+  }
+  return next;
+}
+
+/** Suggest a clean Proxmox-compatible lowercase student username slug from a lead's name and phone. */
+export function suggestStudentUsername(name: string, phone = ''): string {
+  const cleaned = String(name ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .replace(/\.{2,}/g, '.');
+  const tail = phone.replace(/\D/g, '').slice(-4);
+  if (!cleaned) return `student${tail || '1'}`;
+  const validStart = /^[a-z]/.test(cleaned) ? cleaned : `s.${cleaned}`;
+  const trimmed = validStart.slice(0, 28).replace(/\.+$/g, '');
+  return trimmed.length >= 2 ? trimmed : `${trimmed}${tail || '01'}`;
 }

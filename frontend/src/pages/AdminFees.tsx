@@ -13,7 +13,7 @@ import { formatDay, plural, useWhatsApp } from '@/lib/updates';
 import { cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
-import type { Course, CourseMode, Enrolment, EnrolmentStatus, FeeBook, Instalment, OwnerState, Payment, PaymentMethod } from '@/types/proxmox';
+import type { Course, CourseFaqItem, CourseMode, Enrolment, EnrolmentStatus, FeeBook, Instalment, OwnerState, Payment, PaymentMethod } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 const thead = 'border-b border-line bg-surface-2 text-xs uppercase tracking-wide text-ink-2';
@@ -25,7 +25,16 @@ const STATUS_LABEL: Record<EnrolmentStatus, string> = { active: 'Active', comple
 /** Every change here moves balances, so all of them refresh the whole book, even after an error. */
 function useFeeChange<V, R>(mutationFn: (v: V) => Promise<R>, onSuccess: (r: R) => void) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn, onSuccess, onSettled: () => qc.invalidateQueries({ queryKey: ['fees'] }) });
+  return useMutation({
+    mutationFn,
+    onSuccess,
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['fees'] });
+      qc.invalidateQueries({ queryKey: ['public-home'] });
+      qc.invalidateQueries({ queryKey: ['public-courses'] });
+      qc.invalidateQueries({ queryKey: ['public-course'] });
+    },
+  });
 }
 
 /** Lets owners (and accountants on fee views) through with the fee book; everyone else gets the reason they can't see it. */
@@ -906,9 +915,19 @@ function CourseForm({ course, onDone }: { course: Course | null; onDone: () => v
     modes: course?.modes ?? ('both' as CourseMode),
     listed: course?.listed ?? false,
     showFee: course?.show_fee ?? false,
+    slug: course?.slug ?? '',
+    trainerName: course?.trainer_name ?? '',
+    brochureUrl: course?.brochure_url ?? '',
+    faq: (course?.faq ?? []).map((item) => ({ q: item.q, a: item.a })) as CourseFaqItem[],
   });
   const save = useFeeChange(
-    () => proxmoxApi.saveCourse(course?.id ?? null, { ...f, fee: Number(f.fee) }),
+    () =>
+      proxmoxApi.saveCourse(course?.id ?? null, {
+        ...f,
+        fee: Number(f.fee),
+        slug: f.slug.trim() || undefined,
+        faq: f.faq.filter((item) => item.q.trim() || item.a.trim()),
+      }),
     () => {
       pushToast({ title: 'Course saved' });
       onDone();
@@ -973,6 +992,42 @@ function CourseForm({ course, onDone }: { course: Course | null; onDone: () => v
               <textarea id="course-syllabus" className="field min-h-32 font-mono text-xs" maxLength={20000} placeholder={'- Access the command line\n- Manage users and groups\n- Manage storage with LVM'} value={f.syllabus} onChange={(ev) => setF({ ...f, syllabus: ev.target.value })} />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
+              <Field id="course-slug" label="URL slug (optional)">
+                <input
+                  id="course-slug"
+                  className="field data"
+                  maxLength={64}
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="rhcsa-linux"
+                  value={f.slug}
+                  onChange={(ev) =>
+                    setF({ ...f, slug: ev.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') })
+                  }
+                />
+              </Field>
+              <Field id="course-trainer" label="Lead trainer (optional)">
+                <input
+                  id="course-trainer"
+                  className="field"
+                  maxLength={120}
+                  placeholder="Kishor Ahire"
+                  value={f.trainerName}
+                  onChange={(ev) => setF({ ...f, trainerName: ev.target.value })}
+                />
+              </Field>
+            </div>
+            <Field id="course-brochure" label="Brochure / syllabus PDF URL (optional)">
+              <input
+                id="course-brochure"
+                className="field"
+                maxLength={400}
+                placeholder="https://... or /brochures/rhcsa.pdf"
+                value={f.brochureUrl}
+                onChange={(ev) => setF({ ...f, brochureUrl: ev.target.value })}
+              />
+            </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
               <Field id="course-modes" label="Batches">
                 <select id="course-modes" className="field" value={f.modes} onChange={(ev) => setF({ ...f, modes: ev.target.value as CourseMode })}>
                   <option value="both">Online and classroom</option>
@@ -984,6 +1039,66 @@ function CourseForm({ course, onDone }: { course: Course | null; onDone: () => v
                 <input type="checkbox" checked={f.showFee} onChange={(ev) => setF({ ...f, showFee: ev.target.checked })} />
                 Show the fee to visitors
               </label>
+            </div>
+            <div className="space-y-2.5 border-t border-line pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="field-label mb-0">Course FAQs ({f.faq.length} / 15)</span>
+                {f.faq.length < 15 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setF({ ...f, faq: [...f.faq, { q: '', a: '' }] })}
+                  >
+                    <Plus aria-hidden /> Add question
+                  </Button>
+                )}
+              </div>
+              {f.faq.length > 0 && (
+                <div className="space-y-3">
+                  {f.faq.map((item, idx) => (
+                    <div key={idx} className="space-y-2 rounded-md border border-line bg-surface-2 p-3">
+                      <div className="flex items-center gap-2">
+                        <input
+                          aria-label={`FAQ question ${idx + 1}`}
+                          className="field flex-1"
+                          maxLength={240}
+                          placeholder="Question (e.g. Do I get dedicated practice lab VMs?)"
+                          value={item.q}
+                          onChange={(ev) =>
+                            setF({
+                              ...f,
+                              faq: f.faq.map((row, k) => (k === idx ? { ...row, q: ev.target.value } : row)),
+                            })
+                          }
+                        />
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          aria-label={`Remove FAQ ${idx + 1}`}
+                          onClick={() => setF({ ...f, faq: f.faq.filter((_, k) => k !== idx) })}
+                        >
+                          <Trash2 aria-hidden />
+                        </Button>
+                      </div>
+                      <textarea
+                        aria-label={`FAQ answer ${idx + 1}`}
+                        className="field min-h-16 text-xs"
+                        maxLength={2000}
+                        placeholder="Answer shown on the course page and in Google FAQ rich results"
+                        value={item.a}
+                        onChange={(ev) =>
+                          setF({
+                            ...f,
+                            faq: f.faq.map((row, k) => (k === idx ? { ...row, a: ev.target.value } : row)),
+                          })
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </>
         )}

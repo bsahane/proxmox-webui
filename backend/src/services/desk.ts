@@ -4,6 +4,7 @@ import { query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { audit } from './audit.js';
 import { activeAi, askAi, explainAi, modelFor } from './ai.js';
+import { syncDeskLead } from './leads.js';
 import { contactPhone, gateway, listMessages, sendText, type SendResult, type WaRow } from './openwa.js';
 import { settings } from './settings.js';
 
@@ -73,6 +74,19 @@ export async function storeMessage(sessionId: string, m: DeskMessage): Promise<v
      ON CONFLICT (chat_id, wa_id) DO NOTHING`,
     [sessionId, m.chatId, m.waId, m.fromMe, m.body, m.at],
   );
+  if (!m.fromMe) {
+    const resolved = (
+      await query('SELECT id, name, phone FROM desk_chats WHERE session_id = $1 AND wa_chat = $2', [sessionId, m.chatId])
+    ).rows[0];
+    if (resolved?.phone) {
+      await syncDeskLead({
+        chatId: resolved.id,
+        phone: resolved.phone,
+        name: m.name ?? resolved.name,
+        message: m.body,
+      }).catch((e) => logger.warn(`Desk lead sync failed on message: ${(e as Error).message}`));
+    }
+  }
 }
 
 /** Numbers on the desk, and those of them that get AI drafts. */
@@ -104,10 +118,20 @@ async function fetchNumber(sessionId: string): Promise<void> {
   if (rows.length) seen.set(sessionId, Date.parse(rows[rows.length - 1].createdAt));
 
   // WhatsApp hides some numbers behind an id. Asked once per chat; '' = it wouldn't say.
-  const unknown = await query('SELECT id, wa_chat FROM desk_chats WHERE session_id = $1 AND phone IS NULL LIMIT 5', [sessionId]);
+  const unknown = await query(
+    `SELECT c.id, c.wa_chat, c.name,
+            (SELECT body FROM desk_messages m WHERE m.chat_id = c.id AND NOT m.from_me ORDER BY m.at DESC, m.id DESC LIMIT 1) AS last_body
+     FROM desk_chats c WHERE c.session_id = $1 AND c.phone IS NULL LIMIT 5`,
+    [sessionId],
+  );
   for (const c of unknown.rows) {
     const phone = c.wa_chat.endsWith('@c.us') ? c.wa_chat.split('@')[0] : await contactPhone(sessionId, c.wa_chat);
     await query('UPDATE desk_chats SET phone = $2 WHERE id = $1', [c.id, phone ?? '']);
+    if (phone) {
+      await syncDeskLead({ chatId: c.id, phone, name: c.name, message: c.last_body }).catch((e) =>
+        logger.warn(`Desk lead sync failed on phone resolve: ${(e as Error).message}`),
+      );
+    }
   }
 }
 
@@ -332,6 +356,20 @@ export async function draftWaiting(ask: typeof askForDraft = askForDraft, send: 
       `UPDATE desk_chats SET draft = $2, draft_error = $3, check_reason = $4, lead = COALESCE($5::jsonb, lead), draft_for = $6 WHERE id = $1 AND NOT muted`,
       [c.id, draft?.reply.trim() ?? null, error, draft?.check_reason.trim() || null, draft ? JSON.stringify(draft.lead) : null, c.last_id],
     );
+    if (draft && !c.userid && (draft.lead.name.trim() || draft.lead.course.trim() || draft.lead.note.trim())) {
+      const resolvedPhone = c.phone || (String(c.wa_chat ?? '').endsWith('@c.us') ? String(c.wa_chat).split('@')[0] : '');
+      if (resolvedPhone) {
+        await syncDeskLead({
+          chatId: c.id,
+          phone: resolvedPhone,
+          name: draft.lead.name.trim() || c.name,
+          course: draft.lead.course,
+          note: draft.lead.note,
+          message: c.last_body,
+          fromAi: Boolean(draft.lead.name.trim()),
+        }).catch((e) => logger.warn(`Desk lead sync failed after draft: ${(e as Error).message}`));
+      }
+    }
     if (draft) await sendByItself(c.id, c.last_id, draft.study, send, refresh);
   }
 }

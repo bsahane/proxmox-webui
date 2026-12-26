@@ -14,6 +14,7 @@ RUN mkdir -p /etc/nginx/ssl \
     /var/cache/nginx
 
 # Copy nginx configuration templates
+ENV PUBLIC_DOMAIN_NAME=""
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY entrypoint.sh /docker-entrypoint.d/50-custom-entrypoint.sh
 

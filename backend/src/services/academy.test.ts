@@ -107,7 +107,7 @@ test('readInstitute: enquiry settings are checked, staff numbers normalised, sec
   assert.ok('error' in readInstitute({ name: 'Skynet', enquiryReply: 'Hi {nmae}' }));
   assert.ok('error' in readInstitute({ name: 'Skynet', enquiryNumberId: 'bad id!' }));
   assert.ok('error' in readInstitute({ name: 'Skynet', staffPhones: ['9881699810', '9881699811', '9881699812', '9881699813', '9881699814', '9881699815'] }));
-  assert.deepEqual(Object.keys(publicInstitute(ok)), ['name', 'tagline', 'phone', 'address', 'signatory']);
+  assert.deepEqual(Object.keys(publicInstitute(ok)), ['name', 'tagline', 'phone', 'email', 'address', 'signatory', 'showLiveStats']);
 });
 
 /* ── Against the database ─────────────────────────────────────────────── */

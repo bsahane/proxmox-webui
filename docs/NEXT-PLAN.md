@@ -200,6 +200,16 @@ Still owed on the live server:
 
 Next from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): **Phase 2 (Front door)** — unified `leads` (merging Enquiries + Desk + corporate), `/courses/:slug` pages & upcoming batches with seat caps, demo slot booking, and one-click **Admit** conversion.
 
+### 5.12 Improvement plan, Phase 2: front door, unified leads CRM, demo bookings, QR certificates & SEO (built 2026-12-26)
+
+With owner decisions D3 (hide fees by default until `show_fee` is toggled on per course), D8 (live aggregate trust counters + admin-curated trainers & testimonials), and D2 (work on single domain + optional `PUBLIC_DOMAIN_NAME` public-host isolation in nginx):
+
+- **Migration `004_front_door_leads.sql`:** `courses` (`slug`, `faq`, `trainer_name`, `brochure_url`), `batches` (`course_id`, `starts_on`, `ends_on`, `timing`, `mode`, `capacity`, `trainer`, `listed`), unified `enquiries` columns, `lead_events`, `demo_slots`, `demo_bookings`, `public_trainers`, `public_testimonials`, and corporate portal `expires_at` / `views_count` / `last_viewed_at`.
+- **Public front door & SEO (`Courses.tsx`, `CourseDetail.tsx`, `CorporateTraining.tsx`, `Privacy.tsx`, `Verify.tsx`, `lib/qr.ts`, `lib/seo.ts`):** Home & `/courses/:slug` pages with `EducationalOrganization` and `Course` + `FAQPage` JSON-LD, `/sitemap.xml` + `/robots.txt`, upcoming batches with live seats left, free demo slot booking (`FOR UPDATE` seat lock + WhatsApp confirmation & 1-hr reminder), trainers & testimonials, `/corporate` proposal form, `/privacy` DPDP & AI Desk disclosure, UTM session capture, and scannable ISO 18004 SVG QR codes on `/verify/:code` certificates.
+- **Admissions CRM (`AdminEnquiries.tsx`, `services/leads.ts`, `services/desk.ts`):** 4-tab Admissions workspace (**Leads**, **Demo slots**, **Batches**, **Public site**), automatic WhatsApp Desk → Lead sync, activity timeline (`lead_events` + Desk preview), counsellor assignment, required lost reasons, soft-archive, 15-min unattended lead escalation, and one-click **Admit** (`people` + optional `enrolments`). Corporate HR reports now strip `username`, scope metrics to cohort session dates, enforce link expiry, and set `noindex`.
+
+Next from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): **Phase 3 (Student success)** — Student **Today** home, structured learning path (modules → lessons with notes, labs, recordings & homework), objective-tagged exam readiness engine & mini-drills, mobile console key row & paste helper, and alumni access; OR **Phase 4 (Money)** — Razorpay/UPI online fee links, GST/FY PDF invoices, refunds/write-offs, revenue reports & CSV/Tally export, and daily owner WhatsApp digest.
+
 ---
 
 ## 6. Not in this plan (don't start without the user)

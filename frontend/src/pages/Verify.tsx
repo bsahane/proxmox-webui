@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { BadgeCheck, Printer, ShieldX } from 'lucide-react';
@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Alert, Loading } from '@/components/ui/feedback';
 import { plainDay, typedCode } from '@/lib/academy';
 import { useInstituteName } from '@/lib/lab';
+import { encodeQrMatrix, qrSvgPath } from '@/lib/qr';
 import { usePageTitle } from '@/lib/ui-store';
 import { APP_NAME, cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
@@ -103,6 +104,11 @@ function Result({ c }: { c: PublicCertificate }) {
 /** The certificate itself, laid out for an A4 landscape page. */
 function CertificateSheet({ c }: { c: PublicCertificate }) {
   const name = c.institute.name || APP_NAME;
+  const verifyUrl = `${window.location.origin}/verify/${encodeURIComponent(c.code)}`;
+  const qr = useMemo(() => {
+    const matrix = encodeQrMatrix(verifyUrl);
+    return matrix.length > 0 ? { size: matrix.length, path: qrSvgPath(matrix) } : null;
+  }, [verifyUrl]);
   return (
     <article
       aria-label={`Certificate for ${c.student}`}
@@ -125,15 +131,31 @@ function CertificateSheet({ c }: { c: PublicCertificate }) {
           <p className="mt-1 text-lg font-semibold sm:text-3xl">{c.course}</p>
           {(c.cohort || c.remark) && <p className="mt-1 text-xs text-neutral-600 sm:mt-2 sm:text-sm">{[c.cohort && `Batch ${c.cohort}`, c.remark].filter(Boolean).join(' · ')}</p>}
         </div>
-        <div className="grid w-full grid-cols-2 items-end gap-6 text-left text-[10px] sm:text-sm">
-          <div>
-            <p className="text-neutral-500">Date of issue</p>
-            <p className="font-medium">{plainDay(c.issued_on)}</p>
-            <p className="mt-2 text-neutral-500">Verify at {location.host}/verify</p>
-            <p className="data font-medium tracking-wider">{c.code}</p>
+        <div className="flex w-full flex-wrap items-end justify-between gap-4 text-left text-[10px] sm:grid sm:grid-cols-2 sm:gap-6 sm:text-sm print:grid print:grid-cols-2 print:gap-6 print:text-sm">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-4 print:gap-4">
+            {qr && (
+              <div className="h-14 w-14 shrink-0 rounded-sm border border-neutral-300 bg-white p-1 sm:h-20 sm:w-20 sm:p-1.5 print:h-20 print:w-20 print:p-1.5">
+                <svg
+                  viewBox={`0 0 ${qr.size} ${qr.size}`}
+                  shapeRendering="crispEdges"
+                  role="img"
+                  aria-label={`QR code to verify certificate ${c.code}`}
+                  className="h-full w-full"
+                >
+                  <rect width={qr.size} height={qr.size} fill="#ffffff" />
+                  <path d={qr.path} fill="#171717" />
+                </svg>
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="text-neutral-500">Date of issue</p>
+              <p className="font-medium">{plainDay(c.issued_on)}</p>
+              <p className="mt-1.5 break-all text-neutral-500 sm:mt-2">Verify at {location.host}/verify</p>
+              <p className="data font-medium tracking-wider">{c.code}</p>
+            </div>
           </div>
-          <div className="justify-self-end text-right">
-            <div className="mb-1 h-8 w-36 border-b border-neutral-500 sm:h-12 sm:w-56" aria-hidden />
+          <div className="ml-auto justify-self-end text-right">
+            <div className="mb-1 ml-auto h-8 w-36 border-b border-neutral-500 sm:h-12 sm:w-56 print:h-12 print:w-56" aria-hidden />
             <p className="font-medium">{c.institute.signatory || 'Authorised signatory'}</p>
             <p className="text-neutral-500">{name}</p>
           </div>

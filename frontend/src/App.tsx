@@ -14,7 +14,10 @@ const Exam = lazy(() => import('@/pages/Exam'));
 const Updates = lazy(() => import('@/pages/Updates'));
 const Console = lazy(() => import('@/pages/Console'));
 const Courses = lazy(() => import('@/pages/Courses'));
+const CourseDetail = lazy(() => import('@/pages/CourseDetail'));
+const CorporateTraining = lazy(() => import('@/pages/CorporateTraining'));
 const Verify = lazy(() => import('@/pages/Verify'));
+const Privacy = lazy(() => import('@/pages/Privacy'));
 const CorporateReport = lazy(() => import('@/pages/CorporateReport'));
 const MyCourse = lazy(() => import('@/pages/MyCourse'));
 const AdminEnquiries = lazy(() => import('@/pages/AdminEnquiries'));
@@ -113,9 +116,12 @@ export default function App() {
           <Route path="/" element={<Home />} />
           <Route path="/login" element={<Login />} />
           <Route path="/courses" element={<Courses />} />
+          <Route path="/courses/:slug" element={<CourseDetail />} />
+          <Route path="/corporate" element={<CorporateTraining />} />
+          <Route path="/corporate/:code" element={<CorporateReport />} />
           <Route path="/verify" element={<Verify />} />
           <Route path="/verify/:code" element={<Verify />} />
-          <Route path="/corporate/:code" element={<CorporateReport />} />
+          <Route path="/privacy" element={<Privacy />} />
           <Route path="/dashboard" element={<RequireAuth><DashboardRoute /></RequireAuth>} />
           <Route path="/course" element={<RequireAuth><MyCourse /></RequireAuth>} />
           <Route path="/exam" element={<RequireAuth><Exam /></RequireAuth>} />

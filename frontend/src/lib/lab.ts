@@ -63,9 +63,13 @@ export function usePublicSettings() {
   return useQuery({ queryKey: ['publicSettings'], queryFn: () => proxmoxApi.publicSettings(), staleTime: 60_000 });
 }
 
+export function usePublicHome() {
+  return useQuery({ queryKey: ['public-home'], queryFn: () => proxmoxApi.publicHome(), staleTime: 60_000 });
+}
+
 /** The public course page: its courses, and the institute's name and contacts (Settings → Institute). */
-export function usePublicCourses() {
-  return useQuery({ queryKey: ['public-courses'], queryFn: () => proxmoxApi.publicCourses(), staleTime: 60_000 });
+export function usePublicCourses(enabled = true) {
+  return useQuery({ queryKey: ['public-courses'], queryFn: () => proxmoxApi.publicCourses(), staleTime: 60_000, enabled });
 }
 
 /** '' until loaded or when not set; callers fall back to APP_NAME or leave it out. */

@@ -3,10 +3,13 @@ import Cookies from 'js-cookie';
 import type { StartedExam } from '@/types/proxmox';
 import type { CourseInput, EnrolmentStatus, EnrolmentTerms, FeeBook, OwnerState, PaymentMethod } from '@/types/proxmox';
 import type {
-  AdminExamBooking, AdminPlacementApplication, ApplicationStatus, AttendanceMark, BatchClasses, BookingResult, BookingStatus,
-  Certificate, ClassAlerts, CorporateClient, CorporateClientInput, CorporateReport, DoubtItem, DoubtThread, Enquiry, EnquiryInput,
-  EnquiryStatus, ExamSlot, ExamSlotInput, Institute, MyCourse, PlacementJob, PlacementJobInput, PublicCertificate, PublicCourse,
-  SessionInput, StudentProfile, StudentProfileInput, SurveyPace,
+  AdminExamBooking, AdminPlacementApplication, AdminPublicSiteResponse, AdmitLeadInput, AdmitLeadResult,
+  ApplicationStatus, AttendanceMark, BatchAdminItem, BatchClasses, BatchMetaInput, BookingResult, BookingStatus,
+  Certificate, ClassAlerts, CorporateClient, CorporateClientInput, CorporateEnquiryInput, CorporateReport,
+  DemoBookingAdmin, DemoBookingRequest, DemoBookingStatus, DemoSlotAdmin, DemoSlotInput, DoubtItem, DoubtThread,
+  Enquiry, EnquiryInput, EnquiryStatus, ExamSlot, ExamSlotInput, Institute, LeadTimeline, ManualLeadInput, MyCourse,
+  PlacementJob, PlacementJobInput, PublicCertificate, PublicCourse, PublicCourseDetailResponse, PublicHomeResponse,
+  PublicTestimonialInput, PublicTrainerInput, SessionInput, StudentProfile, StudentProfileInput, SurveyPace,
 } from '@/types/proxmox';
 import type {
   AdminPost, Audience, AiProviderInput, DeskMessage, MyNotificationsResponse, NotificationSettings,
@@ -174,8 +177,24 @@ export const proxmoxApi = {
 
   /* ── Institute: public course page, enquiries, timetable, attendance, certificates ── */
 
+  async publicHome(): Promise<PublicHomeResponse> {
+    return (await publicApi.get<PublicHomeResponse>('home')).data;
+  },
+
   async publicCourses(): Promise<{ institute: Institute; courses: PublicCourse[] }> {
     return (await publicApi.get<{ institute: Institute; courses: PublicCourse[] }>('courses')).data;
+  },
+
+  async publicCourseBySlug(slug: string): Promise<PublicCourseDetailResponse> {
+    return (await publicApi.get<PublicCourseDetailResponse>(`courses/${encodeURIComponent(slug)}`)).data;
+  },
+
+  async bookDemoSlot(slotId: number, input: DemoBookingRequest): Promise<{ ok: true; bookingId?: number }> {
+    return (await publicApi.post<{ ok: true; bookingId?: number }>(`demos/${slotId}/book`, input)).data;
+  },
+
+  async sendCorporateEnquiry(input: CorporateEnquiryInput): Promise<void> {
+    await publicApi.post('corporate-enquiries', input);
   },
 
   async institute(): Promise<Institute> {
@@ -198,16 +217,97 @@ export const proxmoxApi = {
     return (await meApi.get<MyCourse>('course')).data;
   },
 
-  async enquiries(): Promise<Enquiry[]> {
-    return (await academyApi.get<Enquiry[]>('enquiries')).data;
+  async enquiries(includeArchived = false): Promise<Enquiry[]> {
+    return (
+      await academyApi.get<Enquiry[]>('enquiries', {
+        params: includeArchived ? { archived: '1' } : undefined,
+      })
+    ).data;
   },
 
-  async changeEnquiry(id: number, c: { status: EnquiryStatus; note: string; followUp: string | null }): Promise<void> {
+  async createLead(input: ManualLeadInput): Promise<{ id: number }> {
+    return (await academyApi.post<{ id: number }>('enquiries', input)).data;
+  },
+
+  async leadEvents(id: number): Promise<LeadTimeline> {
+    return (await academyApi.get<LeadTimeline>(`enquiries/${id}/events`)).data;
+  },
+
+  async changeEnquiry(
+    id: number,
+    c: {
+      status: EnquiryStatus;
+      note: string;
+      followUp: string | null;
+      assignedTo?: string | null;
+      lostReason?: string;
+    },
+  ): Promise<void> {
     await academyApi.patch(`enquiries/${id}`, c);
   },
 
   async deleteEnquiry(id: number): Promise<void> {
     await academyApi.delete(`enquiries/${id}`);
+  },
+
+  async admitLead(id: number, input: AdmitLeadInput): Promise<AdmitLeadResult> {
+    return (await academyApi.post<AdmitLeadResult>(`enquiries/${id}/admit`, input)).data;
+  },
+
+  async adminBatches(): Promise<BatchAdminItem[]> {
+    return (await academyApi.get<BatchAdminItem[]>('batches')).data;
+  },
+
+  async saveAdminBatch(id: string, meta: BatchMetaInput): Promise<BatchAdminItem> {
+    return (await academyApi.put<BatchAdminItem>(`batches/${encodeURIComponent(id)}`, meta)).data;
+  },
+
+  async adminDemos(): Promise<{ slots: DemoSlotAdmin[]; bookings: DemoBookingAdmin[] }> {
+    return (await academyApi.get<{ slots: DemoSlotAdmin[]; bookings: DemoBookingAdmin[] }>('demos')).data;
+  },
+
+  async createDemoSlot(input: DemoSlotInput): Promise<{ id: number }> {
+    return (await academyApi.post<{ id: number }>('demos', input)).data;
+  },
+
+  async updateDemoSlot(id: number, input: DemoSlotInput): Promise<{ id: number }> {
+    return (await academyApi.put<{ id: number }>(`demos/${id}`, input)).data;
+  },
+
+  async deleteDemoSlot(id: number): Promise<void> {
+    await academyApi.delete(`demos/${id}`);
+  },
+
+  async updateDemoBooking(id: number, status: DemoBookingStatus): Promise<void> {
+    await academyApi.patch(`demos/bookings/${id}`, { status });
+  },
+
+  async adminPublicSite(): Promise<AdminPublicSiteResponse> {
+    return (await academyApi.get<AdminPublicSiteResponse>('public-site')).data;
+  },
+
+  async createTrainer(input: PublicTrainerInput): Promise<{ id: number }> {
+    return (await academyApi.post<{ id: number }>('trainers', input)).data;
+  },
+
+  async updateTrainer(id: number, input: PublicTrainerInput): Promise<{ id: number }> {
+    return (await academyApi.put<{ id: number }>(`trainers/${id}`, input)).data;
+  },
+
+  async deleteTrainer(id: number): Promise<void> {
+    await academyApi.delete(`trainers/${id}`);
+  },
+
+  async createTestimonial(input: PublicTestimonialInput): Promise<{ id: number }> {
+    return (await academyApi.post<{ id: number }>('testimonials', input)).data;
+  },
+
+  async updateTestimonial(id: number, input: PublicTestimonialInput): Promise<{ id: number }> {
+    return (await academyApi.put<{ id: number }>(`testimonials/${id}`, input)).data;
+  },
+
+  async deleteTestimonial(id: number): Promise<void> {
+    await academyApi.delete(`testimonials/${id}`);
   },
 
   async batchClasses(cohort: string): Promise<BatchClasses> {

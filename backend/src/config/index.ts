@@ -14,9 +14,9 @@ export const config = {
     database: process.env.POSTGRES_DB || 'proxmox_web',
     user: process.env.POSTGRES_USER || 'proxmox',
     password: process.env.POSTGRES_PASSWORD || '',
-    maxConnections: 20,
-    idleTimeout: 30000,
-    connectionTimeout: 2000,
+    maxConnections: process.env.NODE_ENV === 'test' ? 4 : 20,
+    idleTimeout: process.env.NODE_ENV === 'test' ? 5000 : 30000,
+    connectionTimeout: process.env.NODE_ENV === 'test' ? 15000 : 2000,
   },
 
   // Proxmox configuration

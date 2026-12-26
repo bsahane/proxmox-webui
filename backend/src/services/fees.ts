@@ -16,6 +16,10 @@ export interface Instalment {
   due: string;
   amount: number;
 }
+export interface CourseFaqItem {
+  q: string;
+  a: string;
+}
 export interface CourseInput {
   name: string;
   duration: string;
@@ -29,7 +33,23 @@ export interface CourseInput {
   modes?: 'both' | 'online' | 'offline';
   listed?: boolean;
   showFee?: boolean;
+  slug?: string;
+  faq?: CourseFaqItem[];
+  trainerName?: string;
+  brochureUrl?: string;
 }
+
+export const COURSE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const BROCHURE_URL_RE = /^(?:https?:\/\/[^\s]{3,395}|\/[^\s]{1,395})$/;
+
+/** Deterministic URL slug from a course title or custom slug string. */
+export const slugifyCourse = (raw: string): string =>
+  String(raw ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '');
 export interface EnrolmentTerms {
   fee: number;
   plan: Instalment[];
@@ -69,9 +89,49 @@ export function readCourse(raw: any): CourseInput | { error: string } {
   const blueprintId = raw.blueprintId ?? null;
   if (blueprintId !== null && (!Number.isInteger(blueprintId) || blueprintId < 1)) return { error: 'Pick a lab from the list.' };
   const modes = raw.modes === 'online' || raw.modes === 'offline' ? raw.modes : 'both';
+
+  const typedSlug = text(raw.slug, 64).toLowerCase();
+  if (typedSlug && !COURSE_SLUG_RE.test(typedSlug)) {
+    return { error: 'Course URL slug must use lowercase letters, digits and single hyphens (for example rhcsa-linux).' };
+  }
+  const slug = typedSlug || slugifyCourse(name) || 'course';
+
+  const faq: CourseFaqItem[] = [];
+  if (raw.faq !== undefined) {
+    if (!Array.isArray(raw.faq) || raw.faq.length > 15) {
+      return { error: 'Add up to 15 FAQ items per course.' };
+    }
+    for (const item of raw.faq) {
+      const q = text(item?.q, 240);
+      const a = text(item?.a, 2000);
+      if (!q && !a) continue;
+      if (!q || !a) return { error: 'Every FAQ item needs both a question and an answer.' };
+      faq.push({ q, a });
+    }
+  }
+
+  const trainerName = text(raw.trainerName ?? raw.trainer_name, 120);
+  const brochureUrl = text(raw.brochureUrl ?? raw.brochure_url, 400);
+  if (brochureUrl && !BROCHURE_URL_RE.test(brochureUrl)) {
+    return { error: 'The brochure URL must start with https:// or /.' };
+  }
+
   return {
-    name, duration: text(raw.duration, 40), fee: raw.fee, instalments: raw.instalments, blueprintId, active: raw.active !== false,
-    summary: text(raw.summary, 400), syllabus: text(raw.syllabus, 20_000), modes, listed: raw.listed === true, showFee: raw.showFee === true,
+    name,
+    duration: text(raw.duration, 40),
+    fee: raw.fee,
+    instalments: raw.instalments,
+    blueprintId,
+    active: raw.active !== false,
+    summary: text(raw.summary, 400),
+    syllabus: text(raw.syllabus, 20_000),
+    modes,
+    listed: raw.listed === true,
+    showFee: raw.showFee === true,
+    slug,
+    faq,
+    trainerName,
+    brochureUrl,
   };
 }
 
@@ -123,8 +183,8 @@ export function standing(e: { fee: number; plan: Instalment[]; status: Enrolment
 export const listCourses = async () =>
   (
     await query(
-      `SELECT c.id, c.name, c.duration, c.fee, c.instalments, c.blueprint_id, c.active, b.name AS blueprint_name,
-              c.summary, c.syllabus, c.modes, c.listed, c.show_fee,
+      `SELECT c.id, c.slug, c.name, c.duration, c.fee, c.instalments, c.blueprint_id, c.active, b.name AS blueprint_name,
+              c.summary, c.syllabus, c.modes, c.listed, c.show_fee, c.faq, c.trainer_name, c.brochure_url,
               (SELECT count(*)::int FROM enrolments e WHERE e.course_id = c.id AND e.status = 'active') AS students,
               EXISTS (SELECT 1 FROM enrolments e WHERE e.course_id = c.id) AS used
        FROM courses c LEFT JOIN blueprints b ON b.id = c.blueprint_id ORDER BY c.active DESC, c.name`,
@@ -133,20 +193,58 @@ export const listCourses = async () =>
 
 /** id null creates. Null when that course is gone. Enrolments keep the fee they agreed. */
 export async function saveCourse(id: number | null, c: CourseInput): Promise<number | null> {
-  const v = [c.name, c.duration, c.fee, c.instalments, c.blueprintId, c.active, c.summary ?? '', c.syllabus ?? '', c.modes ?? 'both', c.listed ?? false, c.showFee ?? false];
+  const baseSlug = (c.slug ? slugifyCourse(c.slug) : slugifyCourse(c.name)) || 'course';
+  const clash = await query(
+    'SELECT 1 FROM courses WHERE slug = $1 AND ($2::int IS NULL OR id <> $2) LIMIT 1',
+    [baseSlug, id],
+  );
+  const resolvedSlug = clash.rowCount ? (id !== null ? `${baseSlug}-${id}` : null) : baseSlug;
+
+  const v = [
+    c.name,
+    c.duration,
+    c.fee,
+    c.instalments,
+    c.blueprintId,
+    c.active,
+    c.summary ?? '',
+    c.syllabus ?? '',
+    c.modes ?? 'both',
+    c.listed ?? false,
+    c.showFee ?? false,
+    resolvedSlug,
+    c.faq !== undefined ? JSON.stringify(c.faq) : null,
+    c.trainerName ?? null,
+    c.brochureUrl ?? null,
+  ];
   const r =
     id === null
       ? await query(
-          `INSERT INTO courses (name, duration, fee, instalments, blueprint_id, active, summary, syllabus, modes, listed, show_fee)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+          `INSERT INTO courses (
+             name, duration, fee, instalments, blueprint_id, active,
+             summary, syllabus, modes, listed, show_fee,
+             slug, faq, trainer_name, brochure_url
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,COALESCE($13::jsonb, '[]'::jsonb),COALESCE($14, ''),COALESCE($15, ''))
+           RETURNING id`,
           v,
         )
       : await query(
-          `UPDATE courses SET name=$1, duration=$2, fee=$3, instalments=$4, blueprint_id=$5, active=$6,
-                              summary=$7, syllabus=$8, modes=$9, listed=$10, show_fee=$11 WHERE id=$12 RETURNING id`,
+          `UPDATE courses SET
+             name=$1, duration=$2, fee=$3, instalments=$4, blueprint_id=$5, active=$6,
+             summary=$7, syllabus=$8, modes=$9, listed=$10, show_fee=$11,
+             slug=$12,
+             faq=COALESCE($13::jsonb, faq),
+             trainer_name=COALESCE($14, trainer_name),
+             brochure_url=COALESCE($15, brochure_url)
+           WHERE id=$16 RETURNING id`,
           [...v, id],
         );
-  return r.rows[0]?.id ?? null;
+  const savedId: number | null = r.rows[0]?.id ?? null;
+  if (savedId !== null && resolvedSlug === null) {
+    await query('UPDATE courses SET slug = $2 WHERE id = $1', [savedId, `${baseSlug}-${savedId}`]);
+  }
+  return savedId;
 }
 
 export const deleteCourse = async (id: number): Promise<string | null> => (await query('DELETE FROM courses WHERE id = $1 RETURNING name', [id])).rows[0]?.name ?? null;

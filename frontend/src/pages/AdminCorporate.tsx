@@ -7,7 +7,7 @@ import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import { Meter } from '@/components/ui/meter';
 import { attendanceTone } from '@/lib/academy';
 import { pushToast } from '@/lib/ui-store';
-import { plural } from '@/lib/updates';
+import { formatDay, plural } from '@/lib/updates';
 import { cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { CorporateClient, CorporateReport } from '@/types/proxmox';
@@ -89,31 +89,50 @@ export default function AdminCorporate() {
                   </td>
                   <td className={td}>
                     {c.portal_enabled ? (
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={async () =>
-                            pushToast({ title: (await copyText(portalUrl(c.portal_code))) ? 'HR report link copied' : 'Couldn’t copy link' })
-                          }
-                        >
-                          <Copy aria-hidden /> Copy link
-                        </Button>
-                        <Button size="icon" variant="ghost" asChild>
-                          <a href={`/corporate/${c.portal_code}`} target="_blank" rel="noreferrer" aria-label={`Open HR report for ${c.company}`}>
-                            <ExternalLink aria-hidden />
-                          </a>
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          title="Rotate report link (invalidates the current link)"
-                          aria-label={`Rotate report link for ${c.company}`}
-                          disabled={rotate.isPending}
-                          onClick={() => rotate.mutate(c.id)}
-                        >
-                          <RefreshCw aria-hidden />
-                        </Button>
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={async () =>
+                              pushToast({ title: (await copyText(portalUrl(c.portal_code))) ? 'HR report link copied' : 'Couldn’t copy link' })
+                            }
+                          >
+                            <Copy aria-hidden /> Copy link
+                          </Button>
+                          <Button size="icon" variant="ghost" asChild>
+                            <a href={`/corporate/${c.portal_code}`} target="_blank" rel="noreferrer" aria-label={`Open HR report for ${c.company}`}>
+                              <ExternalLink aria-hidden />
+                            </a>
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            title="Rotate report link (invalidates the current link)"
+                            aria-label={`Rotate report link for ${c.company}`}
+                            disabled={rotate.isPending}
+                            onClick={() => rotate.mutate(c.id)}
+                          >
+                            <RefreshCw aria-hidden />
+                          </Button>
+                        </div>
+                        <p className="text-xs text-ink-2">
+                          <span>
+                            {c.views_count > 0
+                              ? `${plural(c.views_count, 'view')}${c.last_viewed_at ? ` · last ${formatDay(c.last_viewed_at)}` : ''}`
+                              : 'No views yet'}
+                          </span>
+                          {c.expires_at && (
+                            <>
+                              {' · '}
+                              <span className={cn(Date.parse(c.expires_at) < Date.now() && 'font-medium text-danger')}>
+                                {Date.parse(c.expires_at) < Date.now()
+                                  ? `Expired ${formatDay(c.expires_at)}`
+                                  : `Expires ${formatDay(c.expires_at)}`}
+                              </span>
+                            </>
+                          )}
+                        </p>
                       </div>
                     ) : (
                       <span className="text-xs text-ink-2">Link disabled</span>
@@ -169,6 +188,13 @@ export default function AdminCorporate() {
   );
 }
 
+function toIstDateValue(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+}
+
 function CorporateForm({ client, cohorts, onDone }: { client: CorporateClient | null; cohorts: string[]; onDone: () => void }) {
   const [f, setF] = useState({
     company: client?.company ?? '',
@@ -177,11 +203,16 @@ function CorporateForm({ client, cohorts, onDone }: { client: CorporateClient | 
     phone: client?.phone ?? '',
     cohorts: client?.cohorts ?? [],
     portalEnabled: client?.portal_enabled !== false,
+    expiresAt: toIstDateValue(client?.expires_at),
     note: client?.note ?? '',
   });
   const qc = useQueryClient();
   const save = useMutation({
-    mutationFn: () => proxmoxApi.saveCorporateClient(client?.id ?? null, f),
+    mutationFn: () =>
+      proxmoxApi.saveCorporateClient(client?.id ?? null, {
+        ...f,
+        expiresAt: f.expiresAt ? f.expiresAt : null,
+      }),
     onSuccess: () => {
       pushToast({ title: client ? 'Corporate client updated' : 'Corporate client added', tone: 'ok' });
       onDone();
@@ -245,6 +276,20 @@ function CorporateForm({ client, cohorts, onDone }: { client: CorporateClient | 
         <input type="checkbox" checked={f.portalEnabled} onChange={(e) => setF({ ...f, portalEnabled: e.target.checked })} />
         Enable read-only shareable HR report link (no fees or passwords shown)
       </label>
+
+      {f.portalEnabled && (
+        <div>
+          <label htmlFor="corp-expires" className="field-label">Expires on (optional)</label>
+          <input
+            id="corp-expires"
+            type="date"
+            className="field max-w-52"
+            value={f.expiresAt}
+            onChange={(e) => setF({ ...f, expiresAt: e.target.value })}
+          />
+          <p className="mt-1 text-xs text-ink-2">Leave empty to keep the link active until you disable or rotate it.</p>
+        </div>
+      )}
 
       <div>
         <label htmlFor="corp-note" className="field-label">Internal note (PO, schedule, SLA)</label>
@@ -330,11 +375,11 @@ export function CorporateReportSheet({ report }: { report: CorporateReport }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {report.learners.map((l) => (
-                <tr key={l.username}>
+              {report.learners.map((l, idx) => (
+                <tr key={l.username || `${l.cohort}-${l.name}-${idx}`}>
                   <td className={td}>
                     <span className="font-medium">{l.name}</span>
-                    <span className="data block text-xs text-ink-2">{l.username}</span>
+                    {l.username && <span className="data block text-xs text-ink-2">{l.username}</span>}
                   </td>
                   <td className={cn(td, 'data text-xs')}>{l.cohort}</td>
                   <td className={td}>

@@ -4,20 +4,28 @@ import { Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading } from '@/components/ui/feedback';
 import { CorporateReportSheet } from '@/pages/AdminCorporate';
-import { PublicHeader } from '@/pages/Courses';
-import { usePageTitle } from '@/lib/ui-store';
+import { PublicFooter, PublicHeader } from '@/pages/Courses';
+import { useSeoMeta } from '@/lib/seo';
 import { formatDay } from '@/lib/updates';
+import { APP_NAME } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 
 /** Public read-only HR training report for a corporate client's cohorts (/corporate/:code). */
 export default function CorporateReport() {
-  usePageTitle('Corporate training report');
   const { code = '' } = useParams();
   const report = useQuery({
     queryKey: ['public-corporate-report', code],
     queryFn: () => proxmoxApi.publicCorporateReport(code),
     enabled: Boolean(code),
     retry: false,
+  });
+
+  const brand = report.data?.institute?.name || APP_NAME;
+  useSeoMeta({
+    title: report.data
+      ? `${report.data.company} — Corporate training report · ${brand}`
+      : `Corporate training report · ${brand}`,
+    noindex: true,
   });
 
   return (
@@ -50,6 +58,7 @@ export default function CorporateReport() {
           </div>
         )}
       </main>
+      <PublicFooter institute={report.data?.institute} />
     </div>
   );
 }
