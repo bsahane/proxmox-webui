@@ -94,10 +94,16 @@ export const TaskSlot = createContext<((line: number) => ReactNode) | null>(null
 /** "3:00" for 180 minutes. */
 export const hm = (minutes: number) => formatClock(minutes * 60).slice(0, -3);
 
-/** This account's saved attempts, newest first. */
+/** This account's saved attempts, newest first. Polls fast while an exam is being auto-graded. */
 export function useMyExams() {
   const username = useAuthStore((s) => s.username);
-  return useQuery({ queryKey: ['exams', username], queryFn: () => proxmoxApi.exams(), enabled: username !== null });
+  return useQuery({
+    queryKey: ['exams', username],
+    queryFn: () => proxmoxApi.exams(),
+    enabled: username !== null,
+    refetchInterval: (q) =>
+      q.state.data?.some((a) => a.grade_state === 'queued' || a.grade_state === 'running') ? 4000 : false,
+  });
 }
 
 /** Whether an attempt is still running, and how long it ran. */
@@ -107,5 +113,15 @@ export function attemptTime(a: ExamAttempt, now: number) {
   return { live, usedSeconds: Math.max(0, (end - Date.parse(a.started_at)) / 1000) };
 }
 
-export const describeMarks = (a: Pick<ExamAttempt, 'tasks_total' | 'tasks_done' | 'tasks_review'>) =>
-  a.tasks_total ? `${a.tasks_done} of ${a.tasks_total} tasks done${a.tasks_review ? `, ${a.tasks_review} to review` : ''}` : 'Tasks not tracked';
+export function describeMarks(
+  a: Pick<ExamAttempt, 'tasks_total' | 'tasks_done' | 'tasks_review' | 'grade_state' | 'grade'>,
+): string {
+  if (a.grade_state === 'queued' || a.grade_state === 'running') return 'Checking work…';
+  if (a.grade_state === 'done' && a.grade) {
+    return `${a.grade.score} / ${a.grade.maxScore} · ${a.grade.passed ? 'Pass' : 'Did not pass'}`;
+  }
+  if (a.grade_state === 'error') return 'Not graded';
+  return a.tasks_total
+    ? `${a.tasks_done} of ${a.tasks_total} tasks done${a.tasks_review ? `, ${a.tasks_review} to review` : ''}`
+    : 'Tasks not tracked';
+}

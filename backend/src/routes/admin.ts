@@ -18,9 +18,12 @@ import {
 import { audit, listAudit } from '../services/audit.js';
 import { deleteExams, listExams } from '../services/exams.js';
 import { forgetInPosts } from '../services/posts.js';
+import { closeAccount } from '../services/fees.js';
+import { forgetStudentInstituteData } from '../services/institute.js';
 import { deleteContact, normalizePhone, saveContacts } from '../services/whatsapp.js';
-import { deleteNote, listNotes, noteBody, readNote, saveNote } from '../services/notes.js';
-import { autoscaleErrors, normalizeAutoscale, saveSettings, settings } from '../services/settings.js';
+import { deleteNote, listNotes, noteDetail, readNote, saveNote } from '../services/notes.js';
+import { regradeAttempt } from '../services/grading.js';
+import { isOwner, autoscaleErrors, normalizeAutoscale, saveSettings, settings } from '../services/settings.js';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
 import { fixRole, fixZone, fleetInventory, readiness } from '../services/readiness.js';
 import {
@@ -493,7 +496,9 @@ adminRouter.delete('/students/:userid', wrap(async (req, res) => {
   await deleteStudentPoints(s.userid);
   await forgetInPosts({ userid: s.userid });
   await deleteContact(s.userid);
+  await closeAccount(s.userid);
   await deleteExams(s.userid);
+  await forgetStudentInstituteData(s.userid);
   await audit(res.locals.admin, 'student.delete', s.userid);
   res.status(204).end();
 }));
@@ -727,12 +732,12 @@ adminRouter.get('/notes', wrap(async (_req, res) => {
 
 adminRouter.get('/notes/:id', wrap(async (req, res) => {
   const id = blueprintId(req.params.id);
-  const body = id === null ? null : await noteBody(id);
-  if (body === null) {
+  const detail = id === null ? null : await noteDetail(id);
+  if (detail === null) {
     res.status(404).json({ message: 'That document doesn’t exist any more.' });
     return;
   }
-  res.json({ body });
+  res.json(detail);
 }));
 
 /** Create or replace; the text and who can see it are saved together. */
@@ -1279,6 +1284,21 @@ adminRouter.get('/exams', wrap(async (_req, res) => {
   res.json(await listExams(null, 200));
 }));
 
+adminRouter.post('/exams/:id/grade', wrap(async (req, res) => {
+  const id = blueprintId(req.params.id);
+  if (id === null) {
+    res.status(404).json({ message: 'That exam attempt wasn’t found.' });
+    return;
+  }
+  const out = await regradeAttempt(id);
+  if ('error' in out) {
+    res.status(out.status ?? 400).json({ message: out.error });
+    return;
+  }
+  await audit(res.locals.admin, 'exam.regrade', String(id));
+  res.status(202).json({ ok: true });
+}));
+
 /* ── Audit log ────────────────────────────────────────────────────────── */
 
 const AUDIT_FILTER_RE = /^[A-Za-z0-9@._!-]{1,64}$/;
@@ -1295,7 +1315,7 @@ adminRouter.get('/audit', wrap(async (req, res) => {
     res.status(400).json({ message: 'Filters are short names like root@pam or lab. (letters, digits, @ . _ ! -).' });
     return;
   }
-  res.json(await listAudit({ limit, actor, action }));
+  res.json(await listAudit({ limit, actor, action, fees: isOwner(res.locals.admin) }));
 }));
 
 /* ── Jobs ─────────────────────────────────────────────────────────────── */

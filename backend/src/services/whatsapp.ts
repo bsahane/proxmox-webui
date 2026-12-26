@@ -1,6 +1,6 @@
 import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
-import { gateway, sendText, type WaNumber } from './openwa.js';
+import { NUMBER_ID_RE, gateway, getNumber, sendText, type WaNumber } from './openwa.js';
 import { settings } from './settings.js';
 
 /**
@@ -80,6 +80,15 @@ export interface Recipient {
 
 export const personalise = (body: string, name: string) => body.replaceAll('{name}', () => name);
 
+/** The number to send from, or why it can't send right now. */
+export async function readySender(numberId: unknown): Promise<WaNumber | { error: string }> {
+  if (!NUMBER_ID_RE.test(String(numberId ?? ''))) return { error: 'Pick the number to send from.' };
+  const from = await getNumber(String(numberId));
+  if (settings().waNumbers[from.id]?.off) return { error: `“${from.name}” is switched off. Switch it on or pick another number.` };
+  if (from.status !== 'ready') return { error: `“${from.name}” isn’t connected. Connect it first or pick another number.` };
+  return from;
+}
+
 export async function createBroadcast(from: Pick<WaNumber, 'id' | 'name'>, body: string, to: Recipient[], actor: string): Promise<number> {
   const client = await getClient();
   try {
@@ -102,31 +111,43 @@ export async function createBroadcast(from: Pick<WaNumber, 'id' | 'name'>, body:
   }
 }
 
-/** Newest 50, with how many messages are in each state. */
-export async function listBroadcasts() {
+/** Newest 50, with how many messages are in each state. `fees`: include fee reminders, which only owners may see. */
+export async function listBroadcasts(fees: boolean) {
   return (
     await query(
       `SELECT b.*, (SELECT COALESCE(jsonb_object_agg(status, n), '{}') FROM
                      (SELECT status, COUNT(*)::int AS n FROM wa_messages WHERE broadcast_id = b.id GROUP BY status) s) AS counts
-       FROM wa_broadcasts b ORDER BY b.id DESC LIMIT 50`,
+       FROM wa_broadcasts b WHERE ($1 OR NOT b.fees) ORDER BY b.id DESC LIMIT 50`,
+      [fees],
     )
   ).rows;
 }
 
-export async function broadcastMessages(id: number) {
-  return (await query('SELECT userid, phone, status, error, done_at FROM wa_messages WHERE broadcast_id = $1 ORDER BY userid', [id])).rows;
+export async function broadcastMessages(id: number, fees = false) {
+  return (
+    await query(
+      `SELECT m.userid, m.phone, m.status, m.error, m.done_at, m.body FROM wa_messages m JOIN wa_broadcasts b ON b.id = m.broadcast_id
+       WHERE m.broadcast_id = $1 AND ($2 OR NOT b.fees) ORDER BY m.userid, m.id`,
+      [id, fees],
+    )
+  ).rows;
 }
 
-export async function cancelBroadcast(id: number): Promise<number> {
-  return (await query(`UPDATE wa_messages SET status = 'cancelled', done_at = NOW() WHERE broadcast_id = $1 AND status = 'queued'`, [id])).rowCount ?? 0;
+export async function cancelBroadcast(id: number, fees = false): Promise<number> {
+  const r = await query(
+    `UPDATE wa_messages m SET status = 'cancelled', done_at = NOW() FROM wa_broadcasts b
+     WHERE b.id = m.broadcast_id AND m.broadcast_id = $1 AND m.status = 'queued' AND ($2 OR NOT b.fees)`,
+    [id, fees],
+  );
+  return r.rowCount ?? 0;
 }
 
-/** Queue the failed ones again, to each student's current number. "Unknown" ones may have arrived, so they stay. */
+/** Queue the failed ones again, to each student's current number. Not fee reminders: what is owed may have changed since. "Unknown" ones may have arrived, so they stay. */
 export async function retryBroadcast(id: number): Promise<number> {
   const r = await query(
     `UPDATE wa_messages m SET status = 'queued', phone = c.phone, send_key = gen_random_uuid(), error = NULL, queued_at = NOW(), done_at = NULL
-     FROM student_contacts c
-     WHERE m.broadcast_id = $1 AND m.status = 'failed' AND c.userid = m.userid AND c.phone IS NOT NULL AND NOT c.opted_out`,
+     FROM student_contacts c, wa_broadcasts b
+     WHERE m.broadcast_id = $1 AND b.id = m.broadcast_id AND NOT b.fees AND m.status = 'failed' AND c.userid = m.userid AND c.phone IS NOT NULL AND NOT c.opted_out`,
     [id],
   );
   return r.rowCount ?? 0;
@@ -161,7 +182,7 @@ export async function sendNext(send: typeof sendText = sendText): Promise<void> 
        WHERE status = 'queued' AND queued_at < NOW() - INTERVAL '24 hours'`,
     );
     const next = await query(
-      `SELECT DISTINCT ON (b.session_id) b.session_id, b.body, m.id, m.name, m.phone, m.send_key, COALESCE(c.opted_out, FALSE) AS opted_out
+      `SELECT DISTINCT ON (b.session_id) b.session_id, b.body, m.body AS own, m.id, m.name, m.phone, m.send_key, COALESCE(c.opted_out, FALSE) AS opted_out
        FROM wa_messages m JOIN wa_broadcasts b ON b.id = m.broadcast_id LEFT JOIN student_contacts c ON c.userid = m.userid
        WHERE m.status = 'queued' AND b.session_id <> ALL($1::text[]) ORDER BY b.session_id, m.id`,
       [[...Object.keys(pausedNumbers()), ...Object.keys(settings().waNumbers).filter((id) => settings().waNumbers[id].off)]],
@@ -172,7 +193,7 @@ export async function sendNext(send: typeof sendText = sendText): Promise<void> 
           await finish(m.id, 'skipped', 'The student stopped WhatsApp messages.');
           return;
         }
-        const r = await send(m.session_id, m.phone, personalise(m.body, m.name), m.send_key);
+        const r = await send(m.session_id, m.phone, m.own ?? personalise(m.body, m.name), m.send_key);
         if (r.kind === 'wait') paused.set(m.session_id, { until: Date.now() + r.seconds * 1000, reason: r.reason });
         else await finish(m.id, r.kind, r.kind === 'sent' ? null : r.error);
       }),

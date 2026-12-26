@@ -248,6 +248,13 @@ export async function initDatabase(): Promise<void> {
         done_at TIMESTAMPTZ,
         UNIQUE (broadcast_id, userid)
       );
+      -- Fee reminders: each student's own text, and hidden from admins who aren't owners.
+      ALTER TABLE wa_broadcasts ADD COLUMN IF NOT EXISTS fees BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS body TEXT;
+      ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS enrolment_id INTEGER;
+      ALTER TABLE wa_messages DROP CONSTRAINT IF EXISTS wa_messages_broadcast_id_userid_key;
+      CREATE UNIQUE INDEX IF NOT EXISTS uniq_wa_message ON wa_messages (broadcast_id, userid, COALESCE(enrolment_id, 0));
+      CREATE INDEX IF NOT EXISTS idx_wa_messages_enrolment ON wa_messages (enrolment_id) WHERE enrolment_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_wa_messages_queued ON wa_messages (broadcast_id, id) WHERE status = 'queued';
 
       -- Enquiry desk: people who wrote to the desk number, and the reply drafted for their newest message.
@@ -282,6 +289,290 @@ export async function initDatabase(): Promise<void> {
         UNIQUE (chat_id, wa_id)
       );
       CREATE INDEX IF NOT EXISTS idx_desk_messages_latest ON desk_messages (chat_id, at DESC, id DESC);
+
+      -- Written by database/backup.sh after each backup that passed its test restore.
+      CREATE TABLE IF NOT EXISTS last_backup (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        at TIMESTAMP WITH TIME ZONE NOT NULL
+      );
+
+      -- Courses, enrolments and fees (owner only; services/fees.ts). Amounts are whole rupees.
+      -- An enrolment keeps the student's name and has no link to the account: fee records outlive a deleted student.
+      CREATE TABLE IF NOT EXISTS courses (
+        id SERIAL PRIMARY KEY,
+        name TEXT UNIQUE NOT NULL,
+        duration TEXT NOT NULL DEFAULT '',
+        fee INTEGER NOT NULL CHECK (fee >= 0),
+        instalments INTEGER NOT NULL DEFAULT 1 CHECK (instalments BETWEEN 1 AND 24),
+        blueprint_id INTEGER REFERENCES blueprints(id) ON DELETE SET NULL,
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS enrolments (
+        id SERIAL PRIMARY KEY,
+        userid TEXT NOT NULL,
+        student TEXT NOT NULL,
+        batch TEXT NOT NULL,
+        course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE RESTRICT,
+        list_fee INTEGER NOT NULL, -- the course's fee on the day, so a discount stays visible
+        fee INTEGER NOT NULL CHECK (fee >= 0),
+        plan JSONB NOT NULL, -- [{ due: 'YYYY-MM-DD', amount }], adding up to fee
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'left')),
+        note TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_enrolment ON enrolments (userid, course_id) WHERE status = 'active';
+      -- Never edited or deleted: a mistake is voided with a reason and stays on record.
+      CREATE TABLE IF NOT EXISTS payments (
+        id SERIAL PRIMARY KEY, -- the receipt number
+        enrolment_id INTEGER NOT NULL REFERENCES enrolments(id) ON DELETE RESTRICT,
+        request_key UUID UNIQUE NOT NULL, -- made by the browser, so a repeated click can't record it twice
+        amount INTEGER NOT NULL CHECK (amount > 0),
+        method TEXT NOT NULL CHECK (method IN ('cash', 'upi', 'bank', 'card', 'cheque')),
+        reference TEXT NOT NULL DEFAULT '',
+        paid_on DATE NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        voided_at TIMESTAMPTZ,
+        voided_by TEXT,
+        void_reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_payments_enrolment ON payments (enrolment_id);
+
+      -- The public course page (services/academy.ts). A course shows there only when the owner lists it.
+      ALTER TABLE courses ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+      ALTER TABLE courses ADD COLUMN IF NOT EXISTS syllabus TEXT NOT NULL DEFAULT '';
+      ALTER TABLE courses ADD COLUMN IF NOT EXISTS modes TEXT NOT NULL DEFAULT 'both';
+      ALTER TABLE courses ADD COLUMN IF NOT EXISTS listed BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE courses ADD COLUMN IF NOT EXISTS show_fee BOOLEAN NOT NULL DEFAULT FALSE;
+
+      -- Enquiries sent from the public course page, worked through by any admin.
+      CREATE TABLE IF NOT EXISTS enquiries (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        email TEXT NOT NULL DEFAULT '',
+        course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+        course TEXT NOT NULL DEFAULT '', -- the name on the day, so it survives a rename or delete
+        mode TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'demo', 'joined', 'lost')),
+        note TEXT NOT NULL DEFAULT '',
+        follow_up DATE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_by TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_enquiries_created ON enquiries (created_at DESC);
+
+      -- A batch's timetable is its cohort's class sessions; attendance is one mark per student per session.
+      CREATE TABLE IF NOT EXISTS class_sessions (
+        id SERIAL PRIMARY KEY,
+        cohort TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        starts_at TIMESTAMPTZ NOT NULL,
+        minutes INTEGER NOT NULL CHECK (minutes BETWEEN 15 AND 600),
+        mode TEXT NOT NULL DEFAULT 'offline' CHECK (mode IN ('offline', 'online')),
+        link TEXT NOT NULL DEFAULT '',
+        cancelled BOOLEAN NOT NULL DEFAULT FALSE,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_class_sessions_cohort ON class_sessions (cohort, starts_at);
+      CREATE TABLE IF NOT EXISTS attendance (
+        session_id INTEGER NOT NULL REFERENCES class_sessions(id) ON DELETE CASCADE,
+        userid TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('present', 'late', 'absent')),
+        marked_by TEXT NOT NULL,
+        marked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (session_id, userid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_attendance_userid ON attendance (userid);
+
+      -- Course certificates. Anyone holding the code can check one; a mistake is revoked, never deleted.
+      CREATE TABLE IF NOT EXISTS certificates (
+        id SERIAL PRIMARY KEY,
+        code TEXT UNIQUE NOT NULL,
+        userid TEXT NOT NULL,
+        student TEXT NOT NULL,
+        course TEXT NOT NULL,
+        cohort TEXT NOT NULL DEFAULT '',
+        issued_on DATE NOT NULL,
+        remark TEXT NOT NULL DEFAULT '',
+        issued_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        revoked_at TIMESTAMPTZ,
+        revoked_by TEXT,
+        revoke_reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_certificates_userid ON certificates (userid);
+
+      -- Automatic WhatsApp class reminders and absence check-ins (services/academy.ts).
+      ALTER TABLE class_sessions ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ;
+      ALTER TABLE attendance ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ;
+
+      -- Syllabus progress per batch (a batch is a cohort linked to one course).
+      CREATE TABLE IF NOT EXISTS batch_courses (
+        cohort TEXT PRIMARY KEY,
+        course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_by TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS syllabus_progress (
+        cohort TEXT NOT NULL,
+        course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+        item_key TEXT NOT NULL,
+        covered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        covered_by TEXT NOT NULL,
+        PRIMARY KEY (cohort, course_id, item_key)
+      );
+
+      -- Student doubts / tickets per lab or note, with optional AI-drafted instructor replies.
+      CREATE TABLE IF NOT EXISTS doubts (
+        id SERIAL PRIMARY KEY,
+        userid TEXT NOT NULL,
+        student TEXT NOT NULL,
+        cohort TEXT NOT NULL DEFAULT '',
+        pool TEXT NOT NULL DEFAULT '',
+        note_id INTEGER REFERENCES notes(id) ON DELETE SET NULL,
+        subject TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'resolved')),
+        draft TEXT,
+        draft_error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_doubts_status_updated ON doubts (status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_doubts_userid ON doubts (userid, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS doubt_messages (
+        id SERIAL PRIMARY KEY,
+        doubt_id INTEGER NOT NULL REFERENCES doubts(id) ON DELETE CASCADE,
+        author TEXT NOT NULL,
+        from_staff BOOLEAN NOT NULL DEFAULT FALSE,
+        body TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_doubt_messages_doubt ON doubt_messages (doubt_id, id);
+
+      -- Batch module feedback surveys and student responses.
+      CREATE TABLE IF NOT EXISTS feedback_surveys (
+        id SERIAL PRIMARY KEY,
+        cohort TEXT NOT NULL,
+        title TEXT NOT NULL,
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_feedback_surveys_cohort ON feedback_surveys (cohort, id DESC);
+      CREATE TABLE IF NOT EXISTS feedback_responses (
+        survey_id INTEGER NOT NULL REFERENCES feedback_surveys(id) ON DELETE CASCADE,
+        userid TEXT NOT NULL,
+        rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+        pace TEXT NOT NULL DEFAULT 'right' CHECK (pace IN ('slow', 'right', 'fast')),
+        liked TEXT NOT NULL DEFAULT '',
+        improve TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (survey_id, userid)
+      );
+
+      -- Placement and internship board: student career profiles, openings and applications.
+      CREATE TABLE IF NOT EXISTS student_profiles (
+        userid TEXT PRIMARY KEY,
+        headline TEXT NOT NULL DEFAULT '',
+        skills TEXT NOT NULL DEFAULT '',
+        experience TEXT NOT NULL DEFAULT '',
+        resume_url TEXT NOT NULL DEFAULT '',
+        github_url TEXT NOT NULL DEFAULT '',
+        linkedin_url TEXT NOT NULL DEFAULT '',
+        open_to_work BOOLEAN NOT NULL DEFAULT TRUE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS placement_jobs (
+        id SERIAL PRIMARY KEY,
+        title TEXT NOT NULL,
+        company TEXT NOT NULL,
+        location TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'job' CHECK (kind IN ('job', 'internship')),
+        mode TEXT NOT NULL DEFAULT 'onsite' CHECK (mode IN ('onsite', 'hybrid', 'remote')),
+        ctc TEXT NOT NULL DEFAULT '',
+        skills TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        apply_by DATE,
+        cohorts TEXT[] NOT NULL DEFAULT '{}',
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS placement_applications (
+        id SERIAL PRIMARY KEY,
+        job_id INTEGER NOT NULL REFERENCES placement_jobs(id) ON DELETE CASCADE,
+        userid TEXT NOT NULL,
+        student TEXT NOT NULL,
+        cohort TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'applied' CHECK (status IN ('applied', 'shortlisted', 'interview', 'offered', 'placed', 'rejected')),
+        admin_note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (job_id, userid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_placement_apps_userid ON placement_applications (userid);
+
+      -- Red Hat certification exam centre slots and student seat bookings.
+      CREATE TABLE IF NOT EXISTS exam_slots (
+        id SERIAL PRIMARY KEY,
+        exam_code TEXT NOT NULL,
+        title TEXT NOT NULL,
+        starts_at TIMESTAMPTZ NOT NULL,
+        minutes INTEGER NOT NULL DEFAULT 180 CHECK (minutes BETWEEN 30 AND 600),
+        seats INTEGER NOT NULL CHECK (seats BETWEEN 1 AND 100),
+        room TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS exam_bookings (
+        id SERIAL PRIMARY KEY,
+        slot_id INTEGER NOT NULL REFERENCES exam_slots(id) ON DELETE RESTRICT,
+        userid TEXT NOT NULL,
+        student TEXT NOT NULL,
+        cohort TEXT NOT NULL DEFAULT '',
+        redhat_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested', 'confirmed', 'cancelled', 'completed')),
+        result TEXT NOT NULL DEFAULT 'pending' CHECK (result IN ('pending', 'pass', 'fail', 'noshow')),
+        score INTEGER CHECK (score IS NULL OR score BETWEEN 0 AND 300),
+        admin_note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (slot_id, userid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_exam_bookings_userid ON exam_bookings (userid);
+
+      -- Corporate training clients linked to cohorts, with shareable read-only HR report codes.
+      CREATE TABLE IF NOT EXISTS corporate_clients (
+        id SERIAL PRIMARY KEY,
+        company TEXT NOT NULL,
+        contact_name TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        cohorts TEXT[] NOT NULL DEFAULT '{}',
+        portal_code TEXT UNIQUE NOT NULL,
+        portal_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        note TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      -- Auto-graded practice exams via the QEMU guest agent (docs/GRADING-PLAN.md, services/grading.ts).
+      ALTER TABLE notes ADD COLUMN IF NOT EXISTS checks TEXT;
+      ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS note_id INTEGER REFERENCES notes(id) ON DELETE SET NULL;
+      ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS rebuilt BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS agent_ok JSONB;
+      ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS grade_state TEXT CHECK (grade_state IN ('queued', 'running', 'done', 'error'));
+      ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS grade JSONB;
+      CREATE INDEX IF NOT EXISTS idx_exam_attempts_grading ON exam_attempts (grade_state) WHERE grade_state IN ('queued', 'running');
     `);
     client.release();
     logger.info('Database connection established successfully');

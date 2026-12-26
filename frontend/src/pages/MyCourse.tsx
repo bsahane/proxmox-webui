@@ -1,0 +1,1112 @@
+import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Award, BookCheck, Briefcase, CalendarDays, CheckCircle2, ExternalLink, FileText,
+  FlaskConical, HelpCircle, IndianRupee, Loader2, Plus, RotateCcw, Send, ShieldCheck, Star, UserCheck,
+} from 'lucide-react';
+import { ConfirmDialog } from '@/components/machine';
+import { Masthead } from '@/components/masthead';
+import { MarkdownBody } from '@/components/notes';
+import { Button } from '@/components/ui/button';
+import { Alert, Loading, Modal } from '@/components/ui/feedback';
+import { Meter } from '@/components/ui/meter';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import {
+  APP_STATUS_LABEL, BOOKING_RESULT_LABEL, BOOKING_STATUS_LABEL, DOUBT_LABEL, JOB_KIND_LABEL, JOB_MODE_LABEL,
+  MARK_LABEL, PACE_LABEL, attendanceTone, classDay, classSpan, plainDay,
+} from '@/lib/academy';
+import { METHOD_LABEL, rupees } from '@/lib/fees';
+import { useMyFleet } from '@/lib/lab';
+import { useNotes } from '@/lib/notes';
+import { pushToast, usePageTitle } from '@/lib/ui-store';
+import { formatDay, plural } from '@/lib/updates';
+import { cn } from '@/lib/utils';
+import { explain, proxmoxApi } from '@/services/proxmox-api';
+import type {
+  BatchSyllabus, ExamSlot, MyCourse as Data, PlacementJob, StudentExamBooking, StudentProfile, StudentSurvey, SurveyPace,
+} from '@/types/proxmox';
+
+const panel = 'rounded-lg border border-line bg-surface shadow-panel';
+type CourseTab = 'overview' | 'doubts' | 'placements' | 'exams';
+
+/** A student's complete course hub: classes, syllabus, feedback, doubts, placements, exam centre, fees and certificates. */
+export default function MyCourse() {
+  usePageTitle('My course');
+  const [params, setParams] = useSearchParams();
+  const rawTab = params.get('tab');
+  const tab: CourseTab =
+    rawTab === 'doubts' || rawTab === 'placements' || rawTab === 'exams' ? rawTab : 'overview';
+
+  const page = useQuery({ queryKey: ['my-course'], queryFn: () => proxmoxApi.myCourse(), refetchInterval: 2 * 60_000 });
+
+  const openSurveys = page.data?.surveys.filter((s) => s.rating === null).length ?? 0;
+  const answeredDoubts = page.data?.doubts.filter((d) => d.status === 'answered').length ?? 0;
+
+  return (
+    <div className="min-h-screen">
+      <Masthead />
+      <main className="mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">My course</h1>
+            <p className="mt-1 text-ink-2">
+              {page.data?.cohorts.length
+                ? `Batch ${page.data.cohorts.join(', ')}`
+                : 'Your classes, syllabus, doubts, placements, exam centre, fees and certificates.'}
+            </p>
+          </div>
+          <SegmentedControl
+            size="sm"
+            ariaLabel="Course section"
+            value={tab}
+            onChange={(next) => setParams(next === 'overview' ? {} : { tab: next }, { replace: true })}
+            options={[
+              { value: 'overview', label: `Classes & progress${openSurveys ? ` (${openSurveys})` : ''}` },
+              { value: 'doubts', label: `Doubts${answeredDoubts ? ` (${answeredDoubts})` : ''}` },
+              { value: 'placements', label: 'Placements' },
+              { value: 'exams', label: 'Exam centre' },
+            ]}
+          />
+        </div>
+
+        {page.isLoadingError ? (
+          <Alert>{explain(page.error)}</Alert>
+        ) : !page.data ? (
+          <Loading>Loading your course…</Loading>
+        ) : tab === 'overview' ? (
+          <OverviewTab d={page.data} />
+        ) : tab === 'doubts' ? (
+          <DoubtsTab d={page.data} initialPool={params.get('pool') ?? ''} initialNote={params.get('note')} />
+        ) : tab === 'placements' ? (
+          <PlacementsTab d={page.data} />
+        ) : (
+          <ExamCentreTab d={page.data} />
+        )}
+      </main>
+    </div>
+  );
+}
+
+function Heading({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <h2 className="flex items-center gap-2 border-b border-line px-5 py-3 font-semibold [&_svg]:h-4 [&_svg]:w-4 [&_svg]:text-ink-2">
+      {icon}
+      {children}
+    </h2>
+  );
+}
+
+/* ── 1. Classes, syllabus, module feedback, attendance, fees & certs ──── */
+
+function OverviewTab({ d }: { d: Data }) {
+  const pendingSurveys = (d.surveys ?? []).filter((s) => s.rating === null);
+  return (
+    <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
+      <div className="space-y-6">
+        {pendingSurveys.map((s) => (
+          <SurveyCard key={s.id} survey={s} />
+        ))}
+        <Upcoming d={d} />
+        {(d.syllabi ?? []).map((syl) => (
+          <SyllabusCard key={syl.cohort} syl={syl} />
+        ))}
+        <History d={d} />
+      </div>
+      <div className="space-y-6">
+        <AttendanceCard d={d} />
+        <Fees d={d} />
+        <Certificates d={d} />
+      </div>
+    </div>
+  );
+}
+
+function SurveyCard({ survey }: { survey: StudentSurvey }) {
+  const qc = useQueryClient();
+  const [rating, setRating] = useState(5);
+  const [pace, setPace] = useState<SurveyPace>('right');
+  const [liked, setLiked] = useState('');
+  const [improve, setImprove] = useState('');
+
+  const send = useMutation({
+    mutationFn: () => proxmoxApi.submitSurvey(survey.id, { rating, pace, liked, improve }),
+    onSuccess: () => {
+      pushToast({ title: 'Thank you — feedback sent to your instructor', tone: 'ok' });
+      qc.invalidateQueries({ queryKey: ['my-course'] });
+    },
+  });
+
+  const submit = (ev: FormEvent) => {
+    ev.preventDefault();
+    send.mutate();
+  };
+
+  return (
+    <form onSubmit={submit} className={cn(panel, 'space-y-4 p-5')} aria-labelledby={`survey-${survey.id}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id={`survey-${survey.id}`} className="flex items-center gap-2 font-semibold">
+          <Star className="h-4 w-4 text-warn-ink" aria-hidden /> Module feedback: {survey.title}
+        </h2>
+        <span className="text-xs text-ink-2">Batch {survey.cohort}</span>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <fieldset>
+          <legend className="field-label">Overall rating</legend>
+          <div className="flex gap-1.5">
+            {[1, 2, 3, 4, 5].map((n) => (
+              <label
+                key={n}
+                className={cn(
+                  'data flex h-9 w-10 cursor-pointer items-center justify-center rounded-control border text-sm font-medium transition-colors',
+                  rating === n ? 'border-accent bg-accent-soft/45 text-ink' : 'border-line hover:bg-surface-2',
+                )}
+              >
+                <input type="radio" name={`rate-${survey.id}`} className="sr-only" checked={rating === n} onChange={() => setRating(n)} />
+                {n}★
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend className="field-label">Teaching pace</legend>
+          <div className="flex flex-wrap gap-3 pt-1.5 text-sm">
+            {(['slow', 'right', 'fast'] as const).map((p) => (
+              <label key={p} className="inline-flex items-center gap-1.5">
+                <input type="radio" name={`pace-${survey.id}`} checked={pace === p} onChange={() => setPace(p)} />
+                {PACE_LABEL[p]}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor={`liked-${survey.id}`} className="field-label">What helped most (optional)</label>
+          <input id={`liked-${survey.id}`} className="field" maxLength={1000} placeholder="Live LVM troubleshooting on node2" value={liked} onChange={(e) => setLiked(e.target.value)} />
+        </div>
+        <div>
+          <label htmlFor={`imp-${survey.id}`} className="field-label">Anything still unclear (optional)</label>
+          <input id={`imp-${survey.id}`} className="field" maxLength={1000} placeholder="Need one more SELinux context example" value={improve} onChange={(e) => setImprove(e.target.value)} />
+        </div>
+      </div>
+
+      {send.isError && <Alert>{explain(send.error)}</Alert>}
+      <Button type="submit" variant="primary" size="sm" disabled={send.isPending}>
+        {send.isPending && <Loader2 className="animate-spin" />}
+        Send feedback
+      </Button>
+    </form>
+  );
+}
+
+function SyllabusCard({ syl }: { syl: BatchSyllabus }) {
+  if (syl.totalCount === 0) return null;
+  const groups: { module: string; items: BatchSyllabus['items'] }[] = [];
+  for (const item of syl.items) {
+    const last = groups[groups.length - 1];
+    if (last && last.module === item.module) last.items.push(item);
+    else groups.push({ module: item.module, items: [item] });
+  }
+
+  return (
+    <section className={panel} aria-label={`Syllabus: ${syl.courseName}`}>
+      <Heading icon={<BookCheck aria-hidden />}>Syllabus progress — {syl.courseName}</Heading>
+      <div className="px-5 py-4">
+        <div className="flex items-baseline justify-between gap-2 text-sm">
+          <span className="text-ink-2">
+            {syl.coveredCount} of {syl.totalCount} topics covered in batch <span className="data">{syl.cohort}</span>
+          </span>
+          <span className="data font-semibold">{syl.percent ?? 0}%</span>
+        </div>
+        <Meter value={(syl.percent ?? 0) / 100} tone="ok" className="mt-2" />
+      </div>
+      <div className="divide-y divide-line border-t border-line text-sm">
+        {groups.map((g, gi) => (
+          <details key={`${g.module}-${gi}`} open={g.items.some((i) => !i.covered)} className="group">
+            <summary className="flex cursor-pointer select-none items-center justify-between px-5 py-2.5 font-medium hover:bg-surface-2">
+              <span>{g.module || 'Course topics'}</span>
+              <span className="data text-xs text-ink-2">
+                {g.items.filter((i) => i.covered).length}/{g.items.length}
+              </span>
+            </summary>
+            <ul className="divide-y divide-line border-t border-line bg-surface-2/25">
+              {g.items.map((item) => (
+                <li key={item.key} className="flex items-center justify-between gap-3 px-5 py-2">
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <CheckCircle2 className={cn('h-4 w-4 shrink-0', item.covered ? 'text-ok' : 'text-ink-2/35')} aria-hidden />
+                    <span className={cn(item.covered ? 'text-ink' : 'text-ink-2')}>{item.title}</span>
+                  </span>
+                  <span className="shrink-0 text-xs text-ink-2">{item.covered_at ? formatDay(item.covered_at) : 'Upcoming'}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function Upcoming({ d }: { d: Data }) {
+  const now = Date.now();
+  return (
+    <section className={panel} aria-label="Coming up">
+      <Heading icon={<CalendarDays aria-hidden />}>Coming up</Heading>
+      {d.upcoming.length === 0 ? (
+        <p className="px-5 py-10 text-center text-ink-2">No classes scheduled in the next two months. Your instructor adds them here.</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {d.upcoming.map((s) => {
+            const live = !s.cancelled && Date.parse(s.starts_at) - 15 * 60_000 <= now;
+            return (
+              <li key={s.id} className={cn('flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3', s.cancelled && 'text-ink-2')}>
+                <div className="min-w-0">
+                  <p className={cn('font-medium', s.cancelled && 'line-through')}>{s.topic}</p>
+                  <p className="text-sm text-ink-2">
+                    {classDay(s.starts_at)}, {classSpan(s.starts_at, s.minutes)} · {s.cancelled ? <span className="font-medium text-warn-ink">Cancelled</span> : s.mode === 'online' ? 'Online' : 'Classroom'}
+                  </p>
+                </div>
+                {s.mode === 'online' && s.link && !s.cancelled && (
+                  <a
+                    href={s.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={cn(
+                      'inline-flex h-8 items-center gap-1.5 rounded-control px-3 text-sm font-medium',
+                      live ? 'bg-accent text-on-accent hover:bg-accent-hover' : 'border border-field-line text-ink hover:bg-surface-2',
+                    )}
+                  >
+                    {live ? 'Join now' : 'Class link'} <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                  </a>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function History({ d }: { d: Data }) {
+  if (d.history.length === 0) return null;
+  return (
+    <section className={panel} aria-label="Past classes">
+      <Heading icon={<UserCheck aria-hidden />}>Past classes</Heading>
+      <ul className="divide-y divide-line text-sm">
+        {d.history.map((s) => (
+          <li key={s.id} className="flex items-center justify-between gap-4 px-5 py-2.5">
+            <span className="min-w-0">
+              <span className="block truncate">{s.topic}</span>
+              <span className="text-xs text-ink-2">{classDay(s.starts_at)}</span>
+            </span>
+            <span className={cn('shrink-0 text-xs font-medium', s.status === 'absent' ? 'text-danger' : s.status === 'late' ? 'text-warn-ink' : s.status === 'present' ? 'text-ok' : 'text-ink-2')}>
+              {s.status ? MARK_LABEL[s.status] : 'Not marked'}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function AttendanceCard({ d }: { d: Data }) {
+  const a = d.attendance;
+  const tone = attendanceTone(a.percent);
+  return (
+    <section className={cn(panel, 'p-5')} aria-label="Attendance">
+      <p className="text-sm text-ink-2">Attendance</p>
+      {a.percent === null ? (
+        <p className="mt-1 text-ink-2">Shows once your instructor takes the first register.</p>
+      ) : (
+        <>
+          <p className={cn('data mt-1 text-3xl font-semibold', tone === 'danger' ? 'text-danger' : tone === 'warn' && 'text-warn-ink')}>{a.percent}%</p>
+          <Meter value={a.percent / 100} tone={tone} className="mt-2" />
+          <p className="mt-2 text-sm text-ink-2">
+            You came to {a.attended} of {plural(a.held, 'class', 'classes')}
+            {a.late > 0 && `, ${a.late} late`}.{tone !== 'ok' && ' Catch up with the notes and your lab, and talk to your instructor if something is in the way.'}
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Fees({ d }: { d: Data }) {
+  if (d.fees.length === 0) return null;
+  return (
+    <section className={panel} aria-label="Fees">
+      <Heading icon={<IndianRupee aria-hidden />}>Fees</Heading>
+      <ul className="divide-y divide-line">
+        {d.fees.map((e) => (
+          <li key={e.id} className="space-y-2 px-5 py-4 text-sm">
+            <p className="font-medium">{e.course}</p>
+            <dl className="grid grid-cols-2 gap-y-1">
+              <dt className="text-ink-2">Course fee</dt>
+              <dd className="text-right tabular-nums">{rupees(e.fee)}</dd>
+              <dt className="text-ink-2">Paid</dt>
+              <dd className="text-right tabular-nums">{rupees(e.paid)}</dd>
+              <dt className="text-ink-2">Still to pay</dt>
+              <dd className={cn('text-right font-medium tabular-nums', e.overdue > 0 && 'text-danger')}>{rupees(e.balance)}</dd>
+            </dl>
+            {e.overdue > 0 ? (
+              <p className="rounded-md bg-danger-soft px-3 py-2 text-danger">{rupees(e.overdue)} was due earlier. Please pay at the office or ask about it in class.</p>
+            ) : (
+              e.next && <p className="text-ink-2">Next: {rupees(e.next.amount)} by {plainDay(e.next.due)}</p>
+            )}
+            {e.payments.length > 0 && (
+              <details>
+                <summary className="cursor-pointer text-ink-2 hover:text-ink">{plural(e.payments.length, 'receipt')}</summary>
+                <ul className="mt-2 space-y-1">
+                  {e.payments.map((p) => (
+                    <li key={p.id} className="flex justify-between gap-3">
+                      <span className="text-ink-2">
+                        No. {p.id} · {plainDay(p.paid_on)} · {METHOD_LABEL[p.method]}
+                      </span>
+                      <span className="tabular-nums">{rupees(p.amount)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Certificates({ d }: { d: Data }) {
+  if (d.certificates.length === 0) return null;
+  return (
+    <section className={panel} aria-label="Certificates">
+      <Heading icon={<Award aria-hidden />}>Certificates</Heading>
+      <ul className="divide-y divide-line text-sm">
+        {d.certificates.map((c) => (
+          <li key={c.code} className="flex items-center justify-between gap-3 px-5 py-3">
+            <span className="min-w-0">
+              <span className="block font-medium">{c.course}</span>
+              <span className="text-xs text-ink-2">Issued {plainDay(c.issued_on)}</span>
+            </span>
+            <Link to={`/verify/${c.code}`} className="shrink-0 font-medium text-accent-ink underline underline-offset-2">
+              View and print
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/* ── 2. Student Doubts / Lab & Note Tickets ───────────────────────────── */
+
+function DoubtsTab({ d, initialPool, initialNote }: { d: Data; initialPool: string; initialNote: string | null }) {
+  const fleet = useMyFleet();
+  const notes = useNotes();
+  const qc = useQueryClient();
+  const [asking, setAsking] = useState(Boolean(initialPool || initialNote));
+  const [selectedId, setSelectedId] = useState<number | null>(d.doubts[0]?.id ?? null);
+
+  useEffect(() => {
+    if (d.doubts.length && (selectedId === null || !d.doubts.some((x) => x.id === selectedId))) {
+      setSelectedId(d.doubts[0].id);
+    }
+  }, [d.doubts, selectedId]);
+
+  const [f, setF] = useState({
+    subject: '',
+    body: '',
+    pool: initialPool,
+    noteId: initialNote && /^\d+$/.test(initialNote) ? Number(initialNote) : (null as number | null),
+  });
+
+  const create = useMutation({
+    mutationFn: () => proxmoxApi.createDoubt(f),
+    onSuccess: (id) => {
+      setF({ subject: '', body: '', pool: '', noteId: null });
+      setAsking(false);
+      setSelectedId(id);
+      pushToast({ title: 'Doubt sent to your instructor', tone: 'ok' });
+      qc.invalidateQueries({ queryKey: ['my-course'] });
+    },
+  });
+
+  const labs = fleet.data?.labs ?? [];
+  const docs = notes;
+
+  return (
+    <div className="mt-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-prose text-ink-2">
+          Stuck on a command, SELinux denial, or practice task? Attach your lab or document and paste the exact error output.
+        </p>
+        <Button variant="primary" onClick={() => setAsking(true)}>
+          <Plus aria-hidden /> Ask a doubt
+        </Button>
+      </div>
+
+      {d.doubts.length === 0 ? (
+        <p className={cn(panel, 'px-5 py-12 text-center text-ink-2')}>
+          You haven’t asked any doubts yet. Use “Ask a doubt” whenever you get stuck in a lab or note.
+        </p>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-[20rem_minmax(0,1fr)] lg:items-start">
+          <ul className={cn(panel, 'divide-y divide-line')} aria-label="Your doubts">
+            {d.doubts.map((item) => (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(item.id)}
+                  aria-current={item.id === selectedId ? 'true' : undefined}
+                  className={cn(
+                    'w-full px-4 py-3.5 text-left text-sm transition-colors',
+                    item.id === selectedId ? 'bg-accent-soft/35' : 'hover:bg-surface-2',
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-medium text-ink">{item.subject}</span>
+                    <span
+                      className={cn(
+                        'inline-flex h-6 shrink-0 items-center rounded-control border px-2 text-xs font-medium',
+                        item.status === 'answered'
+                          ? 'border-accent text-accent-ink'
+                          : item.status === 'resolved'
+                            ? 'border-ok/40 text-ok'
+                            : 'border-line text-ink-2',
+                      )}
+                    >
+                      {DOUBT_LABEL[item.status]}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-ink-2">{formatDay(item.updated_at)}</p>
+                  {item.last_body && <p className="mt-1 line-clamp-2 text-xs text-ink-2">{item.last_body}</p>}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {selectedId !== null && <StudentDoubtThread key={selectedId} id={selectedId} />}
+        </div>
+      )}
+
+      <Modal open={asking} onOpenChange={setAsking} title="Ask your instructor a doubt">
+        <form
+          className="space-y-4"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            create.mutate();
+          }}
+        >
+          <div>
+            <label htmlFor="dbt-subj" className="field-label">Short title</label>
+            <input
+              id="dbt-subj"
+              className="field"
+              autoFocus
+              maxLength={140}
+              placeholder="httpd fails to bind to port 82 with Permission denied"
+              value={f.subject}
+              onChange={(e) => setF({ ...f, subject: e.target.value })}
+              required
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="dbt-lab" className="field-label">Lab (optional)</label>
+              <select id="dbt-lab" className="field" value={f.pool} onChange={(e) => setF({ ...f, pool: e.target.value })}>
+                <option value="">General question</option>
+                {labs.map((l) => (
+                  <option key={l.pool} value={l.pool}>
+                    {l.blueprint_name} ({l.pool})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="dbt-note" className="field-label">Document (optional)</label>
+              <select
+                id="dbt-note"
+                className="field"
+                value={f.noteId ?? ''}
+                onChange={(e) => setF({ ...f, noteId: e.target.value ? Number(e.target.value) : null })}
+              >
+                <option value="">None</option>
+                {docs.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label htmlFor="dbt-body" className="field-label">What you ran and what happened (Markdown supported)</label>
+            <textarea
+              id="dbt-body"
+              className="field min-h-32 font-mono text-xs"
+              maxLength={8000}
+              placeholder={'Paste the command and error output, e.g.:\n```\n$ systemctl status httpd\n```'}
+              value={f.body}
+              onChange={(e) => setF({ ...f, body: e.target.value })}
+              required
+            />
+          </div>
+          {create.isError && <Alert>{explain(create.error)}</Alert>}
+          <div className="flex gap-2">
+            <Button type="submit" variant="primary" disabled={create.isPending || f.subject.trim().length < 3 || f.body.trim().length < 3}>
+              {create.isPending && <Loader2 className="animate-spin" />}
+              Send doubt
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setAsking(false)}>
+              Back
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}
+
+function StudentDoubtThread({ id }: { id: number }) {
+  const qc = useQueryClient();
+  const thread = useQuery({ queryKey: ['my-doubt', id], queryFn: () => proxmoxApi.myDoubtThread(id) });
+  const [reply, setReply] = useState('');
+
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['my-course'] });
+    qc.invalidateQueries({ queryKey: ['my-doubt', id] });
+  };
+
+  const send = useMutation({
+    mutationFn: () => proxmoxApi.replyMyDoubt(id, reply),
+    onSuccess: () => {
+      setReply('');
+      pushToast({ title: 'Follow-up sent', tone: 'ok' });
+      refresh();
+    },
+  });
+
+  const setStatus = useMutation({
+    mutationFn: (st: 'open' | 'resolved') => proxmoxApi.setMyDoubtStatus(id, st),
+    onSuccess: (_r, st) => {
+      pushToast({ title: st === 'resolved' ? 'Marked solved' : 'Reopened' });
+      refresh();
+    },
+  });
+
+  if (thread.isError) return <Alert>{explain(thread.error)}</Alert>;
+  if (!thread.data) return <Loading>Opening doubt…</Loading>;
+  const t = thread.data;
+
+  return (
+    <section className={cn(panel, 'overflow-hidden')} aria-label={t.subject}>
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="min-w-0">
+          <h2 className="text-lg font-semibold">{t.subject}</h2>
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-ink-2">
+            {t.pool && (
+              <span className="data inline-flex items-center gap-1">
+                <FlaskConical className="h-3.5 w-3.5" aria-hidden /> {t.pool}
+              </span>
+            )}
+            {t.note_title && (
+              <span className="inline-flex items-center gap-1">
+                <FileText className="h-3.5 w-3.5" aria-hidden /> {t.note_title}
+              </span>
+            )}
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={setStatus.isPending}
+          onClick={() => setStatus.mutate(t.status === 'resolved' ? 'open' : 'resolved')}
+        >
+          {t.status === 'resolved' ? (
+            <>
+              <RotateCcw aria-hidden /> Reopen
+            </>
+          ) : (
+            <>
+              <CheckCircle2 aria-hidden /> Mark solved
+            </>
+          )}
+        </Button>
+      </header>
+      <ol className="divide-y divide-line">
+        {t.messages.map((m) => (
+          <li key={m.id} className={cn('px-5 py-4 text-sm', m.from_staff && 'bg-surface-2/45')}>
+            <div className="mb-2 flex items-baseline justify-between gap-2 text-xs text-ink-2">
+              <span className="font-medium text-ink">{m.from_staff ? 'Instructor' : 'You'}</span>
+              <time dateTime={m.created_at}>
+                {new Date(m.created_at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+              </time>
+            </div>
+            <Suspense fallback={<p className="whitespace-pre-wrap">{m.body}</p>}>
+              <MarkdownBody text={m.body} />
+            </Suspense>
+          </li>
+        ))}
+      </ol>
+      {t.status !== 'resolved' && (
+        <form
+          className="space-y-3 border-t border-line bg-surface-2/30 p-5"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            if (reply.trim()) send.mutate();
+          }}
+        >
+          <label htmlFor="my-dbt-reply" className="field-label">Add a follow-up</label>
+          <textarea
+            id="my-dbt-reply"
+            className="field min-h-24 font-mono text-xs"
+            maxLength={8000}
+            placeholder="Share new output or let your instructor know if that fixed it…"
+            value={reply}
+            onChange={(e) => setReply(e.target.value)}
+            required
+          />
+          {send.isError && <Alert>{explain(send.error)}</Alert>}
+          <Button type="submit" variant="primary" size="sm" disabled={send.isPending || !reply.trim()}>
+            {send.isPending ? <Loader2 className="animate-spin" /> : <Send aria-hidden />}
+            Send follow-up
+          </Button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+/* ── 3. Student Placements & Internship Board ─────────────────────────── */
+
+function PlacementsTab({ d }: { d: Data }) {
+  const qc = useQueryClient();
+  const [applying, setApplying] = useState<PlacementJob | null>(null);
+  const [applyNote, setApplyNote] = useState('');
+  const [editingProfile, setEditingProfile] = useState(false);
+
+  const appliedIds = new Set(d.placements.applications.map((a) => a.job_id));
+
+  const apply = useMutation({
+    mutationFn: () => proxmoxApi.applyToPlacement(applying!.id, applyNote),
+    onSuccess: () => {
+      pushToast({ title: 'Application submitted', tone: 'ok' });
+      setApplying(null);
+      setApplyNote('');
+      qc.invalidateQueries({ queryKey: ['my-course'] });
+    },
+  });
+
+  const p = d.placements.profile;
+
+  return (
+    <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
+      <div className="space-y-6">
+        {d.placements.applications.length > 0 && (
+          <section className={panel} aria-label="Your applications">
+            <Heading icon={<Briefcase aria-hidden />}>Your applications</Heading>
+            <ul className="divide-y divide-line text-sm">
+              {d.placements.applications.map((a) => (
+                <li key={a.id} className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
+                  <div className="min-w-0">
+                    <p className="font-medium">{a.title}</p>
+                    <p className="text-xs text-ink-2">
+                      {[a.company, JOB_KIND_LABEL[a.kind], a.location, a.ctc].filter(Boolean).join(' · ')}
+                    </p>
+                    {a.admin_note && <p className="mt-1.5 text-sm text-ink">Coordinator note: {a.admin_note}</p>}
+                  </div>
+                  <span
+                    className={cn(
+                      'inline-flex h-6 shrink-0 items-center rounded-control border px-2 text-xs font-medium',
+                      a.status === 'placed' || a.status === 'offered'
+                        ? 'border-ok/40 text-ok'
+                        : a.status === 'rejected'
+                          ? 'border-line text-ink-2'
+                          : 'border-accent text-accent-ink',
+                    )}
+                  >
+                    {APP_STATUS_LABEL[a.status]}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <section className={panel} aria-label="Open roles and internships">
+          <Heading icon={<Briefcase aria-hidden />}>Open jobs & internships</Heading>
+          {d.placements.jobs.length === 0 ? (
+            <p className="px-5 py-10 text-center text-ink-2">
+              No active openings right now. Keep your career profile and resume link updated so you’re ready when new roles are posted.
+            </p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {d.placements.jobs.map((j) => {
+                const already = appliedIds.has(j.id);
+                return (
+                  <li key={j.id} className="space-y-2 px-5 py-4 text-sm">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="text-base font-semibold">{j.title}</p>
+                        <p className="text-ink-2">
+                          {[j.company, JOB_KIND_LABEL[j.kind], JOB_MODE_LABEL[j.mode], j.location, j.ctc].filter(Boolean).join(' · ')}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant={already ? 'secondary' : 'primary'}
+                        disabled={already}
+                        onClick={() => {
+                          setApplyNote('');
+                          setApplying(j);
+                        }}
+                      >
+                        {already ? 'Applied' : 'Apply'}
+                      </Button>
+                    </div>
+                    {j.skills && <p className="text-xs text-ink-2">Skills: {j.skills}</p>}
+                    {j.description && <p className="max-w-prose whitespace-pre-line text-sm">{j.description}</p>}
+                    {j.apply_by && <p className="text-xs text-ink-2">Apply by {plainDay(j.apply_by)}</p>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      <section className={cn(panel, 'p-5')} aria-label="Career profile">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="font-semibold">Your career profile</h2>
+            <p className="mt-0.5 text-xs text-ink-2">{p?.open_to_work !== false ? 'Open to placement opportunities' : 'Hidden from placement pool'}</p>
+          </div>
+          <Button size="sm" onClick={() => setEditingProfile(true)}>
+            Edit
+          </Button>
+        </div>
+        <dl className="mt-4 space-y-2 text-sm">
+          <div>
+            <dt className="text-xs text-ink-2">Headline</dt>
+            <dd>{p?.headline || 'Not added yet'}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-ink-2">Skills</dt>
+            <dd>{p?.skills || 'Add your Linux, Cloud and DevOps skills'}</dd>
+          </div>
+          {p?.resume_url && (
+            <div>
+              <a href={p.resume_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent-ink underline">
+                Resume link <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+              </a>
+            </div>
+          )}
+        </dl>
+      </section>
+
+      <Modal open={editingProfile} onOpenChange={setEditingProfile} title="Career profile & resume">
+        {editingProfile && <ProfileEditor initial={p} onDone={() => setEditingProfile(false)} />}
+      </Modal>
+
+      <Modal open={applying !== null} onOpenChange={(o) => !o && setApplying(null)} title={applying ? `Apply: ${applying.title}` : 'Apply'}>
+        {applying && (
+          <form
+            className="space-y-4"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              apply.mutate();
+            }}
+          >
+            <p className="text-sm text-ink-2">
+              Your career profile and resume link are shared with the placement coordinator for <strong>{applying.company}</strong>.
+            </p>
+            <div>
+              <label htmlFor="app-stu-note" className="field-label">Short note (optional — availability, notice period, certs)</label>
+              <textarea
+                id="app-stu-note"
+                className="field min-h-24"
+                maxLength={1000}
+                placeholder="Completed RHCSA labs, available immediately for Nashik or Pune."
+                value={applyNote}
+                onChange={(e) => setApplyNote(e.target.value)}
+              />
+            </div>
+            {apply.isError && <Alert>{explain(apply.error)}</Alert>}
+            <div className="flex gap-2">
+              <Button type="submit" variant="primary" disabled={apply.isPending}>
+                {apply.isPending && <Loader2 className="animate-spin" />}
+                Submit application
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => setApplying(null)}>
+                Back
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+function ProfileEditor({ initial, onDone }: { initial: StudentProfile | null; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [f, setF] = useState({
+    headline: initial?.headline ?? '',
+    skills: initial?.skills ?? '',
+    experience: initial?.experience ?? '',
+    resumeUrl: initial?.resume_url ?? '',
+    githubUrl: initial?.github_url ?? '',
+    linkedinUrl: initial?.linkedin_url ?? '',
+    openToWork: initial?.open_to_work !== false,
+  });
+
+  const save = useMutation({
+    mutationFn: () => proxmoxApi.saveMyProfile(f),
+    onSuccess: () => {
+      pushToast({ title: 'Career profile saved', tone: 'ok' });
+      qc.invalidateQueries({ queryKey: ['my-course'] });
+      onDone();
+    },
+  });
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(ev) => {
+        ev.preventDefault();
+        save.mutate();
+      }}
+    >
+      <div>
+        <label htmlFor="pf-head" className="field-label">Headline</label>
+        <input id="pf-head" className="field" maxLength={140} placeholder="RHCSA & AWS Cloud Engineer Trainee" value={f.headline} onChange={(e) => setF({ ...f, headline: e.target.value })} />
+      </div>
+      <div>
+        <label htmlFor="pf-skills" className="field-label">Skills</label>
+        <input id="pf-skills" className="field" maxLength={400} placeholder="RHEL 9, LVM, SELinux, Ansible, Docker, AWS" value={f.skills} onChange={(e) => setF({ ...f, skills: e.target.value })} />
+      </div>
+      <div>
+        <label htmlFor="pf-exp" className="field-label">Education / experience summary</label>
+        <textarea id="pf-exp" className="field min-h-20" maxLength={1000} placeholder="B.E. Computer (2026), 6-month Linux & DevOps lab training" value={f.experience} onChange={(e) => setF({ ...f, experience: e.target.value })} />
+      </div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div>
+          <label htmlFor="pf-cv" className="field-label">Resume link (Drive / PDF)</label>
+          <input id="pf-cv" type="url" className="field" placeholder="https://…" value={f.resumeUrl} onChange={(e) => setF({ ...f, resumeUrl: e.target.value })} />
+        </div>
+        <div>
+          <label htmlFor="pf-gh" className="field-label">GitHub link</label>
+          <input id="pf-gh" type="url" className="field" placeholder="https://github.com/…" value={f.githubUrl} onChange={(e) => setF({ ...f, githubUrl: e.target.value })} />
+        </div>
+        <div>
+          <label htmlFor="pf-li" className="field-label">LinkedIn link</label>
+          <input id="pf-li" type="url" className="field" placeholder="https://linkedin.com/in/…" value={f.linkedinUrl} onChange={(e) => setF({ ...f, linkedinUrl: e.target.value })} />
+        </div>
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={f.openToWork} onChange={(e) => setF({ ...f, openToWork: e.target.checked })} />
+        Show my profile in the institute’s open-to-work placement pool
+      </label>
+      {save.isError && <Alert>{explain(save.error)}</Alert>}
+      <div className="flex gap-2">
+        <Button type="submit" variant="primary" disabled={save.isPending}>
+          {save.isPending && <Loader2 className="animate-spin" />}
+          Save profile
+        </Button>
+        <Button type="button" variant="ghost" onClick={onDone}>
+          Back
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/* ── 4. Student Red Hat Certification Exam Centre Bookings ────────────── */
+
+function ExamCentreTab({ d }: { d: Data }) {
+  const qc = useQueryClient();
+  const [bookingSlot, setBookingSlot] = useState<ExamSlot | null>(null);
+  const [redhatId, setRedhatId] = useState('');
+  const [cancelling, setCancelling] = useState<StudentExamBooking | null>(null);
+
+  const bookedSlotIds = new Set(
+    d.examCentre.bookings.filter((b) => b.status !== 'cancelled').map((b) => b.slot_id),
+  );
+
+  const book = useMutation({
+    mutationFn: () => proxmoxApi.bookExamSlot(bookingSlot!.id, redhatId),
+    onSuccess: () => {
+      pushToast({ title: 'Exam seat requested', detail: 'The exam coordinator will confirm your kiosk seat.', tone: 'ok' });
+      setBookingSlot(null);
+      qc.invalidateQueries({ queryKey: ['my-course'] });
+    },
+  });
+
+  const cancel = useMutation({
+    mutationFn: (id: number) => proxmoxApi.cancelMyExamBooking(id),
+    onSuccess: () => {
+      pushToast({ title: 'Seat request cancelled' });
+      qc.invalidateQueries({ queryKey: ['my-course'] });
+    },
+  });
+
+  return (
+    <div className="mt-6 space-y-6">
+      <p className="max-w-prose text-ink-2">
+        Book an official Red Hat certification exam kiosk session (EX200, EX294, EX280) at our centre using your Red Hat login / certification ID.
+      </p>
+
+      {cancel.isError && <Alert>{explain(cancel.error)}</Alert>}
+
+      {d.examCentre.bookings.length > 0 && (
+        <section className={panel} aria-label="Your exam bookings">
+          <Heading icon={<ShieldCheck aria-hidden />}>Your exam bookings & official results</Heading>
+          <ul className="divide-y divide-line text-sm">
+            {d.examCentre.bookings.map((b) => (
+              <li key={b.id} className="flex flex-wrap items-start justify-between gap-4 px-5 py-4">
+                <div className="min-w-0">
+                  <p className="font-semibold">
+                    <span className="data">{b.exam_code}</span> · {b.title}
+                  </p>
+                  <p className="mt-0.5 text-ink-2">
+                    {classDay(b.starts_at)}, {classSpan(b.starts_at, b.minutes)}
+                    {b.room && ` · ${b.room}`} · Red Hat ID <span className="data">{b.redhat_id}</span>
+                  </p>
+                  {b.admin_note && <p className="mt-1.5 text-ink">{b.admin_note}</p>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={cn(
+                      'inline-flex h-6 items-center rounded-control border px-2 text-xs font-medium',
+                      b.status === 'confirmed'
+                        ? 'border-accent text-accent-ink'
+                        : b.status === 'completed'
+                          ? 'border-ok/40 text-ok'
+                          : b.status === 'requested'
+                            ? 'border-warn text-warn-ink'
+                            : 'border-line text-ink-2',
+                    )}
+                  >
+                    {BOOKING_STATUS_LABEL[b.status]}
+                  </span>
+                  {(b.result !== 'pending' || b.score !== null) && (
+                    <span className={cn('data text-xs font-semibold', b.result === 'pass' ? 'text-ok' : b.result === 'fail' ? 'text-danger' : 'text-ink-2')}>
+                      {BOOKING_RESULT_LABEL[b.result]}
+                      {b.score !== null && ` (${b.score} / 300)`}
+                    </span>
+                  )}
+                  {b.status === 'requested' && Date.parse(b.starts_at) > Date.now() && (
+                    <Button size="sm" variant="ghost" onClick={() => setCancelling(b)}>
+                      Cancel
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className={panel} aria-label="Upcoming exam slots">
+        <Heading icon={<HelpCircle aria-hidden />}>Available centre slots</Heading>
+        {d.examCentre.slots.length === 0 ? (
+          <p className="px-5 py-10 text-center text-ink-2">
+            No upcoming exam centre slots are open right now. Ask the exam coordinator when the next EX200 / EX294 session opens.
+          </p>
+        ) : (
+          <ul className="divide-y divide-line text-sm">
+            {d.examCentre.slots.map((s) => {
+              const booked = bookedSlotIds.has(s.id);
+              const left = s.seats_left ?? 0;
+              return (
+                <li key={s.id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+                  <div className="min-w-0">
+                    <p className="font-semibold">
+                      <span className="data">{s.exam_code}</span> · {s.title}
+                    </p>
+                    <p className="mt-0.5 text-ink-2">
+                      {classDay(s.starts_at)}, {classSpan(s.starts_at, s.minutes)}
+                      {s.room && ` · ${s.room}`} · <span className="data">{plural(left, 'seat')} left</span>
+                    </p>
+                    {s.note && <p className="mt-1 text-xs text-ink-2">{s.note}</p>}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={booked || left === 0 ? 'secondary' : 'primary'}
+                    disabled={booked || left === 0}
+                    onClick={() => setBookingSlot(s)}
+                  >
+                    {booked ? 'Booked' : left === 0 ? 'Full' : 'Request seat'}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <Modal
+        open={bookingSlot !== null}
+        onOpenChange={(o) => !o && setBookingSlot(null)}
+        title={bookingSlot ? `Book ${bookingSlot.exam_code} kiosk seat` : 'Book exam'}
+      >
+        {bookingSlot && (
+          <form
+            className="space-y-4"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              book.mutate();
+            }}
+          >
+            <p className="text-sm text-ink-2">
+              {bookingSlot.title} on <strong>{classDay(bookingSlot.starts_at)}</strong> ({classSpan(bookingSlot.starts_at, bookingSlot.minutes)}).
+            </p>
+            <div>
+              <label htmlFor="rh-id" className="field-label">Your Red Hat login / certification ID</label>
+              <input
+                id="rh-id"
+                className="field data"
+                autoFocus
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                maxLength={40}
+                placeholder="rhn-user-id"
+                value={redhatId}
+                onChange={(e) => setRedhatId(e.target.value)}
+                required
+              />
+              <p className="mt-1 text-xs text-ink-2">Create one at redhat.com if you don’t have an account yet; your official certificate links to this ID.</p>
+            </div>
+            {book.isError && <Alert>{explain(book.error)}</Alert>}
+            <div className="flex gap-2">
+              <Button type="submit" variant="primary" disabled={book.isPending || redhatId.trim().length < 2}>
+                {book.isPending && <Loader2 className="animate-spin" />}
+                Request seat
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => setBookingSlot(null)}>
+                Back
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        tone="day"
+        open={cancelling !== null}
+        onOpenChange={(o) => !o && setCancelling(null)}
+        title={`Cancel ${cancelling?.exam_code ?? ''} seat request?`}
+        body="Your requested seat will be released back to other candidates."
+        confirmLabel="Cancel request"
+        onConfirm={() => {
+          if (cancelling) cancel.mutate(cancelling.id);
+          setCancelling(null);
+        }}
+      />
+    </div>
+  );
+}

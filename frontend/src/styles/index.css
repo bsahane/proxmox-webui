@@ -427,6 +427,11 @@
     @apply block w-full rounded-md border border-field-line bg-surface px-3 py-2 text-ink;
     transition: border-color 150ms, box-shadow 150ms;
   }
+  select.field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
   .field::placeholder {
     color: var(--ink-2);
   }

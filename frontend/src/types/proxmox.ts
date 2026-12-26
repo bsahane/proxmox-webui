@@ -92,7 +92,7 @@ export interface HostChange {
 
 /** GET /api/admin/readiness: what's missing before labs can be provisioned. */
 export interface ReadinessCheck {
-  id: 'role' | 'sdn-zone' | 'token' | 'templates';
+  id: 'role' | 'sdn-zone' | 'token' | 'templates' | 'grading';
   label: string;
   status: 'ok' | 'warn' | 'fail';
   detail: string;
@@ -439,6 +439,7 @@ export interface CourseNote {
   updated_at: string;
   course: string;
   pools: string[];
+  gradable?: boolean;
 }
 
 export interface NoteInput {
@@ -449,6 +450,7 @@ export interface NoteInput {
   /** Everyone on the course, now and later; otherwise only the labs in labIds. */
   everyone: boolean;
   labIds: number[];
+  checks?: string | null;
 }
 
 export interface AdminNote {
@@ -460,15 +462,40 @@ export interface AdminNote {
   lab_ids: number[];
   updated_at: string;
   updated_by: string;
+  gradable?: boolean;
 }
 
-/** GET /api/labs/exams (own) and /api/admin/exams (everyone): one timed practice exam. Task counts are the student's own marks. */
+export interface GradeCheckResult {
+  task: number;
+  machine: string;
+  points: number;
+  earned: number;
+  passed: boolean;
+  label: string;
+}
+
+export interface ExamGrade {
+  score: number;
+  maxScore: number;
+  passScore: number;
+  passed: boolean;
+  gradedAt: string;
+  checks: GradeCheckResult[];
+  machineNotes: Record<string, string>;
+  error?: string;
+}
+
+/** GET /api/labs/exams (own) and /api/admin/exams (everyone): one timed practice exam. */
 export interface ExamAttempt {
   id: number;
   userid: string;
   pool: string;
   course: string | null;
   paper: string | null;
+  note_id?: number | null;
+  rebuilt?: boolean;
+  grade_state?: 'queued' | 'running' | 'done' | 'error' | null;
+  grade?: ExamGrade | null;
   minutes: number;
   started_at: string;
   ends_at: string;
@@ -654,6 +681,8 @@ export interface WhatsAppBroadcast {
   session_id: string;
   session_name: string;
   body: string;
+  /** A fee reminder; only owners get these. */
+  fees: boolean;
   created_by: string;
   created_at: string;
   counts: Partial<Record<WhatsAppSendStatus, number>>;
@@ -664,5 +693,574 @@ export interface WhatsAppRecipient {
   phone: string;
   status: WhatsAppSendStatus;
   error: string | null;
+  /** This student's own text, when it differs from the message. */
+  body: string | null;
   done_at: string | null;
+}
+
+/* Courses and fees (owner only). Amounts are whole rupees, dates YYYY-MM-DD. */
+
+export interface OwnerState {
+  me: string;
+  owner: boolean;
+  claimed: boolean;
+  owners: string[];
+}
+
+export interface CourseInput {
+  name: string;
+  duration: string;
+  fee: number;
+  instalments: number;
+  blueprintId: number | null;
+  active: boolean;
+  summary: string;
+  syllabus: string;
+  modes: CourseMode;
+  listed: boolean;
+  showFee: boolean;
+}
+
+export type CourseMode = 'both' | 'online' | 'offline';
+
+export interface Course {
+  id: number;
+  name: string;
+  duration: string;
+  fee: number;
+  instalments: number;
+  blueprint_id: number | null;
+  blueprint_name: string | null;
+  active: boolean;
+  students: number;
+  used: boolean;
+  summary: string;
+  syllabus: string;
+  modes: CourseMode;
+  listed: boolean;
+  show_fee: boolean;
+}
+
+export interface Instalment {
+  due: string;
+  amount: number;
+}
+
+export type PaymentMethod = 'cash' | 'upi' | 'bank' | 'card' | 'cheque';
+export type EnrolmentStatus = 'active' | 'completed' | 'left';
+
+export interface Payment {
+  id: number;
+  amount: number;
+  method: PaymentMethod;
+  reference: string;
+  paid_on: string;
+  created_by: string;
+  voided_at: string | null;
+  void_reason: string | null;
+}
+
+export interface Enrolment {
+  id: number;
+  userid: string;
+  student: string;
+  batch: string;
+  course_id: number;
+  course: string;
+  list_fee: number;
+  fee: number;
+  plan: Instalment[];
+  status: EnrolmentStatus;
+  note: string;
+  created_at: string;
+  paid: number;
+  balance: number;
+  overdue: number;
+  next: Instalment | null;
+  /** When a reminder was last sent or queued. */
+  reminded: string | null;
+  payments: Payment[];
+}
+
+export interface FeeBook {
+  today: string;
+  collected: number;
+  /** When a backup last passed its test restore; null when none has. */
+  lastBackup: string | null;
+  /** The owner's reminder wording from last time, '' before the first. */
+  reminder: string;
+  courses: Course[];
+  enrolments: Enrolment[];
+}
+
+export interface EnrolmentTerms {
+  fee: number;
+  plan: Instalment[];
+  note: string;
+}
+
+/* ── Institute: course page, enquiries, timetable, attendance, certificates ── */
+
+export interface Institute {
+  name: string;
+  tagline: string;
+  phone: string;
+  address: string;
+  signatory: string;
+}
+
+export interface PublicCourse {
+  id: number;
+  name: string;
+  duration: string;
+  summary: string;
+  syllabus: string;
+  modes: CourseMode;
+  fee: number | null; // only when the owner shows it
+  instalments: number | null;
+}
+
+export type EnquiryStatus = 'new' | 'contacted' | 'demo' | 'joined' | 'lost';
+
+export interface EnquiryInput {
+  name: string;
+  phone: string;
+  email: string;
+  courseId: number | null;
+  mode: '' | 'online' | 'offline';
+  message: string;
+  website: string; // the hidden field; people leave it empty
+}
+
+export interface Enquiry {
+  id: number;
+  name: string;
+  phone: string;
+  email: string;
+  course_id: number | null;
+  course: string;
+  mode: string;
+  message: string;
+  status: EnquiryStatus;
+  note: string;
+  follow_up: string | null;
+  created_at: string;
+  updated_at: string;
+  updated_by: string | null;
+}
+
+export type AttendanceMark = 'present' | 'late' | 'absent';
+
+export interface AttendanceSummary {
+  held: number;
+  attended: number;
+  late: number;
+  absent: number;
+  percent: number | null;
+}
+
+export interface ClassSession {
+  id: number;
+  cohort: string;
+  topic: string;
+  starts_at: string;
+  minutes: number;
+  mode: 'online' | 'offline';
+  link: string;
+  cancelled: boolean;
+  present: number;
+  late: number;
+  absent: number;
+}
+
+export interface SessionInput {
+  cohort: string;
+  topic: string;
+  startsAt: string; // ISO
+  minutes: number;
+  mode: 'online' | 'offline';
+  link: string;
+}
+
+export interface ClassAlerts {
+  enabled: boolean;
+  numberId: string;
+  remindMinutesBefore: number;
+  absenceAlert: boolean;
+}
+
+export interface SyllabusProgressItem {
+  key: string;
+  module: string;
+  title: string;
+  covered: boolean;
+  covered_at: string | null;
+  covered_by: string | null;
+}
+
+export interface BatchSyllabus {
+  cohort: string;
+  courseId: number;
+  courseName: string;
+  items: SyllabusProgressItem[];
+  coveredCount: number;
+  totalCount: number;
+  percent: number | null;
+}
+
+export type SurveyPace = 'slow' | 'right' | 'fast';
+
+export interface SurveyResponseRow {
+  survey_id: number;
+  userid: string;
+  rating: number;
+  pace: SurveyPace;
+  liked: string;
+  improve: string;
+  created_at: string;
+}
+
+export interface CohortSurvey {
+  id: number;
+  cohort: string;
+  title: string;
+  active: boolean;
+  created_by: string;
+  created_at: string;
+  responseCount: number;
+  avgRating: number | null;
+  pace: { slow: number; right: number; fast: number };
+  responses: SurveyResponseRow[];
+}
+
+export interface StudentSurvey {
+  id: number;
+  cohort: string;
+  title: string;
+  created_at: string;
+  rating: number | null;
+  pace: SurveyPace | null;
+  liked: string | null;
+  improve: string | null;
+}
+
+export type DoubtStatus = 'open' | 'answered' | 'resolved';
+
+export interface DoubtMessage {
+  id: number;
+  author: string;
+  from_staff: boolean;
+  body: string;
+  created_at: string;
+}
+
+export interface DoubtItem {
+  id: number;
+  userid?: string;
+  student?: string;
+  cohort?: string;
+  pool: string;
+  note_id: number | null;
+  note_title: string | null;
+  subject: string;
+  status: DoubtStatus;
+  draft?: string | null;
+  draft_error?: string | null;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+  last_body: string | null;
+  last_from_staff: boolean | null;
+}
+
+export interface DoubtThread {
+  id: number;
+  userid: string;
+  student: string;
+  cohort: string;
+  pool: string;
+  note_id: number | null;
+  note_title: string | null;
+  subject: string;
+  status: DoubtStatus;
+  draft: string | null;
+  draft_error: string | null;
+  created_at: string;
+  updated_at: string;
+  messages: DoubtMessage[];
+}
+
+export type JobKind = 'job' | 'internship';
+export type JobMode = 'onsite' | 'hybrid' | 'remote';
+export type ApplicationStatus = 'applied' | 'shortlisted' | 'interview' | 'offered' | 'placed' | 'rejected';
+
+export interface StudentProfile {
+  userid: string;
+  headline: string;
+  skills: string;
+  experience: string;
+  resume_url: string;
+  github_url: string;
+  linkedin_url: string;
+  open_to_work: boolean;
+  updated_at: string | null;
+}
+
+export interface StudentProfileInput {
+  headline: string;
+  skills: string;
+  experience: string;
+  resumeUrl: string;
+  githubUrl: string;
+  linkedinUrl: string;
+  openToWork: boolean;
+}
+
+export interface PlacementJob {
+  id: number;
+  title: string;
+  company: string;
+  location: string;
+  kind: JobKind;
+  mode: JobMode;
+  ctc: string;
+  skills: string;
+  description: string;
+  apply_by: string | null;
+  cohorts?: string[];
+  active?: boolean;
+  created_by?: string;
+  created_at: string;
+}
+
+export interface PlacementJobInput {
+  title: string;
+  company: string;
+  location: string;
+  kind: JobKind;
+  mode: JobMode;
+  ctc: string;
+  skills: string;
+  description: string;
+  applyBy: string | null;
+  cohorts: string[];
+  active: boolean;
+}
+
+export interface AdminPlacementApplication {
+  id: number;
+  job_id: number;
+  userid: string;
+  student: string;
+  cohort: string;
+  note: string;
+  status: ApplicationStatus;
+  admin_note: string;
+  created_at: string;
+  updated_at: string;
+  headline: string | null;
+  profile_skills: string | null;
+  resume_url: string | null;
+  github_url: string | null;
+  linkedin_url: string | null;
+}
+
+export interface StudentPlacementApplication {
+  id: number;
+  job_id: number;
+  title: string;
+  company: string;
+  kind: JobKind;
+  location: string;
+  ctc: string;
+  note: string;
+  status: ApplicationStatus;
+  admin_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BookingStatus = 'requested' | 'confirmed' | 'cancelled' | 'completed';
+export type BookingResult = 'pending' | 'pass' | 'fail' | 'noshow';
+
+export interface ExamSlot {
+  id: number;
+  exam_code: string;
+  title: string;
+  starts_at: string;
+  minutes: number;
+  seats: number;
+  room: string;
+  note: string;
+  active?: boolean;
+  booked?: number;
+  seats_left?: number;
+  created_at?: string;
+}
+
+export interface ExamSlotInput {
+  examCode: string;
+  title: string;
+  startsAt: string;
+  minutes: number;
+  seats: number;
+  room: string;
+  note: string;
+  active: boolean;
+}
+
+export interface AdminExamBooking {
+  id: number;
+  slot_id: number;
+  exam_code: string;
+  slot_title: string;
+  starts_at: string;
+  userid: string;
+  student: string;
+  cohort: string;
+  redhat_id: string;
+  status: BookingStatus;
+  result: BookingResult;
+  score: number | null;
+  admin_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudentExamBooking {
+  id: number;
+  slot_id: number;
+  exam_code: string;
+  title: string;
+  starts_at: string;
+  minutes: number;
+  room: string;
+  redhat_id: string;
+  status: BookingStatus;
+  result: BookingResult;
+  score: number | null;
+  admin_note: string;
+  created_at: string;
+}
+
+export interface CorporateClient {
+  id: number;
+  company: string;
+  contact_name: string;
+  email: string;
+  phone: string;
+  cohorts: string[];
+  portal_code: string;
+  portal_enabled: boolean;
+  note: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CorporateClientInput {
+  company: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  cohorts: string[];
+  portalEnabled: boolean;
+  note: string;
+}
+
+export interface CorporateReport {
+  company: string;
+  contactName: string;
+  generatedAt: string;
+  institute: Institute;
+  batches: {
+    cohort: string;
+    sessionsHeld: number;
+    sessionsScheduled: number;
+    courseName: string | null;
+    syllabusCovered: number;
+    syllabusTotal: number;
+    syllabusPercent: number | null;
+  }[];
+  learners: {
+    username: string;
+    name: string;
+    cohort: string;
+    attendance: AttendanceSummary;
+    labHours: number;
+    examRuns: number;
+    bestScore: number | null;
+    maxScore: number | null;
+    certificates: { code: string; course: string; issued_on: string }[];
+  }[];
+}
+
+export interface BatchClasses {
+  sessions: ClassSession[];
+  attendance: Record<string, AttendanceSummary>;
+  roster: { userid: string; name: string }[];
+  syllabus?: BatchSyllabus | null;
+  surveys?: CohortSurvey[];
+  courses?: { id: number; name: string }[];
+  alerts?: ClassAlerts;
+}
+
+export interface Certificate {
+  id: number;
+  code: string;
+  userid: string;
+  student: string;
+  course: string;
+  cohort: string;
+  issued_on: string;
+  remark: string;
+  issued_by: string;
+  created_at: string;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+}
+
+export interface PublicCertificate {
+  code: string;
+  student: string;
+  course: string;
+  cohort: string;
+  issued_on: string;
+  remark: string;
+  revoked: boolean;
+  institute: Institute;
+}
+
+export interface MyCourse {
+  cohorts: string[];
+  institute: Institute;
+  today: string;
+  upcoming: Pick<ClassSession, 'id' | 'cohort' | 'topic' | 'starts_at' | 'minutes' | 'mode' | 'link' | 'cancelled'>[];
+  history: { id: number; cohort: string; topic: string; starts_at: string; mode: 'online' | 'offline'; status: AttendanceMark | null }[];
+  attendance: AttendanceSummary;
+  fees: {
+    id: number;
+    course: string;
+    batch: string;
+    fee: number;
+    status: EnrolmentStatus;
+    plan: Instalment[];
+    paid: number;
+    balance: number;
+    overdue: number;
+    next: Instalment | null;
+    payments: { id: number; amount: number; method: PaymentMethod; paid_on: string }[];
+  }[];
+  certificates: { code: string; course: string; cohort: string; issued_on: string; remark: string }[];
+  syllabi: BatchSyllabus[];
+  surveys: StudentSurvey[];
+  doubts: DoubtItem[];
+  placements: {
+    profile: StudentProfile | null;
+    jobs: PlacementJob[];
+    applications: StudentPlacementApplication[];
+  };
+  examCentre: {
+    slots: ExamSlot[];
+    bookings: StudentExamBooking[];
+  };
 }

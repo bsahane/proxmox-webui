@@ -25,6 +25,7 @@ const FILTERS = [
   { prefix: 'whatsapp.', label: 'WhatsApp' },
   { prefix: 'desk.', label: 'Desk' },
   { prefix: 'job.', label: 'Jobs' },
+  { prefix: 'fee.', label: 'Fees' },
   { prefix: 'settings.', label: 'Settings' },
 ];
 
@@ -66,6 +67,14 @@ const ACTIONS: Record<string, string> = {
   'desk.auto': 'AI replied by itself',
   'desk.handover': 'Let AI answer a desk chat again',
   'desk.delete': 'Deleted a desk chat',
+  'owner.change': 'Changed who sees fees',
+  'fee.course': 'Saved a course',
+  'fee.course.delete': 'Deleted a course',
+  'fee.enrol': 'Enrolled a student',
+  'fee.change': 'Changed an enrolment',
+  'fee.payment': 'Recorded a payment',
+  'fee.void': 'Cancelled a payment',
+  'fee.reminder': 'Sent fee reminders',
   'cohort.create': 'Created a cohort',
   'cohort.delete': 'Deleted a cohort',
   'blueprint.create': 'Created a blueprint',

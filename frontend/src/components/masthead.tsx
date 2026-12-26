@@ -43,6 +43,11 @@ export function Masthead({ children }: { children?: ReactNode }) {
             </span>
             <ExamClock />
           </NavLink>
+          {!admin.data && (
+            <NavLink to="/course" className={tab}>
+              Course
+            </NavLink>
+          )}
           {admin.data && (
             <NavLink to="/admin" className={tab}>
               Admin

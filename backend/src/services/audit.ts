@@ -19,15 +19,15 @@ export interface AuditRow {
   detail: Record<string, unknown> | null;
 }
 
-/** Newest first. `action` matches as a prefix (`lab.` or `lab.assign`), `actor` exactly. */
+/** Newest first, without fee entries unless `fees` is set (owners only). `action` matches as a prefix (`lab.` or `lab.assign`), `actor` exactly. */
 // ponytail: newest `limit` rows only; add `before=<id>` paging when someone needs older history.
-export async function listAudit(f: { limit: number; actor?: string; action?: string }): Promise<AuditRow[]> {
+export async function listAudit(f: { limit: number; actor?: string; action?: string; fees: boolean }): Promise<AuditRow[]> {
   const like = f.action ? `${f.action.replace(/[\\%_]/g, '\\$&')}%` : null;
   return (
     await query(
-      `SELECT * FROM audit_log WHERE ($1::text IS NULL OR actor = $1) AND ($2::text IS NULL OR action LIKE $2)
+      `SELECT * FROM audit_log WHERE ($1::text IS NULL OR actor = $1) AND ($2::text IS NULL OR action LIKE $2) AND ($4::boolean OR action NOT LIKE 'fee.%')
        ORDER BY id DESC LIMIT $3`,
-      [f.actor || null, like, f.limit],
+      [f.actor || null, like, f.limit, f.fees],
     )
   ).rows;
 }

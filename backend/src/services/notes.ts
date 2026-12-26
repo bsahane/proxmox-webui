@@ -1,4 +1,5 @@
 import { getClient, query } from '../database/index.js';
+import { parseChecks } from './grading.js';
 
 /**
  * Course notes and question papers in Markdown. A document belongs to a course (blueprint); who sees it is decided
@@ -14,6 +15,7 @@ export interface NoteInput {
   body: string;
   everyone: boolean;
   labIds: number[];
+  checks?: string | null;
 }
 
 export const MAX_NOTE_BYTES = 512 * 1024;
@@ -34,7 +36,19 @@ export function readNote(raw: any): NoteInput | { error: string } {
   // Access must be stated, never assumed: a missing flag must not publish a question paper.
   if (typeof raw.everyone !== 'boolean') return { error: 'Choose who can see it.' };
   if (!Array.isArray(labIds) || labIds.length > 5000 || !labIds.every(isId)) return { error: 'The list of students isn’t valid.' };
-  return { blueprintId: raw.blueprintId, kind: raw.kind, title, body, everyone: raw.everyone, labIds: raw.everyone ? [] : [...new Set<number>(labIds)] };
+  const base: NoteInput = { blueprintId: raw.blueprintId, kind: raw.kind, title, body, everyone: raw.everyone, labIds: raw.everyone ? [] : [...new Set<number>(labIds)] };
+  if (raw.checks !== undefined) {
+    if (raw.checks !== null && typeof raw.checks !== 'string') return { error: 'Checks must be plain text.' };
+    const rawChecks = raw.kind === 'paper' && typeof raw.checks === 'string' ? raw.checks.trim() : '';
+    if (rawChecks.includes('\0')) return { error: 'Checks must be plain text.' };
+    if (Buffer.byteLength(rawChecks) > MAX_NOTE_BYTES) return { error: `Keep check scripts under ${MAX_NOTE_BYTES / 1024} KB.` };
+    if (rawChecks) {
+      const parsed = parseChecks(rawChecks);
+      if ('error' in parsed) return { error: `Checks line ${parsed.line}: ${parsed.error}` };
+    }
+    base.checks = rawChecks || null;
+  }
+  return base;
 }
 
 /** Admin list, without the text. */
@@ -42,6 +56,7 @@ export async function listNotes() {
   return (
     await query(
       `SELECT n.id, n.blueprint_id, n.kind, n.title, n.everyone, n.updated_at, n.updated_by,
+              (n.checks IS NOT NULL AND length(trim(n.checks)) > 0) AS gradable,
               COALESCE(array_agg(nl.lab_id) FILTER (WHERE nl.lab_id IS NOT NULL), '{}') AS lab_ids
        FROM notes n LEFT JOIN note_labs nl ON nl.note_id = n.id
        GROUP BY n.id ORDER BY n.kind DESC, n.title, n.id`,
@@ -53,19 +68,35 @@ export async function noteBody(id: number): Promise<string | null> {
   return (await query('SELECT body FROM notes WHERE id = $1', [id])).rows[0]?.body ?? null;
 }
 
+/** Admin detail: Markdown body plus optional auto-grading checks (never exposed on student routes). */
+export async function noteDetail(id: number): Promise<{ body: string; checks: string } | null> {
+  const row = (await query('SELECT body, checks FROM notes WHERE id = $1', [id])).rows[0];
+  return row ? { body: row.body, checks: row.checks ?? '' } : null;
+}
+
 /** Create (id null) or replace a note with its access list, atomically. Null when the note is gone. */
 export async function saveNote(id: number | null, n: NoteInput, actor: string): Promise<number | null> {
   const client = await getClient();
   try {
     await client.query('BEGIN');
-    const values = [n.blueprintId, n.kind, n.title, n.body, n.everyone, actor];
-    const saved = await client.query(
+    const checksVal = n.kind === 'paper' ? (n.checks ?? null) : null;
+    const saved =
       id === null
-        ? 'INSERT INTO notes (blueprint_id, kind, title, body, everyone, updated_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id'
-        : `UPDATE notes SET blueprint_id = $1, kind = $2, title = $3, body = $4, everyone = $5, updated_by = $6, updated_at = NOW()
-           WHERE id = $7 RETURNING id`,
-      id === null ? values : [...values, id],
-    );
+        ? await client.query(
+            'INSERT INTO notes (blueprint_id, kind, title, body, everyone, updated_by, checks) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
+            [n.blueprintId, n.kind, n.title, n.body, n.everyone, actor, checksVal],
+          )
+        : n.checks !== undefined
+          ? await client.query(
+              `UPDATE notes SET blueprint_id = $1, kind = $2, title = $3, body = $4, everyone = $5, updated_by = $6, checks = $7, updated_at = NOW()
+               WHERE id = $8 RETURNING id`,
+              [n.blueprintId, n.kind, n.title, n.body, n.everyone, actor, checksVal, id],
+            )
+          : await client.query(
+              `UPDATE notes SET blueprint_id = $1, kind = $2, title = $3, body = $4, everyone = $5, updated_by = $6, updated_at = NOW()
+               WHERE id = $7 RETURNING id`,
+              [n.blueprintId, n.kind, n.title, n.body, n.everyone, actor, id],
+            );
     const noteId: number | undefined = saved.rows[0]?.id;
     if (noteId !== undefined) {
       await client.query('DELETE FROM note_labs WHERE note_id = $1', [noteId]);
@@ -97,11 +128,13 @@ const VISIBLE = `
   LEFT JOIN note_labs nl ON nl.note_id = n.id AND nl.lab_id = l.id
   WHERE (n.everyone OR nl.lab_id IS NOT NULL) AND ($1::text IS NULL OR l.username = $1)`;
 
-/** What one student may read, with the lab pools each note is shown on. A null username (admins) covers every lab. */
+/** What one student may read, with the lab pools each note is shown on. Never includes `n.checks`. */
 export async function visibleNotes(username: string | null) {
   return (
     await query(
-      `SELECT n.id, n.kind, n.title, n.updated_at, b.name AS course, array_agg(l.pool ORDER BY l.pool) AS pools
+      `SELECT n.id, n.kind, n.title, n.updated_at, b.name AS course,
+              (n.checks IS NOT NULL AND length(trim(n.checks)) > 0) AS gradable,
+              array_agg(l.pool ORDER BY l.pool) AS pools
        ${VISIBLE} GROUP BY n.id, b.name ORDER BY b.name, n.kind DESC, n.title, n.id`,
       [username],
     )

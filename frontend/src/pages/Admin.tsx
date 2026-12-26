@@ -6,19 +6,20 @@ import { Check, ChevronRight, ChevronsUpDown, Copy, Eye, EyeOff, ExternalLink, L
 import { Masthead } from '@/components/masthead';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading, Section } from '@/components/ui/feedback';
-import { ADMIN_NAV } from '@/lib/admin-nav';
+import { ADMIN_NAV, useAdminNav } from '@/lib/admin-nav';
 import { useIsAdmin } from '@/lib/lab';
 import { pushToast, usePageTitle } from '@/lib/ui-store';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
 import { cn, copyText } from '@/lib/utils';
-import type { AdminSettings as Settings } from '@/types/proxmox';
+import type { AdminSettings as Settings, Institute } from '@/types/proxmox';
 
 /** The admin area: Masthead, grouped sections down the side (a menu on small screens), and the open page. Only Proxmox admins get in. */
 export default function AdminLayout() {
   const admin = useIsAdmin();
   const location = useLocation();
   const waiting = useWaiting(admin.data === true);
+  const nav = useAdminNav(admin.data === true);
   const pages = ADMIN_NAV.flatMap((g) => g.pages);
   // /admin is a prefix of everything, so the longest match wins.
   const current = pages.filter((p) => location.pathname === p.to || location.pathname.startsWith(`${p.to}/`)).pop() ?? pages[0];
@@ -31,7 +32,7 @@ export default function AdminLayout() {
       <Masthead />
       <main className="mx-auto max-w-7xl items-start gap-10 px-4 pb-16 pt-5 sm:px-6 lg:grid lg:grid-cols-[11.5rem_minmax(0,1fr)] lg:pt-8">
         <nav className="sticky top-[4.5rem] hidden max-h-[calc(100vh-5.5rem)] space-y-5 overflow-y-auto lg:block" aria-label="Admin">
-          {ADMIN_NAV.map(({ group, pages }) => (
+          {nav.map(({ group, pages }) => (
             <div key={group ?? 'top'}>
               {group && <p className="mb-1 px-2.5 text-xs text-ink-2">{group}</p>}
               <ul className="space-y-0.5">
@@ -77,7 +78,7 @@ export default function AdminLayout() {
                 sideOffset={6}
                 className="menu-pop z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto rounded-md border border-line bg-surface p-1 text-ink shadow-pop animate-pop"
               >
-                {ADMIN_NAV.map(({ group, pages }) => (
+                {nav.map(({ group, pages }) => (
                   <Menu.Group key={group ?? 'top'}>
                     {group && <Menu.Label className="px-2.5 pb-1 pt-2.5 text-xs text-ink-2">{group}</Menu.Label>}
                     {pages.map((p) => (
@@ -101,6 +102,7 @@ export default function AdminLayout() {
           </Menu.Root>
 
           <h1 className="text-2xl font-semibold tracking-tight">{current.label}</h1>
+          {admin.isError && <Alert>Couldn’t check your account with Proxmox, so this page can’t open. Make sure the Proxmox server is running, then reload.</Alert>}
           {admin.data && (
             // Keyed by the query, so a search from quick jump lands even when that page is already open.
             <Suspense key={location.search} fallback={<Loading>Loading…</Loading>}>
@@ -117,9 +119,19 @@ export default function AdminLayout() {
 function useWaiting(enabled: boolean): Record<string, number> {
   const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => proxmoxApi.jobs(), enabled, refetchInterval: 15_000 });
   const desk = useQuery({ queryKey: ['desk'], queryFn: () => proxmoxApi.desk(), enabled, refetchInterval: 30_000 });
+  const enquiries = useQuery({ queryKey: ['enquiries'], queryFn: () => proxmoxApi.enquiries(), enabled, refetchInterval: 60_000 });
+  const doubts = useQuery({ queryKey: ['admin-doubts'], queryFn: () => proxmoxApi.adminDoubts(), enabled, refetchInterval: 30_000 });
+  const centre = useQuery({ queryKey: ['admin-exam-centre'], queryFn: () => proxmoxApi.adminExamCentre(), enabled, refetchInterval: 60_000 });
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  const openEnq = (enquiries.data ?? []).filter(
+    (e) => e.status === 'new' || (['new', 'contacted', 'demo'].includes(e.status) && e.follow_up !== null && e.follow_up <= today),
+  ).length;
   return {
     '/admin/jobs': jobs.data?.filter((j) => j.status === 'waiting_for_admin').length ?? 0,
     '/admin/desk': desk.data?.chats.filter((c) => c.waiting).length ?? 0,
+    '/admin/enquiries': openEnq,
+    '/admin/doubts': doubts.data?.filter((d) => d.status === 'open').length ?? 0,
+    '/admin/exams': centre.data?.bookings.filter((b) => b.status === 'requested').length ?? 0,
   };
 }
 
@@ -147,6 +159,7 @@ export function AdminSettings() {
           <TokenSection s={settings.data} />
           <DefaultPointsSection s={settings.data} />
           <SnapshotSection s={settings.data} />
+          <InstituteSection />
         </div>
       )}
     </>
@@ -382,6 +395,73 @@ function SnapshotSection({ s }: { s: Settings }) {
         </Button>
       </form>
     </Section>
+  );
+}
+
+/* ── Host form (also the first-run setup on the sign-in page) ───────────── */
+
+function InstituteSection() {
+  const current = useQuery({ queryKey: ['institute'], queryFn: () => proxmoxApi.institute() });
+  return (
+    <Section
+      title="Institute"
+      current={current.data?.name || 'Not set'}
+      help="Heads the public course page and every certificate. The signatory is printed under the signature line."
+    >
+      {current.isError ? <Alert>{explain(current.error)}</Alert> : !current.data ? <Loading>Loading…</Loading> : <InstituteForm initial={current.data} />}
+    </Section>
+  );
+}
+
+function InstituteForm({ initial }: { initial: Institute }) {
+  const [f, setF] = useState(initial);
+  const qc = useQueryClient();
+  const save = useMutation({
+    mutationFn: () => proxmoxApi.saveInstitute(f),
+    onSuccess: (data) => {
+      qc.setQueryData(['institute'], data);
+      qc.invalidateQueries({ queryKey: ['public-courses'] });
+    },
+  });
+  const fields: { key: keyof Institute; label: string; placeholder: string; wide?: boolean }[] = [
+    { key: 'name', label: 'Name', placeholder: 'Skynet Linux Training Institute' },
+    { key: 'signatory', label: 'Signatory', placeholder: 'Kishor Ahire, Director' },
+    { key: 'tagline', label: 'Tagline on the course page', placeholder: 'Red Hat, AWS and DevOps training with real lab machines', wide: true },
+    { key: 'phone', label: 'Phone', placeholder: '+91 98816 99810' },
+    { key: 'address', label: 'Address', placeholder: 'Gangapur Rd, Nashik 422013' },
+  ];
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        {fields.map((x) => (
+          <div key={x.key} className={cn(x.wide && 'sm:col-span-2')}>
+            <label htmlFor={`inst-${x.key}`} className="field-label">
+              {x.label}
+            </label>
+            <input id={`inst-${x.key}`} className="field" placeholder={x.placeholder} value={f[x.key]} required={x.key === 'name'} onChange={(e) => setF({ ...f, [x.key]: e.target.value })} />
+          </div>
+        ))}
+      </div>
+      {save.isError ? (
+        <Alert>{explain(save.error)}</Alert>
+      ) : (
+        save.isSuccess && (
+          <p role="status" className="flex items-center gap-1.5 text-sm text-ok">
+            <Check className="h-4 w-4" /> Saved
+          </p>
+        )
+      )}
+      <Button type="submit" variant="primary" disabled={save.isPending || !f.name.trim()}>
+        {save.isPending && <Loader2 className="animate-spin" />}
+        Save
+      </Button>
+    </form>
   );
 }
 

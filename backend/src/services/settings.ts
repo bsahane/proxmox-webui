@@ -84,6 +84,8 @@ export interface Settings {
   labSnapshot: string;
   defaultHoursPerVm: number;
   autoscale: AutoscaleSettings;
+  owners: string[]; // who may see courses and fees; empty until somebody claims it
+  feeReminder: string; // the owner's wording from last time; empty = the standard text
   openwaUrl: string; // empty = WhatsApp off
   openwaKeyEnc: string; // encryptSecret(); never sent to a browser
   waNumbers: Record<string, NumberUse>; // by OpenWA session id
@@ -91,7 +93,33 @@ export interface Settings {
   study: StudyHelp;
   aiProvider: ProviderId; // the one in use
   ai: Partial<Record<ProviderId, { keyEnc: string; model: string; url: string; models?: ModelByType }>>; // keyEnc: encryptSecret()
+  institute: Institute; // shown on the public course page and on certificates
+  classAlerts: ClassAlerts; // automatic WhatsApp class reminders and absence check-ins
 }
+
+/** Automatic WhatsApp alerts for scheduled classes and absences, sent through the existing outbox. */
+export interface ClassAlerts {
+  enabled: boolean;
+  numberId: string; // OpenWA session id to send from
+  remindMinutesBefore: number; // 0 = off, else 15..1440
+  absenceAlert: boolean; // send a check-in when an instructor marks a student absent
+}
+export const DEFAULT_CLASS_ALERTS: ClassAlerts = {
+  enabled: false,
+  numberId: '',
+  remindMinutesBefore: 60,
+  absenceAlert: true,
+};
+
+/** The school's own details. Empty fields are simply left out where they would show. */
+export interface Institute {
+  name: string;
+  tagline: string;
+  phone: string;
+  address: string;
+  signatory: string; // who signs certificates, e.g. "Kishor Ahire, Director"
+}
+export const EMPTY_INSTITUTE: Institute = { name: '', tagline: '', phone: '', address: '', signatory: '' };
 
 // Env values are only the starting point; once an admin saves, the database row wins.
 let current: Settings = {
@@ -101,6 +129,8 @@ let current: Settings = {
   labSnapshot: config.labSnapshot,
   defaultHoursPerVm: DEFAULT_HOURS_PER_VM,
   autoscale: { ...DEFAULT_AUTOSCALE },
+  owners: [],
+  feeReminder: '',
   openwaUrl: config.openwa.url,
   openwaKeyEnc: encryptSecret(config.openwa.apiKey),
   waNumbers: {},
@@ -108,9 +138,14 @@ let current: Settings = {
   study: { mode: 'off', rules: '' },
   aiProvider: 'anthropic',
   ai: {},
+  institute: { ...EMPTY_INSTITUTE },
+  classAlerts: { ...DEFAULT_CLASS_ALERTS },
 };
 
 export const settings = (): Settings => current;
+
+/** Owners are the only ones who see courses, fees and fee reminders. */
+export const isOwner = (userid: string): boolean => current.owners.includes(userid);
 
 /** Keep in-memory primary host/port/token aligned when the primary node changes in proxmox_nodes. */
 export function setInMemoryPrimary(patch: Partial<Pick<Settings, 'host' | 'port' | 'apiToken'>>): void {
@@ -130,6 +165,8 @@ export async function loadSettings(): Promise<void> {
       ...val,
       defaultHoursPerVm: hours >= 1 && hours <= 10_000 ? hours : DEFAULT_HOURS_PER_VM,
       autoscale: normalizeAutoscale(val.autoscale),
+      institute: { ...EMPTY_INSTITUTE, ...val.institute },
+      classAlerts: { ...DEFAULT_CLASS_ALERTS, ...val.classAlerts },
     };
   }
 }

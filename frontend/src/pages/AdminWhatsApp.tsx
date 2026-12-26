@@ -384,6 +384,7 @@ function BroadcastRow({ b, state }: { b: WhatsAppBroadcast; state: WhatsAppState
             <span className={cn('block whitespace-pre-line [overflow-wrap:anywhere] group-hover:text-ink', !open && 'line-clamp-2')}>{b.body}</span>
             <span className="mt-1 block text-xs text-ink-2">
               From {b.session_name}, {new Date(b.created_at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}, by {b.created_by}
+              {b.fees && '. Fee reminder, visible to owners only'}
             </span>
           </span>
         </button>
@@ -398,7 +399,7 @@ function BroadcastRow({ b, state }: { b: WhatsAppBroadcast; state: WhatsAppState
             <Square aria-hidden /> Stop the rest
           </Button>
         )}
-        {queued === 0 && failed > 0 && (
+        {queued === 0 && failed > 0 && !b.fees && (
           <Button size="sm" disabled={act.isPending} onClick={() => act.mutate('retry')}>
             <RotateCw aria-hidden /> Try failed again
           </Button>
@@ -418,12 +419,13 @@ function BroadcastRow({ b, state }: { b: WhatsAppBroadcast; state: WhatsAppState
             <p className="text-ink-2">Loading students…</p>
           ) : (
             <ul className="max-h-72 divide-y divide-line overflow-y-auto rounded-md border border-line">
-              {who.data.map((r) => (
-                <li key={r.userid} className="flex flex-wrap gap-x-4 gap-y-0.5 px-3 py-2">
+              {who.data.map((r, i) => (
+                <li key={i} className="flex flex-wrap gap-x-4 gap-y-0.5 px-3 py-2">
                   <span className="data min-w-0 flex-1 basis-32 truncate">{r.userid.replace(/@pve$/, '')}</span>
                   <span className="data text-ink-2">+{r.phone}</span>
                   <span className={cn('w-16', SEND_STATUS[r.status].tone)}>{SEND_STATUS[r.status].label}</span>
                   {r.error && <span className="basis-full text-xs text-ink-2">{r.error}</span>}
+                  {r.body && <span className="basis-full whitespace-pre-line text-xs text-ink-2">{r.body}</span>}
                 </li>
               ))}
             </ul>

@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { BrandMark } from '@/components/brand-mark';
@@ -238,6 +238,15 @@ export default function Login() {
         </form>
 
         <p className="mt-6 text-center text-sm text-ink-2">RHCSA and RHCE practice environment on Proxmox VE</p>
+        <p className="mt-2 text-center text-sm">
+          <Link to="/courses" className="font-medium text-accent-ink underline underline-offset-2">
+            Not a student yet? See our courses
+          </Link>
+          <span className="text-ink-2" aria-hidden> · </span>
+          <Link to="/verify" className="font-medium text-accent-ink underline underline-offset-2">
+            Check a certificate
+          </Link>
+        </p>
       </div>
     </main>
   );

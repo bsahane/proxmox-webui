@@ -1,0 +1,498 @@
+import { Router, type Request, type Response } from 'express';
+import { requireAdmin, wrap } from '../middleware/admin.js';
+import { query } from '../database/index.js';
+import { audit } from '../services/audit.js';
+import {
+  addSessions, changeEnquiry, changeSession, cohortAttendance, deleteEnquiry, deleteSession, issueCertificate, listCertificates, listEnquiries,
+  listSessions, myCourse, readCertificate, readEnquiryChange, readInstitute, readMarks, readRepeat, readSession, revokeCertificate, saveMarks, sessionDates, sessionMarks,
+} from '../services/academy.js';
+import {
+  applyToPlacement, bookExamSlot, buildCorporateReport, cancelOwnExamBooking, createDoubt, createSurvey, deleteCorporateClient,
+  deleteExamSlot, deletePlacementJob, deleteSurvey, draftDoubtReply, getBatchSyllabus, getDoubtThread, listAdminDoubts,
+  listAdminExamCentre, listAdminPlacements, listCohortSurveys, listCorporateClients, listStudentDoubts, listStudentExamCentre,
+  listStudentPlacements, listStudentSurveys, readClassAlerts, readCorporateClient, readDoubtInput, readExamSlot, readPlacementJob,
+  readStudentProfile, readSurveyInput, readSurveyResponse, replyToDoubt, rotateCorporateCode, saveCorporateClient, saveExamSlot,
+  savePlacementJob, saveStudentProfile, sendAbsenceAlertsForSession, setBatchCourse, setDoubtStatus, submitSurveyResponse,
+  toggleSurvey, toggleSyllabusItem, updateExamBooking, updatePlacementApplication,
+} from '../services/institute.js';
+import { saveSettings, settings } from '../services/settings.js';
+import { asAdmin, authCookie, verifyTicketIdentity } from '../services/proxmox.js';
+import { COHORT_PREFIX, COHORT_RE, USERID_RE, groupList, listStudents } from '../services/students.js';
+
+const bad = (res: Response, message: string, status = 400) => void res.status(status).json({ message });
+const idOf = (raw: string) => (/^[1-9]\d{0,8}$/.test(raw) ? Number(raw) : 0); // 0 matches no row
+const studentsOf = (res: Response) => listStudents(asAdmin(res.locals as { ticket: string; csrf: string }));
+
+/** Enquiries, timetables, attendance, syllabus, feedback, doubts, placements, exam centre, corporate and certificates. */
+export const academyRouter = Router();
+academyRouter.use(requireAdmin);
+
+/* Institute details and automatic WhatsApp class alerts */
+
+academyRouter.get('/institute', (_req, res) => {
+  res.json(settings().institute);
+});
+
+academyRouter.put('/institute', wrap(async (req, res) => {
+  const i = readInstitute(req.body);
+  if ('error' in i) return bad(res, i.error);
+  await saveSettings({ institute: i });
+  await audit(res.locals.admin, 'settings.institute', i.name);
+  res.json(i);
+}));
+
+academyRouter.get('/class-alerts', (_req, res) => {
+  res.json(settings().classAlerts);
+});
+
+academyRouter.put('/class-alerts', wrap(async (req, res) => {
+  const a = readClassAlerts(req.body);
+  if ('error' in a) return bad(res, a.error);
+  await saveSettings({ classAlerts: a });
+  await audit(res.locals.admin, 'settings.class_alerts', null, a);
+  res.json(a);
+}));
+
+/* Enquiries */
+
+academyRouter.get('/enquiries', wrap(async (_req, res) => {
+  res.json(await listEnquiries());
+}));
+
+academyRouter.patch('/enquiries/:id', wrap(async (req, res) => {
+  const c = readEnquiryChange(req.body);
+  if ('error' in c) return bad(res, c.error);
+  const name = await changeEnquiry(idOf(req.params.id), c, res.locals.admin);
+  if (!name) return bad(res, 'That enquiry was deleted. Reload the page.', 404);
+  await audit(res.locals.admin, 'enquiry.change', name, { id: idOf(req.params.id), status: c.status });
+  res.status(204).end();
+}));
+
+academyRouter.delete('/enquiries/:id', wrap(async (req, res) => {
+  const name = await deleteEnquiry(idOf(req.params.id));
+  if (!name) return bad(res, 'That enquiry was already deleted.', 404);
+  await audit(res.locals.admin, 'enquiry.delete', name, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+/* Timetable, attendance, syllabus progress and module feedback */
+
+academyRouter.get('/classes', wrap(async (req, res) => {
+  const cohort = String(req.query.cohort ?? '');
+  if (!COHORT_RE.test(cohort)) return bad(res, 'Pick a batch.');
+  const [sessions, attendance, syllabus, surveys, courses, students] = await Promise.all([
+    listSessions(cohort),
+    cohortAttendance(cohort),
+    getBatchSyllabus(cohort),
+    listCohortSurveys(cohort),
+    query('SELECT id, name FROM courses WHERE active ORDER BY name'),
+    studentsOf(res),
+  ]);
+  const roster = students.filter((s) => s.cohort === cohort).map((s) => ({ userid: s.userid, name: `${s.firstname} ${s.lastname}`.trim() || s.username }));
+  res.json({ sessions, attendance, roster, syllabus, surveys, courses: courses.rows, alerts: settings().classAlerts });
+}));
+
+academyRouter.post('/classes', wrap(async (req, res) => {
+  const s = readSession(req.body);
+  if ('error' in s) return bad(res, s.error);
+  const r = readRepeat(req.body);
+  if ('error' in r) return bad(res, r.error);
+  const added = await addSessions(s, sessionDates(s.startsAt, r.repeat, r.count), res.locals.admin);
+  await audit(res.locals.admin, 'class.add', s.cohort, { topic: s.topic, count: added });
+  res.status(201).json({ added });
+}));
+
+academyRouter.put('/classes/:id', wrap(async (req, res) => {
+  const s = readSession(req.body);
+  if ('error' in s) return bad(res, s.error);
+  if (!(await changeSession(idOf(req.params.id), s, req.body.cancelled === true))) return bad(res, 'That class was deleted. Reload the page.', 404);
+  await audit(res.locals.admin, req.body.cancelled === true ? 'class.cancel' : 'class.change', s.cohort, { id: idOf(req.params.id), topic: s.topic });
+  res.status(204).end();
+}));
+
+academyRouter.delete('/classes/:id', wrap(async (req, res) => {
+  const topic = await deleteSession(idOf(req.params.id));
+  if (!topic) return bad(res, 'That class was already deleted.', 404);
+  await audit(res.locals.admin, 'class.delete', topic, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+academyRouter.get('/classes/:id/marks', wrap(async (req, res) => {
+  res.json(await sessionMarks(idOf(req.params.id)));
+}));
+
+academyRouter.put('/classes/:id/marks', wrap(async (req, res) => {
+  const marks = readMarks(req.body?.marks);
+  if ('error' in marks) return bad(res, marks.error);
+  const sessionId = idOf(req.params.id);
+  if (!(await saveMarks(sessionId, marks, res.locals.admin))) return bad(res, 'That class was cancelled or deleted, so it has no register.', 409);
+  await audit(res.locals.admin, 'class.attendance', null, { id: sessionId, marked: marks.length });
+
+  let alerted = 0;
+  if (settings().classAlerts.enabled && settings().classAlerts.absenceAlert && marks.some((m) => m.status === 'absent')) {
+    const students = await studentsOf(res).catch(() => []);
+    const names = new Map(students.map((s) => [s.userid, `${s.firstname} ${s.lastname}`.trim() || s.username]));
+    alerted = await sendAbsenceAlertsForSession(sessionId, names, res.locals.admin).catch(() => 0);
+  }
+  res.json({ alerted });
+}));
+
+academyRouter.put('/syllabus/:cohort', wrap(async (req, res) => {
+  const cohort = String(req.params.cohort ?? '');
+  if (!COHORT_RE.test(cohort)) return bad(res, 'Pick a valid batch.');
+  const rawCourse = req.body?.courseId ?? null;
+  const courseId = rawCourse === null || rawCourse === '' ? null : idOf(String(rawCourse));
+  if (rawCourse !== null && rawCourse !== '' && courseId === 0) return bad(res, 'Pick a course from the list.');
+  if (!(await setBatchCourse(cohort, courseId, res.locals.admin))) return bad(res, 'That course doesn’t exist.', 404);
+  await audit(res.locals.admin, 'syllabus.course', cohort, { courseId });
+  res.status(204).end();
+}));
+
+academyRouter.post('/syllabus/:cohort/toggle', wrap(async (req, res) => {
+  const cohort = String(req.params.cohort ?? '');
+  if (!COHORT_RE.test(cohort)) return bad(res, 'Pick a valid batch.');
+  const itemKey = typeof req.body?.itemKey === 'string' ? req.body.itemKey.trim() : '';
+  if (!itemKey) return bad(res, 'Pick a syllabus topic.');
+  const out = await toggleSyllabusItem(cohort, itemKey, req.body?.covered === true, res.locals.admin);
+  if ('error' in out) return bad(res, out.error);
+  await audit(res.locals.admin, 'syllabus.progress', cohort, { itemKey, covered: req.body?.covered === true });
+  res.status(204).end();
+}));
+
+academyRouter.post('/surveys', wrap(async (req, res) => {
+  const s = readSurveyInput(req.body);
+  if ('error' in s) return bad(res, s.error);
+  const id = await createSurvey(s, res.locals.admin);
+  await audit(res.locals.admin, 'survey.create', s.cohort, { id, title: s.title });
+  res.status(201).json({ id });
+}));
+
+academyRouter.patch('/surveys/:id', wrap(async (req, res) => {
+  const active = req.body?.active === true;
+  if (!(await toggleSurvey(idOf(req.params.id), active))) return bad(res, 'That survey wasn’t found.', 404);
+  await audit(res.locals.admin, active ? 'survey.open' : 'survey.close', null, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+academyRouter.delete('/surveys/:id', wrap(async (req, res) => {
+  const title = await deleteSurvey(idOf(req.params.id));
+  if (!title) return bad(res, 'That survey was already deleted.', 404);
+  await audit(res.locals.admin, 'survey.delete', title, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+/* Doubts / tickets */
+
+academyRouter.get('/doubts', wrap(async (_req, res) => {
+  res.json(await listAdminDoubts());
+}));
+
+academyRouter.get('/doubts/:id', wrap(async (req, res) => {
+  const thread = await getDoubtThread(idOf(req.params.id), null);
+  if (!thread) return bad(res, 'That doubt wasn’t found.', 404);
+  res.json(thread);
+}));
+
+academyRouter.post('/doubts/:id/reply', wrap(async (req, res) => {
+  const out = await replyToDoubt(idOf(req.params.id), { userid: null, author: res.locals.admin, fromStaff: true }, req.body?.body);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'doubt.reply', out.student, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+academyRouter.post('/doubts/:id/draft', wrap(async (req, res) => {
+  const out = await draftDoubtReply(idOf(req.params.id));
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'doubt.draft', null, { id: idOf(req.params.id) });
+  res.json(out);
+}));
+
+academyRouter.patch('/doubts/:id', wrap(async (req, res) => {
+  if (!(await setDoubtStatus(idOf(req.params.id), null, req.body?.status))) return bad(res, 'Choose open or resolved.', 400);
+  await audit(res.locals.admin, 'doubt.status', null, { id: idOf(req.params.id), status: req.body?.status });
+  res.status(204).end();
+}));
+
+/* Placements & internships */
+
+academyRouter.get('/placements', wrap(async (_req, res) => {
+  res.json(await listAdminPlacements());
+}));
+
+const putPlacementJob = wrap(async (req, res) => {
+  const j = readPlacementJob(req.body);
+  if ('error' in j) return bad(res, j.error);
+  const id = await savePlacementJob(req.params.id === undefined ? null : idOf(req.params.id), j, res.locals.admin);
+  if (id === null) return bad(res, 'That opening wasn’t found.', 404);
+  await audit(res.locals.admin, 'placement.job', `${j.company}: ${j.title}`, { id });
+  res.json({ id });
+});
+academyRouter.post('/placements/jobs', putPlacementJob);
+academyRouter.put('/placements/jobs/:id', putPlacementJob);
+
+academyRouter.delete('/placements/jobs/:id', wrap(async (req, res) => {
+  const title = await deletePlacementJob(idOf(req.params.id));
+  if (!title) return bad(res, 'That opening was already deleted.', 404);
+  await audit(res.locals.admin, 'placement.job.delete', title, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+academyRouter.patch('/placements/applications/:id', wrap(async (req, res) => {
+  const out = await updatePlacementApplication(idOf(req.params.id), req.body);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'placement.application', out.student, { id: idOf(req.params.id), status: out.status });
+  res.status(204).end();
+}));
+
+/* Red Hat exam centre */
+
+academyRouter.get('/exam-centre', wrap(async (_req, res) => {
+  res.json(await listAdminExamCentre());
+}));
+
+const putExamSlot = wrap(async (req, res) => {
+  const s = readExamSlot(req.body);
+  if ('error' in s) return bad(res, s.error);
+  const id = await saveExamSlot(req.params.id === undefined ? null : idOf(req.params.id), s, res.locals.admin);
+  if (id === null) return bad(res, 'That exam slot wasn’t found.', 404);
+  await audit(res.locals.admin, 'exam_centre.slot', s.examCode, { id, startsAt: s.startsAt.toISOString() });
+  res.json({ id });
+});
+academyRouter.post('/exam-centre/slots', putExamSlot);
+academyRouter.put('/exam-centre/slots/:id', putExamSlot);
+
+academyRouter.delete('/exam-centre/slots/:id', wrap(async (req, res) => {
+  try {
+    const code = await deleteExamSlot(idOf(req.params.id));
+    if (!code) return bad(res, 'That exam slot was already deleted.', 404);
+    await audit(res.locals.admin, 'exam_centre.slot.delete', code, { id: idOf(req.params.id) });
+    res.status(204).end();
+  } catch (e) {
+    if ((e as { code?: string }).code !== '23503') throw e;
+    bad(res, 'Students have booked this slot. Close it to new bookings instead.', 409);
+  }
+}));
+
+academyRouter.patch('/exam-centre/bookings/:id', wrap(async (req, res) => {
+  const out = await updateExamBooking(idOf(req.params.id), req.body);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'exam_centre.booking', out.student, { id: idOf(req.params.id), status: out.status });
+  res.status(204).end();
+}));
+
+/* Corporate batches and HR training reports */
+
+academyRouter.get('/corporate', wrap(async (_req, res) => {
+  res.json(await listCorporateClients());
+}));
+
+const putCorporate = wrap(async (req, res) => {
+  const c = readCorporateClient(req.body);
+  if ('error' in c) return bad(res, c.error);
+  const out = await saveCorporateClient(req.params.id === undefined ? null : idOf(req.params.id), c, res.locals.admin);
+  if (!out) return bad(res, 'That corporate client wasn’t found.', 404);
+  await audit(res.locals.admin, 'corporate.save', c.company, { id: out.id, cohorts: c.cohorts });
+  res.json(out);
+});
+academyRouter.post('/corporate', putCorporate);
+academyRouter.put('/corporate/:id', putCorporate);
+
+academyRouter.post('/corporate/:id/rotate-code', wrap(async (req, res) => {
+  const code = await rotateCorporateCode(idOf(req.params.id));
+  if (!code) return bad(res, 'That corporate client wasn’t found.', 404);
+  await audit(res.locals.admin, 'corporate.rotate_code', null, { id: idOf(req.params.id) });
+  res.json({ portalCode: code });
+}));
+
+academyRouter.delete('/corporate/:id', wrap(async (req, res) => {
+  const company = await deleteCorporateClient(idOf(req.params.id));
+  if (!company) return bad(res, 'That corporate client was already deleted.', 404);
+  await audit(res.locals.admin, 'corporate.delete', company, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+academyRouter.get('/corporate/:id/report', wrap(async (req, res) => {
+  const row = (await query('SELECT id, company, contact_name, cohorts FROM corporate_clients WHERE id = $1', [idOf(req.params.id)])).rows[0];
+  if (!row) return bad(res, 'That corporate client wasn’t found.', 404);
+  const students = await studentsOf(res);
+  const roster = students.map((s) => ({ userid: s.userid, name: `${s.firstname} ${s.lastname}`.trim() || s.username, cohort: s.cohort }));
+  res.json({ ...(await buildCorporateReport(row, roster)), institute: settings().institute });
+}));
+
+/* Certificates */
+
+/** Course names for the certificate form. Names only, so admins who aren't owners can use it. */
+academyRouter.get('/course-names', wrap(async (_req, res) => {
+  res.json((await query('SELECT name FROM courses WHERE active ORDER BY name')).rows.map((r) => r.name));
+}));
+
+academyRouter.get('/certificates', wrap(async (_req, res) => {
+  res.json(await listCertificates());
+}));
+
+academyRouter.post('/certificates', wrap(async (req, res) => {
+  const c = readCertificate(req.body);
+  if ('error' in c) return bad(res, c.error);
+  const s = (await studentsOf(res)).find((x) => x.userid === c.userid);
+  if (!s) return bad(res, 'Pick a student from the list.');
+  const student = `${s.firstname} ${s.lastname}`.trim() || s.username;
+  const out = await issueCertificate({ ...c, student, cohort: s.cohort }, res.locals.admin);
+  await audit(res.locals.admin, 'certificate.issue', c.userid, { code: out.code, course: c.course });
+  res.status(201).json(out);
+}));
+
+academyRouter.post('/certificates/:id/revoke', wrap(async (req, res) => {
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : '';
+  if (!reason) return bad(res, 'Say why it is being revoked. Anyone checking the code will see it is no longer valid.');
+  const code = await revokeCertificate(idOf(req.params.id), reason, res.locals.admin);
+  if (!code) return bad(res, 'That certificate is already revoked.', 409);
+  await audit(res.locals.admin, 'certificate.revoke', code, { reason });
+  res.status(204).end();
+}));
+
+/* ── A student's own course, doubts, surveys, placements and exam centre ── */
+
+export const meRouter = Router();
+
+interface StudentIdentity {
+  userid: string;
+  student: string;
+  cohorts: string[];
+  isStudent: boolean;
+}
+
+async function resolveMe(req: Request, res: Response): Promise<StudentIdentity | null> {
+  const ticket = authCookie(req.headers.cookie);
+  const caller = ticket ? await verifyTicketIdentity(ticket) : null;
+  if (!ticket || !caller) {
+    bad(res, 'Your session has ended. Sign in again.', 401);
+    return null;
+  }
+  const isStudent = !caller.isAdmin && USERID_RE.test(caller.username);
+  if (!isStudent) return { userid: caller.username, student: caller.username.replace(/@[^@]+$/, ''), cohorts: [], isStudent: false };
+
+  const users: Record<string, any>[] = (await asAdmin({ ticket, csrf: '' }).get('access/users', { params: { full: 1 } })).data.data;
+  const me = users.find((u) => u.userid === caller.username);
+  const cohorts = groupList(me?.groups)
+    .filter((g) => g.startsWith(COHORT_PREFIX))
+    .map((g) => g.slice(COHORT_PREFIX.length));
+  const full = `${String(me?.firstname ?? '').trim()} ${String(me?.lastname ?? '').trim()}`.trim();
+  return { userid: caller.username, student: full || caller.username.replace(/@pve$/, ''), cohorts, isStudent: true };
+}
+
+function requireStudent(me: StudentIdentity | null, res: Response): me is StudentIdentity {
+  if (!me) return false;
+  if (!me.isStudent) {
+    bad(res, 'Sign in with a student account to use this.', 403);
+    return false;
+  }
+  return true;
+}
+
+meRouter.get('/course', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!me) return;
+  const uid = me.isStudent ? me.userid : '';
+  const [base, syllabi, surveys, doubts, placements, examCentre] = await Promise.all([
+    myCourse(uid, me.cohorts),
+    Promise.all(me.cohorts.map((c) => getBatchSyllabus(c))),
+    me.isStudent ? listStudentSurveys(uid, me.cohorts) : Promise.resolve([]),
+    me.isStudent ? listStudentDoubts(uid) : Promise.resolve([]),
+    me.isStudent ? listStudentPlacements(uid, me.cohorts) : Promise.resolve({ profile: null, jobs: [], applications: [] }),
+    me.isStudent ? listStudentExamCentre(uid) : Promise.resolve({ slots: [], bookings: [] }),
+  ]);
+  res.json({
+    cohorts: me.cohorts,
+    institute: settings().institute,
+    ...base,
+    syllabi: syllabi.filter((x) => x !== null),
+    surveys,
+    doubts,
+    placements,
+    examCentre,
+  });
+}));
+
+/* Student doubts */
+
+meRouter.post('/doubts', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const d = readDoubtInput(req.body);
+  if ('error' in d) return bad(res, d.error);
+  const out = await createDoubt({ userid: me.userid, student: me.student, cohort: me.cohorts[0] ?? '' }, d);
+  if (typeof out !== 'number') return bad(res, out.error);
+  res.status(201).json({ id: out });
+}));
+
+meRouter.get('/doubts/:id', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const thread = await getDoubtThread(idOf(req.params.id), me.userid);
+  if (!thread) return bad(res, 'That doubt wasn’t found.', 404);
+  res.json(thread);
+}));
+
+meRouter.post('/doubts/:id/reply', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const out = await replyToDoubt(idOf(req.params.id), { userid: me.userid, author: me.student, fromStaff: false }, req.body?.body);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  res.status(204).end();
+}));
+
+meRouter.patch('/doubts/:id', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  if (!(await setDoubtStatus(idOf(req.params.id), me.userid, req.body?.status))) return bad(res, 'Choose open or resolved.', 400);
+  res.status(204).end();
+}));
+
+/* Student module feedback */
+
+meRouter.post('/surveys/:id', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const r = readSurveyResponse(req.body);
+  if ('error' in r) return bad(res, r.error);
+  const out = await submitSurveyResponse(idOf(req.params.id), me.userid, me.cohorts, r);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  res.status(204).end();
+}));
+
+/* Student placement profile & applications */
+
+meRouter.put('/profile', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const p = readStudentProfile(req.body);
+  if ('error' in p) return bad(res, p.error);
+  await saveStudentProfile(me.userid, p);
+  res.status(204).end();
+}));
+
+meRouter.post('/placements/:id/apply', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const out = await applyToPlacement(idOf(req.params.id), { userid: me.userid, student: me.student, cohorts: me.cohorts }, req.body?.note);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  res.status(201).json(out);
+}));
+
+/* Student Red Hat exam centre bookings */
+
+meRouter.post('/exam-centre/:id/book', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const out = await bookExamSlot(idOf(req.params.id), { userid: me.userid, student: me.student, cohort: me.cohorts[0] ?? '' }, req.body?.redhatId);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  res.status(201).json(out);
+}));
+
+meRouter.delete('/exam-centre/bookings/:id', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  if (!(await cancelOwnExamBooking(idOf(req.params.id), me.userid)))
+    return bad(res, 'Only a pending booking for an upcoming slot can be cancelled online. Contact the exam coordinator.', 409);
+  res.status(204).end();
+}));

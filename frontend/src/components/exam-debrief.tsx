@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, Check, Circle, Flag, Loader2, Power, RotateCw } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Circle, Flag, Loader2, Power, RotateCw, X } from 'lucide-react';
 import { ConfirmDialog } from '@/components/machine';
 import { Masthead } from '@/components/masthead';
 import { Button } from '@/components/ui/button';
@@ -32,8 +32,12 @@ export function ExamDebrief({
   const used = Math.min(exam.minutes * 60, Math.max(0, (endedAt - (exam.endsAt - exam.minutes * 60_000)) / 1000));
   const { tasksTotal: total, tasksDone: done, tasksReview: review } = examProgress(exam, tasks.length);
   const open = total - done - review;
+  const attempts = useMyExams();
+  const savedAttempt = exam.attemptId ? attempts.data?.find((a) => a.id === exam.attemptId) : undefined;
+  const gradeState = savedAttempt?.grade_state ?? null;
+  const grade = savedAttempt?.grade ?? null;
   // Marks made on another computer are known only as counts.
-  const listed = tasks.length > 0 && !(exam.resumed && !exam.marks);
+  const listed = !gradeState && tasks.length > 0 && !(exam.resumed && !exam.marks);
 
   return (
     <div className="night min-h-screen bg-night text-night-ink">
@@ -49,6 +53,63 @@ export function ExamDebrief({
           )}
           .
         </p>
+
+        {(gradeState === 'queued' || gradeState === 'running') && (
+          <section className="mt-6 flex items-center gap-3 rounded-lg border border-night-line bg-night-2 p-5 text-sm" role="status">
+            <Loader2 className="h-5 w-5 shrink-0 animate-spin text-night-accent" aria-hidden />
+            <div>
+              <p className="font-medium text-night-ink">Restarting your machines and checking your work…</p>
+              <p className="mt-0.5 text-night-ink-2">
+                Just like the real Red Hat exam, every check runs after a reboot. Keep this page open or check Past exams in a couple of minutes.
+              </p>
+            </div>
+          </section>
+        )}
+
+        {gradeState === 'error' && (
+          <section className="mt-6 rounded-lg border border-warn/40 bg-night-2 p-5 text-sm" role="alert">
+            <p className="font-medium text-warn">This attempt couldn’t be auto-graded</p>
+            <p className="mt-1 text-night-ink-2">{grade?.error ?? 'Ask your instructor to check the guest agent or run Grade again.'}</p>
+          </section>
+        )}
+
+        {gradeState === 'done' && grade && (
+          <section className="mt-6 overflow-hidden rounded-lg border border-night-line bg-night-2" aria-label="Auto-graded score">
+            <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-night-line px-4 py-4 sm:px-5">
+              <div>
+                <p className="data text-2xl font-semibold">
+                  {grade.score} / {grade.maxScore}
+                </p>
+                <p className="mt-0.5 text-xs text-night-ink-2">
+                  Pass mark: {grade.passScore}
+                  {savedAttempt?.rebuilt === false && ' · Not from a clean lab'}
+                </p>
+              </div>
+              <span className={cn('rounded-control border px-2.5 py-1 text-sm font-semibold', grade.passed ? 'border-ok/45 text-ok' : 'border-night-danger text-night-danger-ink')}>
+                {grade.passed ? 'Passed' : 'Did not pass'}
+              </span>
+            </div>
+            {Object.values(grade.machineNotes ?? {}).map((note) => (
+              <p key={note} className="border-b border-night-line bg-night-danger-soft px-4 py-2.5 text-sm text-night-danger-ink sm:px-5">
+                {note}
+              </p>
+            ))}
+            <ul className="divide-y divide-night-line">
+              {grade.checks.map((c, idx) => (
+                <li key={idx} className="flex items-start justify-between gap-4 px-4 py-2.5 text-sm sm:px-5">
+                  <span className="min-w-0">
+                    <span className="data text-xs text-night-ink-2">Task {c.task} · {c.machine}</span>
+                    <span className="block [overflow-wrap:anywhere]">{c.label}</span>
+                  </span>
+                  <span className={cn('data inline-flex shrink-0 items-center gap-1.5 text-xs font-medium', c.passed ? 'text-ok' : 'text-night-danger-ink')}>
+                    {c.passed ? <Check className="h-3.5 w-3.5" aria-hidden /> : <X className="h-3.5 w-3.5" aria-hidden />}
+                    {c.earned} / {c.points}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {listed && (
           <section className="mt-6 overflow-hidden rounded-lg border border-night-line bg-night-2" aria-label="Tasks">

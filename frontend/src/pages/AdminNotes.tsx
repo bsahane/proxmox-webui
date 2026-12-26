@@ -27,15 +27,19 @@ export default function AdminNotes() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const edit = useMutation({
-    mutationFn: async (n: AdminNote): Promise<Draft> => ({
-      id: n.id,
-      blueprintId: n.blueprint_id,
-      kind: n.kind,
-      title: n.title,
-      everyone: n.everyone,
-      labIds: n.lab_ids,
-      body: await proxmoxApi.adminNoteBody(n.id),
-    }),
+    mutationFn: async (n: AdminNote): Promise<Draft> => {
+      const detail = await proxmoxApi.adminNoteDetail(n.id);
+      return {
+        id: n.id,
+        blueprintId: n.blueprint_id,
+        kind: n.kind,
+        title: n.title,
+        everyone: n.everyone,
+        labIds: n.lab_ids,
+        body: detail.body,
+        checks: detail.checks,
+      };
+    },
     onSuccess: setDraft,
   });
 
@@ -62,7 +66,7 @@ export default function AdminNotes() {
     );
 
   // Nothing is shared until the admin says so.
-  const blank: Draft = { id: null, blueprintId: courses.data.length === 1 ? courses.data[0].id : 0, kind: 'notes', title: '', body: '', everyone: false, labIds: [] };
+  const blank: Draft = { id: null, blueprintId: courses.data.length === 1 ? courses.data[0].id : 0, kind: 'notes', title: '', body: '', everyone: false, labIds: [], checks: '' };
   const upload = async (f: File) => {
     try {
       const read = await readMarkdownFile(f);
@@ -140,7 +144,8 @@ function NoteRow({ n, labs, opening, onEdit }: { n: AdminNote; labs: Lab[]; open
         <div className="min-w-0">
           <p className="font-medium [overflow-wrap:anywhere]">{n.title}</p>
           <p className="text-xs text-ink-2">
-            {NOTE_KIND[n.kind]}, updated {new Date(n.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })} by {n.updated_by}
+            {NOTE_KIND[n.kind]}
+            {n.gradable && ' · Auto-graded'}, updated {new Date(n.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })} by {n.updated_by}
           </p>
         </div>
       </div>
@@ -182,7 +187,16 @@ function NoteEditor({ initial, courses, labs, onClose }: { initial: Draft; cours
   const [leaving, setLeaving] = useState(false);
   const set = (patch: Partial<Draft>) => setD((cur) => ({ ...cur, ...patch }));
   const save = useMutation({
-    mutationFn: () => proxmoxApi.saveNote(d.id, { blueprintId: d.blueprintId, kind: d.kind, title: d.title.trim(), body: d.body, everyone: d.everyone, labIds: d.labIds }),
+    mutationFn: () =>
+      proxmoxApi.saveNote(d.id, {
+        blueprintId: d.blueprintId,
+        kind: d.kind,
+        title: d.title.trim(),
+        body: d.body,
+        everyone: d.everyone,
+        labIds: d.labIds,
+        checks: d.kind === 'paper' ? (d.checks ?? '') : null,
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin-notes'] });
       qc.invalidateQueries({ queryKey: ['notes'] });
@@ -210,6 +224,33 @@ function NoteEditor({ initial, courses, labs, onClose }: { initial: Draft; cours
           </label>
           <input id="note-title" className="field" maxLength={120} required value={d.title} onChange={(e) => set({ title: e.target.value })} />
           <MarkdownEditor body={d.body} title={d.title} onChange={set} />
+          {d.kind === 'paper' && (
+            <div className="mt-5 border-t border-line pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="note-checks" className="field-label mb-0">
+                  Auto-grading checks (optional, admin-only — never shown to students)
+                </label>
+                <UploadButton
+                  label="Load .checks file"
+                  onFile={async (file) => {
+                    const text = await file.text();
+                    set({ checks: text });
+                  }}
+                />
+              </div>
+              <p className="mt-1 text-xs text-ink-2">
+                Each check starts with <span className="data">## &lt;task&gt; &lt;machine&gt; &lt;points&gt; &lt;label&gt;</span> followed by root bash commands run via the QEMU guest agent after reboot. Leave empty for self-marked practice.
+              </p>
+              <textarea
+                id="note-checks"
+                className="field data mt-2 min-h-40 text-xs"
+                spellCheck={false}
+                placeholder={'## 1 node1 10 node1: repositories are configured\ndnf -q repoquery httpd | grep -q ^httpd'}
+                value={d.checks ?? ''}
+                onChange={(e) => set({ checks: e.target.value })}
+              />
+            </div>
+          )}
         </section>
 
         <section className={cn(panel, 'space-y-5 p-4 sm:p-5')} aria-label="Course and access">

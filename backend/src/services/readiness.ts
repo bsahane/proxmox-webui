@@ -1,7 +1,7 @@
 import { settings } from './settings.js';
 import { query } from '../database/index.js';
 import { pveError, waitTask, type AdminSession, type Pve } from './proxmox.js';
-import { asNodeClient, listNodes, type ProxmoxNode } from './nodes.js';
+import { asNodeClient, asNodeToken, getPrimaryNode, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
 
 /** What a student may do on their own lab pool. No VM.Config.*, so nobody can move a NIC to another lab's network. */
 export const LAB_ROLE = 'LabStudent';
@@ -9,7 +9,7 @@ export const LAB_ROLE_PRIVS = ['VM.Audit', 'VM.Console', 'VM.PowerMgmt', 'VM.Sna
 /** SDN zone holding one isolated VNet per lab (zone ids max 8 chars). */
 export const LAB_ZONE = 'examlab';
 
-export type CheckId = 'role' | 'sdn-zone' | 'token' | 'templates';
+export type CheckId = 'role' | 'sdn-zone' | 'token' | 'templates' | 'grading';
 export interface Check {
   id: CheckId;
   label: string;
@@ -290,9 +290,30 @@ export async function fleetInventory(
   return { templates: allTemplates, nodes: allNodes, registered };
 }
 
+async function gradingCheck(): Promise<Check> {
+  const base = { id: 'grading' as const, label: 'Auto-graded exam agent access', fixable: false };
+  const papers = Number((await query(`SELECT count(*) AS n FROM notes WHERE kind = 'paper' AND checks IS NOT NULL AND length(trim(checks)) > 0`)).rows[0].n);
+  const primary = await getPrimaryNode();
+  if (!primary || !nodeDecryptedToken(primary)) {
+    return papers > 0
+      ? { ...base, status: 'warn', detail: 'Exams can’t be graded on this server yet: add a controller token on the primary node.' }
+      : { ...base, status: 'ok', detail: 'Optional until you add checks to a question paper.' };
+  }
+  try {
+    const perms: Record<string, unknown> = (await asNodeToken(primary).get('access/permissions', { params: { path: '/' } })).data?.data?.['/'] ?? {};
+    const canExec = 'VM.GuestAgent.Unrestricted' in perms || 'VM.Monitor' in perms;
+    if (canExec) return { ...base, status: 'ok', detail: 'Controller token can run read-only checks through the QEMU guest agent.' };
+    return papers > 0
+      ? { ...base, status: 'warn', detail: 'Exams can’t be graded on this server yet: grant VM.GuestAgent.Unrestricted (PVE 9) or VM.Monitor (PVE 8) to ExamLabController, and set PVEAuditor on non-lab VMs.' }
+      : { ...base, status: 'ok', detail: 'Not needed yet (no question paper has auto-grading checks).' };
+  } catch {
+    return { ...base, status: papers > 0 ? 'warn' : 'ok', detail: 'Couldn’t check guest-agent permissions on the primary node.' };
+  }
+}
+
 export async function readiness(api: Pve, adminFallback?: Pick<AdminSession, 'ticket' | 'csrf'>) {
   const { templates, nodes } = await fleetInventory(adminFallback);
-  const checks = [await roleCheck(api), await zoneCheck(api), await tokenCheck(), templatesCheck(templates)];
+  const checks = [await roleCheck(api), await zoneCheck(api), await tokenCheck(), templatesCheck(templates), await gradingCheck()];
   return { checks, templates, nodes };
 }
 

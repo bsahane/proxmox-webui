@@ -1,5 +1,12 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
+import type { CourseInput, EnrolmentStatus, EnrolmentTerms, FeeBook, OwnerState, PaymentMethod } from '@/types/proxmox';
+import type {
+  AdminExamBooking, AdminPlacementApplication, ApplicationStatus, AttendanceMark, BatchClasses, BookingResult, BookingStatus,
+  Certificate, ClassAlerts, CorporateClient, CorporateClientInput, CorporateReport, DoubtItem, DoubtThread, Enquiry, EnquiryInput,
+  EnquiryStatus, ExamSlot, ExamSlotInput, Institute, MyCourse, PlacementJob, PlacementJobInput, PublicCertificate, PublicCourse,
+  SessionInput, StudentProfile, StudentProfileInput, SurveyPace,
+} from '@/types/proxmox';
 import type { AdminPost, Audience, AiProviderInput, DeskMessage, NumberUse, DeskState, StudyHelp, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
 import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, ExamAttempt, ExamProgress, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, TemplateSource, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
 
@@ -12,6 +19,9 @@ const settingsApi = axios.create({ baseURL: '/api/settings/', timeout: 20000 });
 const adminApi = axios.create({ baseURL: '/api/admin/', timeout: 6 * 60_000 });
 const updatesApi = axios.create({ baseURL: '/api/updates/', timeout: 20000 });
 const messagingApi = axios.create({ baseURL: '/api/admin/messaging/', timeout: 130_000 }); // starting a WhatsApp number is slow
+const academyApi = axios.create({ baseURL: '/api/admin/academy/', timeout: 30_000 });
+const publicApi = axios.create({ baseURL: '/api/public/', timeout: 15_000 }); // no session: anyone may use it
+const meApi = axios.create({ baseURL: '/api/me/', timeout: 20_000 });
 const SESSION_KEY = 'proxmox_session';
 const TICKET_LIFETIME = 2 * 60 * 60 * 1000; // Proxmox tickets expire after 2 h
 
@@ -27,6 +37,8 @@ labsApi.interceptors.request.use(withCsrf);
 adminApi.interceptors.request.use(withCsrf);
 updatesApi.interceptors.request.use(withCsrf);
 messagingApi.interceptors.request.use(withCsrf);
+academyApi.interceptors.request.use(withCsrf);
+meApi.interceptors.request.use(withCsrf);
 pve.interceptors.response.use(undefined, (err: AxiosError) => {
   if (err.response?.status === 401 && ticket && !err.config?.url?.startsWith('access/ticket')) onUnauthorized();
   return Promise.reject(err);
@@ -57,6 +69,228 @@ function store(t: Ticket) {
 }
 
 export const proxmoxApi = {
+  /* ── Institute: public course page, enquiries, timetable, attendance, certificates ── */
+
+  async publicCourses(): Promise<{ institute: Institute; courses: PublicCourse[] }> {
+    return (await publicApi.get<{ institute: Institute; courses: PublicCourse[] }>('courses')).data;
+  },
+
+  async institute(): Promise<Institute> {
+    return (await academyApi.get<Institute>('institute')).data;
+  },
+
+  async saveInstitute(i: Institute): Promise<Institute> {
+    return (await academyApi.put<Institute>('institute', i)).data;
+  },
+
+  async sendEnquiry(e: EnquiryInput): Promise<void> {
+    await publicApi.post('enquiries', e);
+  },
+
+  async checkCertificate(code: string): Promise<PublicCertificate> {
+    return (await publicApi.get<PublicCertificate>(`certificates/${encodeURIComponent(code)}`)).data;
+  },
+
+  async myCourse(): Promise<MyCourse> {
+    return (await meApi.get<MyCourse>('course')).data;
+  },
+
+  async enquiries(): Promise<Enquiry[]> {
+    return (await academyApi.get<Enquiry[]>('enquiries')).data;
+  },
+
+  async changeEnquiry(id: number, c: { status: EnquiryStatus; note: string; followUp: string | null }): Promise<void> {
+    await academyApi.patch(`enquiries/${id}`, c);
+  },
+
+  async deleteEnquiry(id: number): Promise<void> {
+    await academyApi.delete(`enquiries/${id}`);
+  },
+
+  async batchClasses(cohort: string): Promise<BatchClasses> {
+    return (await academyApi.get<BatchClasses>('classes', { params: { cohort } })).data;
+  },
+
+  async addClasses(s: SessionInput & { repeat: 'none' | 'weekly' | 'weekdays'; count: number }): Promise<number> {
+    return (await academyApi.post<{ added: number }>('classes', s)).data.added;
+  },
+
+  async changeClass(id: number, s: SessionInput & { cancelled: boolean }): Promise<void> {
+    await academyApi.put(`classes/${id}`, s);
+  },
+
+  async deleteClass(id: number): Promise<void> {
+    await academyApi.delete(`classes/${id}`);
+  },
+
+  async classMarks(id: number): Promise<{ userid: string; status: AttendanceMark }[]> {
+    return (await academyApi.get<{ userid: string; status: AttendanceMark }[]>(`classes/${id}/marks`)).data;
+  },
+
+  async saveMarks(id: number, marks: { userid: string; status: AttendanceMark | 'none' }[]): Promise<{ alerted: number }> {
+    return (await academyApi.put<{ alerted: number }>(`classes/${id}/marks`, { marks })).data;
+  },
+
+  async classAlerts(): Promise<ClassAlerts> {
+    return (await academyApi.get<ClassAlerts>('class-alerts')).data;
+  },
+
+  async saveClassAlerts(a: ClassAlerts): Promise<ClassAlerts> {
+    return (await academyApi.put<ClassAlerts>('class-alerts', a)).data;
+  },
+
+  async setBatchCourse(cohort: string, courseId: number | null): Promise<void> {
+    await academyApi.put(`syllabus/${encodeURIComponent(cohort)}`, { courseId });
+  },
+
+  async toggleSyllabusItem(cohort: string, itemKey: string, covered: boolean): Promise<void> {
+    await academyApi.post(`syllabus/${encodeURIComponent(cohort)}/toggle`, { itemKey, covered });
+  },
+
+  async createSurvey(s: { cohort: string; title: string }): Promise<number> {
+    return (await academyApi.post<{ id: number }>('surveys', s)).data.id;
+  },
+
+  async toggleSurvey(id: number, active: boolean): Promise<void> {
+    await academyApi.patch(`surveys/${id}`, { active });
+  },
+
+  async deleteSurvey(id: number): Promise<void> {
+    await academyApi.delete(`surveys/${id}`);
+  },
+
+  async submitSurvey(id: number, r: { rating: number; pace: SurveyPace; liked: string; improve: string }): Promise<void> {
+    await meApi.post(`surveys/${id}`, r);
+  },
+
+  async adminDoubts(): Promise<DoubtItem[]> {
+    return (await academyApi.get<DoubtItem[]>('doubts')).data;
+  },
+
+  async adminDoubtThread(id: number): Promise<DoubtThread> {
+    return (await academyApi.get<DoubtThread>(`doubts/${id}`)).data;
+  },
+
+  async replyAdminDoubt(id: number, body: string): Promise<void> {
+    await academyApi.post(`doubts/${id}/reply`, { body });
+  },
+
+  async draftDoubtReply(id: number): Promise<string> {
+    return (await academyApi.post<{ draft: string }>(`doubts/${id}/draft`, {}, { timeout: 130_000 })).data.draft;
+  },
+
+  async setAdminDoubtStatus(id: number, status: 'open' | 'resolved'): Promise<void> {
+    await academyApi.patch(`doubts/${id}`, { status });
+  },
+
+  async createDoubt(d: { subject: string; body: string; pool: string; noteId: number | null }): Promise<number> {
+    return (await meApi.post<{ id: number }>('doubts', d)).data.id;
+  },
+
+  async myDoubtThread(id: number): Promise<DoubtThread> {
+    return (await meApi.get<DoubtThread>(`doubts/${id}`)).data;
+  },
+
+  async replyMyDoubt(id: number, body: string): Promise<void> {
+    await meApi.post(`doubts/${id}/reply`, { body });
+  },
+
+  async setMyDoubtStatus(id: number, status: 'open' | 'resolved'): Promise<void> {
+    await meApi.patch(`doubts/${id}`, { status });
+  },
+
+  async adminPlacements(): Promise<{ jobs: PlacementJob[]; applications: AdminPlacementApplication[]; profiles: StudentProfile[] }> {
+    return (await academyApi.get<{ jobs: PlacementJob[]; applications: AdminPlacementApplication[]; profiles: StudentProfile[] }>('placements')).data;
+  },
+
+  async savePlacementJob(id: number | null, j: PlacementJobInput): Promise<number> {
+    return (await (id === null ? academyApi.post<{ id: number }>('placements/jobs', j) : academyApi.put<{ id: number }>(`placements/jobs/${id}`, j))).data.id;
+  },
+
+  async deletePlacementJob(id: number): Promise<void> {
+    await academyApi.delete(`placements/jobs/${id}`);
+  },
+
+  async updatePlacementApplication(id: number, patch: { status: ApplicationStatus; adminNote: string }): Promise<void> {
+    await academyApi.patch(`placements/applications/${id}`, patch);
+  },
+
+  async saveMyProfile(p: StudentProfileInput): Promise<void> {
+    await meApi.put('profile', p);
+  },
+
+  async applyToPlacement(jobId: number, note: string): Promise<number> {
+    return (await meApi.post<{ id: number }>(`placements/${jobId}/apply`, { note })).data.id;
+  },
+
+  async adminExamCentre(): Promise<{ slots: ExamSlot[]; bookings: AdminExamBooking[] }> {
+    return (await academyApi.get<{ slots: ExamSlot[]; bookings: AdminExamBooking[] }>('exam-centre')).data;
+  },
+
+  async saveExamSlot(id: number | null, s: ExamSlotInput): Promise<number> {
+    return (await (id === null ? academyApi.post<{ id: number }>('exam-centre/slots', s) : academyApi.put<{ id: number }>(`exam-centre/slots/${id}`, s))).data.id;
+  },
+
+  async deleteExamSlot(id: number): Promise<void> {
+    await academyApi.delete(`exam-centre/slots/${id}`);
+  },
+
+  async updateExamBooking(id: number, patch: { status: BookingStatus; result: BookingResult; score: number | null; adminNote: string }): Promise<void> {
+    await academyApi.patch(`exam-centre/bookings/${id}`, patch);
+  },
+
+  async bookExamSlot(slotId: number, redhatId: string): Promise<number> {
+    return (await meApi.post<{ id: number }>(`exam-centre/${slotId}/book`, { redhatId })).data.id;
+  },
+
+  async cancelMyExamBooking(bookingId: number): Promise<void> {
+    await meApi.delete(`exam-centre/bookings/${bookingId}`);
+  },
+
+  async corporateClients(): Promise<CorporateClient[]> {
+    return (await academyApi.get<CorporateClient[]>('corporate')).data;
+  },
+
+  async saveCorporateClient(id: number | null, c: CorporateClientInput): Promise<{ id: number; portalCode: string }> {
+    return (
+      await (id === null
+        ? academyApi.post<{ id: number; portalCode: string }>('corporate', c)
+        : academyApi.put<{ id: number; portalCode: string }>(`corporate/${id}`, c))
+    ).data;
+  },
+
+  async rotateCorporateCode(id: number): Promise<string> {
+    return (await academyApi.post<{ portalCode: string }>(`corporate/${id}/rotate-code`)).data.portalCode;
+  },
+
+  async deleteCorporateClient(id: number): Promise<void> {
+    await academyApi.delete(`corporate/${id}`);
+  },
+
+  async corporateReport(id: number): Promise<CorporateReport> {
+    return (await academyApi.get<CorporateReport>(`corporate/${id}/report`)).data;
+  },
+
+  async publicCorporateReport(code: string): Promise<CorporateReport> {
+    return (await publicApi.get<CorporateReport>(`corporate/${encodeURIComponent(code)}`)).data;
+  },
+
+  async courseNames(): Promise<string[]> {
+    return (await academyApi.get<string[]>('course-names')).data;
+  },
+
+  async certificates(): Promise<Certificate[]> {
+    return (await academyApi.get<Certificate[]>('certificates')).data;
+  },
+
+  async issueCertificate(c: { userid: string; course: string; issuedOn: string; remark: string }): Promise<{ id: number; code: string }> {
+    return (await academyApi.post<{ id: number; code: string }>('certificates', c)).data;
+  },
+
+  async revokeCertificate(id: number, reason: string): Promise<void> {
+    await academyApi.post(`certificates/${id}/revoke`, { reason });
+  },
+
   setUnauthorizedHandler(fn: () => void) {
     onUnauthorized = fn;
   },
@@ -146,8 +380,12 @@ export const proxmoxApi = {
     return (await labsApi.get<ExamAttempt[]>('exams')).data;
   },
 
-  async startExam(exam: { pool: string; minutes: number; paper?: string }): Promise<number> {
+  async startExam(exam: { pool: string; minutes: number; paper?: string; tasksTotal?: number; noteId?: number | null; rebuilt?: boolean }): Promise<number> {
     return (await labsApi.post<{ id: number }>('exams', exam, { timeout: 8000 })).data.id;
+  },
+
+  async regradeExam(id: number): Promise<void> {
+    await adminApi.post(`exams/${id}/grade`);
   },
 
   async saveExamProgress(id: number, progress: ExamProgress): Promise<void> {
@@ -156,6 +394,49 @@ export const proxmoxApi = {
 
   async adminExams(): Promise<ExamAttempt[]> {
     return (await adminApi.get<ExamAttempt[]>('exams')).data;
+  },
+
+  async owner(): Promise<OwnerState> {
+    return (await adminApi.get<OwnerState>('fees/owner')).data;
+  },
+
+  /** Without a list: claim ownership, which only works while nobody has. */
+  async setOwners(owners?: string[]): Promise<void> {
+    await adminApi.put('fees/owner', { owners });
+  },
+
+  async feeBook(): Promise<FeeBook> {
+    return (await adminApi.get<FeeBook>('fees')).data;
+  },
+
+  /** id null creates. */
+  async saveCourse(id: number | null, course: CourseInput): Promise<void> {
+    await (id === null ? adminApi.post('fees/courses', course) : adminApi.put(`fees/courses/${id}`, course));
+  },
+
+  async deleteCourse(id: number): Promise<void> {
+    await adminApi.delete(`fees/courses/${id}`);
+  },
+
+  async enrol(e: EnrolmentTerms & { userid: string; courseId: number }): Promise<void> {
+    await adminApi.post('fees/enrolments', e);
+  },
+
+  async changeEnrolment(id: number, e: EnrolmentTerms & { status: EnrolmentStatus }): Promise<void> {
+    await adminApi.put(`fees/enrolments/${id}`, e);
+  },
+
+  /** `key` makes a repeated send harmless: the server answers with the first receipt. */
+  async recordPayment(id: number, p: { key: string; amount: number; method: PaymentMethod; reference: string; paidOn: string }): Promise<number> {
+    return (await adminApi.post<{ receipt: number }>(`fees/enrolments/${id}/payments`, p)).data.receipt;
+  },
+
+  async remindFees(r: { enrolments: number[]; numberId: string; text: string }): Promise<number> {
+    return (await adminApi.post<{ queued: number }>('fees/reminders', r)).data.queued;
+  },
+
+  async voidPayment(id: number, reason: string): Promise<void> {
+    await adminApi.post(`fees/payments/${id}/void`, { reason });
   },
 
   /** Notes and question papers shared with this account (admins: everything that is shared). */
@@ -323,6 +604,11 @@ export const proxmoxApi = {
 
   async adminNoteBody(id: number): Promise<string> {
     return (await adminApi.get<{ body: string }>(`notes/${id}`)).data.body;
+  },
+
+  async adminNoteDetail(id: number): Promise<{ body: string; checks: string }> {
+    const d = (await adminApi.get<{ body: string; checks?: string }>(`notes/${id}`)).data;
+    return { body: d.body, checks: d.checks ?? '' };
   },
 
   /** id null creates. The text and its access list are saved together. */

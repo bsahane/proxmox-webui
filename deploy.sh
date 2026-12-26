@@ -67,8 +67,19 @@ fi
 echo ""
 
 # Stop and remove existing containers
+if docker volume inspect proxmox-postgres-data > /dev/null 2>&1; then
+    echo -e "${BLUE}Backing up the existing database first...${NC}"
+    if ! ./backup.sh; then
+        echo -e "${RED}Error: The backup failed, so nothing was changed.${NC}"
+        exit 1
+    fi
+fi
+
 echo -e "${BLUE}Step 1: Cleaning up existing containers...${NC}"
-docker compose down --volumes --remove-orphans 2>/dev/null || true
+# Never add --volumes here: it deletes the database, fees included.
+docker compose down --remove-orphans 2>/dev/null || true
+# Only the certificate is made again, so a changed CERT_METHOD takes effect.
+docker volume rm proxmox-ssl-certs > /dev/null 2>&1 || true
 echo -e "${GREEN}✓ Cleanup complete${NC}"
 echo ""
 
@@ -141,7 +152,7 @@ echo ""
 
 # Start nginx
 echo -e "${BLUE}Step 8: Starting nginx reverse proxy...${NC}"
-docker compose up -d nginx
+docker compose up -d nginx backup
 echo "Waiting for nginx to be ready..."
 sleep 5
 echo -e "${GREEN}✓ Nginx started${NC}"

@@ -123,6 +123,7 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
   const fleet = useMyFleet();
   const [minutes, setMinutes] = useState(180);
   const [bootAll, setBootAll] = useState(true);
+  const [rebuildFirst, setRebuildFirst] = useState(true);
   const [starting, setStarting] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchErr, setLaunchErr] = useState<string | null>(null);
@@ -181,9 +182,28 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
     if (pool === null) return;
     setStarting(true);
     setStartErr(null);
+    const shouldRebuild = Boolean(paper?.gradable && rebuildFirst && list.length > 0);
     try {
+      const attemptId = await proxmoxApi
+        .startExam({
+          pool,
+          minutes,
+          paper: paper?.title,
+          noteId: paper?.id ?? null,
+          rebuilt: shouldRebuild,
+        })
+        .catch((err) => {
+          if (isAxiosError(err) && err.response && (err.response.status === 409 || err.response.status === 403 || err.response.status === 400)) {
+            throw err;
+          }
+          return undefined;
+        });
+
       const prepare = async () => {
-        if (bootAll) {
+        if (shouldRebuild) {
+          await Promise.allSettled(list.map((m) => proxmoxApi.rebuild(m)));
+          await Promise.allSettled(list.map((m) => proxmoxApi.power(m, 'start')));
+        } else if (bootAll) {
           await Promise.allSettled(list.filter((m) => m.status === 'stopped').map((m) => proxmoxApi.power(m, 'start')));
         }
         // Keep the lab's auto-stop from firing mid-exam: push it past the end with 30 min to spare.
@@ -194,11 +214,7 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
         qc.invalidateQueries({ queryKey: ['machines'] });
         qc.invalidateQueries({ queryKey: ['schedules'] });
       };
-      // The history is a convenience, and a slow server finishes preparing in the background: neither holds up the exam.
-      const [attemptId] = await Promise.all([
-        proxmoxApi.startExam({ pool, minutes, paper: paper?.title }).catch(() => undefined),
-        Promise.race([prepare(), new Promise((done) => setTimeout(done, 10_000))]),
-      ]);
+      await Promise.race([prepare(), new Promise((done) => setTimeout(done, 12_000))]);
       onStart({ endsAt: Date.now() + minutes * 60_000, minutes, pool, paperId: paper?.id, attemptId });
     } catch (err) {
       setStartErr(explain(err));
@@ -348,7 +364,11 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
               ) : (
                 <p className="mt-1.5 text-sm">{paper.title}</p>
               )}
-              <p className="mt-1.5 text-sm text-night-ink-2">It opens beside the console. Mark each task done, or flag it to come back to.</p>
+              <p className="mt-1.5 text-sm text-night-ink-2">
+                {paper.gradable
+                  ? 'Auto-graded paper: when you finish, your lab machines reboot and check your work out of 300.'
+                  : 'It opens beside the console. Mark each task done, or flag it to come back to.'}
+              </p>
             </div>
           )}
         </section>
@@ -519,6 +539,17 @@ function ExamSetup({ onStart, endedId }: { onStart: (s: ExamSession) => void; en
                   );
                 })}
               </ul>
+              {paper?.gradable && (
+                <label className="flex cursor-pointer items-center gap-2.5 border-t border-night-line bg-night/40 px-4 py-3 text-sm text-night-ink-2 transition-colors hover:text-night-ink sm:px-5">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0 accent-night-accent"
+                    checked={rebuildFirst}
+                    onChange={(e) => setRebuildFirst(e.target.checked)}
+                  />
+                  <span>Rebuild the machines to a clean snapshot before starting (recommended for graded exams)</span>
+                </label>
+              )}
               <label className="flex cursor-pointer items-center gap-2.5 border-t border-night-line bg-night/40 px-4 py-3 text-sm text-night-ink-2 transition-colors hover:text-night-ink sm:px-5">
                 <input
                   type="checkbox"

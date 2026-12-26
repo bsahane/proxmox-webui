@@ -95,7 +95,12 @@ labsRouter.post('/exams', wrap(async (req: Request, res: Response) => {
     res.status(400).json({ message: start.error });
     return;
   }
-  res.status(201).json({ id: await startExam(caller.username, start) });
+  const out = await startExam(caller.username, start, caller.isAdmin);
+  if (typeof out !== 'number') {
+    res.status(out.status).json({ message: out.error });
+    return;
+  }
+  res.status(201).json({ id: out });
 }));
 
 labsRouter.patch('/exams/:id', wrap(async (req: Request, res: Response) => {

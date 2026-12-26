@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useQuery } from '@tanstack/react-query';
-import { Bell, Check, ClipboardCopy, FileText, FlaskConical, Keyboard, LogOut, MonitorPlay, Palette, Play, Search, Timer, UserRound } from 'lucide-react';
+import { Bell, Briefcase, Check, ClipboardCopy, FileText, FlaskConical, GraduationCap, HelpCircle, Keyboard, LogOut, MonitorPlay, Palette, Play, Search, ShieldCheck, Timer, UserRound } from 'lucide-react';
 import { StatusDot } from '@/components/machine';
 import { ShortcutsSheet } from '@/components/shortcuts';
-import { ADMIN_NAV } from '@/lib/admin-nav';
+import { useAdminNav } from '@/lib/admin-nav';
 import { useExamSession } from '@/lib/exam';
 import { formatPoints, openConsoleWindow, statusOf, useIsAdmin, useLabNetworks, useMyFleet } from '@/lib/lab';
 import { THEMES, setTheme, useTheme } from '@/lib/theme';
@@ -46,6 +46,7 @@ export function CommandPalette() {
   const navigate = useNavigate();
   const location = useLocation();
   const admin = useIsAdmin();
+  const nav = useAdminNav(admin.data === true);
   const fleet = useMyFleet();
   const machines = useMemo(() => (signedIn ? fleet.data?.machines ?? [] : []), [signedIn, fleet.data?.machines]);
   const networks = useLabNetworks(signedIn && machines.length ? machines : undefined);
@@ -197,8 +198,53 @@ export function CommandPalette() {
       },
     );
 
+    if (!admin.data) {
+      items.push(
+        {
+          id: 'nav-course',
+          group: 'Navigate',
+          label: 'My course',
+          detail: 'Timetable, syllabus progress, attendance, fees and certificates',
+          keywords: 'go to my course batch timetable classes syllabus attendance fees receipts certificates',
+          icon: <GraduationCap className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          active: location.pathname === '/course' && !location.search,
+          onSelect: () => navigate('/course'),
+        },
+        {
+          id: 'nav-doubts',
+          group: 'Navigate',
+          label: 'Ask or view doubts',
+          detail: 'Lab and document questions answered by your instructor',
+          keywords: 'doubts questions tickets help support lab note',
+          icon: <HelpCircle className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          active: location.pathname === '/course' && location.search.includes('tab=doubts'),
+          onSelect: () => navigate('/course?tab=doubts'),
+        },
+        {
+          id: 'nav-placements',
+          group: 'Navigate',
+          label: 'Placements & internships',
+          detail: 'Career profile, resume link, openings and application status',
+          keywords: 'placements jobs internships career resume applications',
+          icon: <Briefcase className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          active: location.pathname === '/course' && location.search.includes('tab=placements'),
+          onSelect: () => navigate('/course?tab=placements'),
+        },
+        {
+          id: 'nav-exam-centre',
+          group: 'Navigate',
+          label: 'Red Hat exam centre',
+          detail: 'Book official EX200 / EX294 / EX280 kiosk seats',
+          keywords: 'redhat exam centre booking slot kiosk ex200 ex294 ex280',
+          icon: <ShieldCheck className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          active: location.pathname === '/course' && location.search.includes('tab=exams'),
+          onSelect: () => navigate('/course?tab=exams'),
+        },
+      );
+    }
+
     if (admin.data) {
-      for (const p of ADMIN_NAV.flatMap((g) => g.pages)) {
+      for (const p of nav.flatMap((g) => g.pages)) {
         items.push({
           id: `nav-${p.to}`,
           group: 'Admin',
@@ -276,7 +322,7 @@ export function CommandPalette() {
     });
 
     return items;
-  }, [signedIn, machines, networks.data, runningExam, location.pathname, admin.data, students.data, labs.data, theme, navigate, logout]);
+  }, [signedIn, machines, networks.data, runningExam, location.pathname, location.search, admin.data, nav, students.data, labs.data, theme, navigate, logout]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

@@ -1,0 +1,327 @@
+import { getClient, query } from '../database/index.js';
+import { listContacts } from './whatsapp.js';
+
+/**
+ * Courses, enrolments and the fees paid for them. Only owners see any of it (routes/fees.ts).
+ * Amounts are whole rupees; dates are plain YYYY-MM-DD strings, never JS Dates, so no time zone can move them.
+ */
+
+export const METHODS = ['cash', 'upi', 'bank', 'card', 'cheque'] as const;
+export const STATUSES = ['active', 'completed', 'left'] as const;
+export type Method = (typeof METHODS)[number];
+export type EnrolmentStatus = (typeof STATUSES)[number];
+
+export interface Instalment {
+  due: string;
+  amount: number;
+}
+export interface CourseInput {
+  name: string;
+  duration: string;
+  fee: number;
+  instalments: number;
+  blueprintId: number | null;
+  active: boolean;
+  // The public course page (services/academy.ts). Optional so older callers keep working.
+  summary?: string;
+  syllabus?: string;
+  modes?: 'both' | 'online' | 'offline';
+  listed?: boolean;
+  showFee?: boolean;
+}
+export interface EnrolmentTerms {
+  fee: number;
+  plan: Instalment[];
+  note: string;
+}
+export interface PaymentInput {
+  key: string;
+  amount: number;
+  method: Method;
+  reference: string;
+  paidOn: string;
+}
+
+const MAX_AMOUNT = 10_000_000;
+const MAX_INSTALMENTS = 24;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const money = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_AMOUNT;
+const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+/** A real calendar date: 2026-02-30 is refused, not rolled into March. */
+export function isDay(v: unknown): v is string {
+  if (typeof v !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+/** Today where the classes are, whatever time zone the server runs in. */
+// ponytail: fixed to India; make it a setting if a branch opens elsewhere.
+export const today = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
+
+export function readCourse(raw: any): CourseInput | { error: string } {
+  const name = text(raw?.name, 80);
+  if (!name) return { error: 'Give the course a name.' };
+  if (!money(raw.fee)) return { error: 'The fee must be a whole number of rupees, up to 1 crore.' };
+  if (!Number.isInteger(raw.instalments) || raw.instalments < 1 || raw.instalments > MAX_INSTALMENTS)
+    return { error: `Choose 1 to ${MAX_INSTALMENTS} instalments.` };
+  const blueprintId = raw.blueprintId ?? null;
+  if (blueprintId !== null && (!Number.isInteger(blueprintId) || blueprintId < 1)) return { error: 'Pick a lab from the list.' };
+  const modes = raw.modes === 'online' || raw.modes === 'offline' ? raw.modes : 'both';
+  return {
+    name, duration: text(raw.duration, 40), fee: raw.fee, instalments: raw.instalments, blueprintId, active: raw.active !== false,
+    summary: text(raw.summary, 400), syllabus: text(raw.syllabus, 20_000), modes, listed: raw.listed === true, showFee: raw.showFee === true,
+  };
+}
+
+export function readTerms(raw: any): EnrolmentTerms | { error: string } {
+  if (!money(raw?.fee)) return { error: 'The agreed fee must be a whole number of rupees, up to 1 crore.' };
+  const rows: unknown = raw.plan;
+  if (!Array.isArray(rows) || rows.length > MAX_INSTALMENTS) return { error: `Use up to ${MAX_INSTALMENTS} instalments.` };
+  const plan: Instalment[] = [];
+  for (const r of rows) {
+    if (!isDay(r?.due)) return { error: 'Every instalment needs a due date.' };
+    if (!money(r.amount) || r.amount === 0) return { error: 'Every instalment needs an amount above 0.' };
+    plan.push({ due: r.due, amount: r.amount });
+  }
+  const sum = plan.reduce((a, b) => a + b.amount, 0);
+  if (sum !== raw.fee) return { error: `The instalments add up to ₹${sum.toLocaleString('en-IN')}, but the agreed fee is ₹${raw.fee.toLocaleString('en-IN')}.` };
+  plan.sort((a, b) => a.due.localeCompare(b.due));
+  return { fee: raw.fee, plan, note: text(raw.note, 500) };
+}
+
+export function readPayment(raw: any, now = today()): PaymentInput | { error: string } {
+  if (typeof raw?.key !== 'string' || !UUID_RE.test(raw.key)) return { error: 'Reload the page and try again.' };
+  if (!money(raw.amount) || raw.amount === 0) return { error: 'The amount must be a whole number of rupees above 0.' };
+  if (!METHODS.includes(raw.method)) return { error: 'Choose how it was paid.' };
+  if (!isDay(raw.paidOn)) return { error: 'Choose the date it was paid.' };
+  if (raw.paidOn > now) return { error: 'The payment date is in the future.' };
+  return { key: raw.key, amount: raw.amount, method: raw.method, reference: text(raw.reference, 80), paidOn: raw.paidOn };
+}
+
+/** Where an enrolment stands. Payments fill the instalments from the first; what a student who left still owed isn't chased. */
+export function standing(e: { fee: number; plan: Instalment[]; status: EnrolmentStatus }, paid: number, now: string) {
+  const balance = e.status === 'left' ? 0 : e.fee - paid;
+  let covered = paid;
+  let overdue = 0;
+  let next: Instalment | null = null;
+  if (balance > 0) {
+    for (const i of e.plan) {
+      const open = i.amount - Math.min(covered, i.amount);
+      covered -= i.amount - open;
+      if (!open) continue;
+      if (i.due < now) overdue += open;
+      next ??= { due: i.due, amount: open };
+    }
+  }
+  return { paid, balance, overdue, next };
+}
+
+/* ── Database ─────────────────────────────────────────────────────────── */
+
+export const listCourses = async () =>
+  (
+    await query(
+      `SELECT c.id, c.name, c.duration, c.fee, c.instalments, c.blueprint_id, c.active, b.name AS blueprint_name,
+              c.summary, c.syllabus, c.modes, c.listed, c.show_fee,
+              (SELECT count(*)::int FROM enrolments e WHERE e.course_id = c.id AND e.status = 'active') AS students,
+              EXISTS (SELECT 1 FROM enrolments e WHERE e.course_id = c.id) AS used
+       FROM courses c LEFT JOIN blueprints b ON b.id = c.blueprint_id ORDER BY c.active DESC, c.name`,
+    )
+  ).rows;
+
+/** id null creates. Null when that course is gone. Enrolments keep the fee they agreed. */
+export async function saveCourse(id: number | null, c: CourseInput): Promise<number | null> {
+  const v = [c.name, c.duration, c.fee, c.instalments, c.blueprintId, c.active, c.summary ?? '', c.syllabus ?? '', c.modes ?? 'both', c.listed ?? false, c.showFee ?? false];
+  const r =
+    id === null
+      ? await query(
+          `INSERT INTO courses (name, duration, fee, instalments, blueprint_id, active, summary, syllabus, modes, listed, show_fee)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+          v,
+        )
+      : await query(
+          `UPDATE courses SET name=$1, duration=$2, fee=$3, instalments=$4, blueprint_id=$5, active=$6,
+                              summary=$7, syllabus=$8, modes=$9, listed=$10, show_fee=$11 WHERE id=$12 RETURNING id`,
+          [...v, id],
+        );
+  return r.rows[0]?.id ?? null;
+}
+
+export const deleteCourse = async (id: number): Promise<string | null> => (await query('DELETE FROM courses WHERE id = $1 RETURNING name', [id])).rows[0]?.name ?? null;
+
+/** Every enrolment with its payments and standing, newest first, plus what came in this month. */
+// ponytail: sends everything at once and the page filters it; page by year when there are thousands.
+export async function feeBook(now = today()) {
+  const [enrolments, payments, reminders] = await Promise.all([
+    query(
+      `SELECT e.id, e.userid, e.student, e.batch, e.course_id, c.name AS course, e.list_fee, e.fee, e.plan, e.status, e.note, e.created_at
+       FROM enrolments e JOIN courses c ON c.id = e.course_id ORDER BY e.id DESC`,
+    ),
+    query(
+      `SELECT id, enrolment_id, amount, method, reference, paid_on::text AS paid_on, created_by, voided_at, void_reason
+       FROM payments ORDER BY paid_on DESC, id DESC`,
+    ),
+    // One that failed or was stopped doesn't count: the student never got it.
+    query(`SELECT enrolment_id, MAX(queued_at) AS at FROM wa_messages WHERE enrolment_id IS NOT NULL AND status IN ('queued', 'sent', 'unknown') GROUP BY 1`),
+  ]);
+  const byEnrolment = new Map<number, any[]>();
+  const reminded = new Map<number, Date>(reminders.rows.map((r) => [r.enrolment_id, r.at]));
+  let collected = 0;
+  for (const p of payments.rows) {
+    byEnrolment.set(p.enrolment_id, [...(byEnrolment.get(p.enrolment_id) ?? []), p]);
+    if (!p.voided_at && p.paid_on.slice(0, 7) === now.slice(0, 7)) collected += p.amount;
+  }
+  return {
+    today: now,
+    collected,
+    enrolments: enrolments.rows.map((e) => {
+      const mine = byEnrolment.get(e.id) ?? [];
+      const paid = mine.reduce((a, p) => a + (p.voided_at ? 0 : p.amount), 0);
+      return { ...e, ...standing(e, paid, now), reminded: reminded.get(e.id) ?? null, payments: mine };
+    }),
+  };
+}
+
+export async function enrol(who: { userid: string; student: string; batch: string }, courseId: number, t: EnrolmentTerms, by: string): Promise<number | null> {
+  return (
+    (
+      await query(
+        `INSERT INTO enrolments (userid, student, batch, course_id, list_fee, fee, plan, note, created_by)
+         SELECT $1, $2, $3, id, fee, $5, $6, $7, $8 FROM courses WHERE id = $4 AND active RETURNING id`,
+        [who.userid, who.student, who.batch, courseId, t.fee, JSON.stringify(t.plan), t.note, by],
+      )
+    ).rows[0]?.id ?? null
+  );
+}
+
+/** Run `fn` with the enrolment locked, so two payments (or a payment and a fee change) can't both pass the same check. */
+async function locked<T>(id: number, fn: (e: { userid: string; fee: number; status: EnrolmentStatus; paid: number }, q: (t: string, p: any[]) => Promise<any>) => Promise<T>) {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const e = (await client.query('SELECT userid, fee, status FROM enrolments WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    if (!e) {
+      await client.query('ROLLBACK');
+      return { error: 'That enrolment doesn’t exist any more.' };
+    }
+    const paid = (await client.query('SELECT COALESCE(SUM(amount), 0)::int AS paid FROM payments WHERE enrolment_id = $1 AND voided_at IS NULL', [id])).rows[0].paid;
+    const out = await fn({ ...e, paid }, (t, p) => client.query(t, p));
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+const rupees = (n: number) => `₹${n.toLocaleString('en-IN')}`;
+
+/** What a reminder says is out of date once the money or the terms change, so one still waiting is dropped. */
+const dropReminder = (q: (t: string, p: any[]) => Promise<any>, ids: number[], why = 'The fee record changed before this was sent.') =>
+  q(`UPDATE wa_messages SET status = 'cancelled', error = $2, done_at = NOW() WHERE enrolment_id = ANY($1) AND status = 'queued'`, [ids, why]);
+
+export const changeEnrolment = (id: number, t: EnrolmentTerms, status: EnrolmentStatus) =>
+  locked(id, async (e, q) => {
+    if (t.fee < e.paid) return { error: `${rupees(e.paid)} is already paid, so the fee can’t be lower than that.` };
+    await q('UPDATE enrolments SET fee = $2, plan = $3, note = $4, status = $5 WHERE id = $1', [id, t.fee, JSON.stringify(t.plan), t.note, status]);
+    await dropReminder(q, [id]);
+    return { userid: e.userid };
+  });
+
+/** Records a payment once: sending the same key again returns the first receipt. */
+export const pay = (id: number, p: PaymentInput, by: string) =>
+  locked(id, async (e, q) => {
+    const before = (await q('SELECT id, enrolment_id, amount FROM payments WHERE request_key = $1', [p.key])).rows[0];
+    if (before) {
+      if (before.enrolment_id !== id) return { error: 'Reload the page and try again.' };
+      // The first try did get through; a changed amount must not look saved.
+      if (before.amount !== p.amount) return { error: `${rupees(before.amount)} was already saved as receipt ${before.id}. Reload the page to see it.` };
+      return { userid: e.userid, receipt: before.id as number, repeated: true };
+    }
+    if (p.amount > e.fee - e.paid) return { error: `Only ${rupees(Math.max(0, e.fee - e.paid))} is left to pay.` };
+    const r = await q(
+      'INSERT INTO payments (enrolment_id, request_key, amount, method, reference, paid_on, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+      [id, p.key, p.amount, p.method, p.reference, p.paidOn, by],
+    );
+    await dropReminder(q, [id]);
+    return { userid: e.userid, receipt: r.rows[0].id as number, repeated: false };
+  });
+
+export async function voidPayment(id: number, reason: string, by: string): Promise<boolean> {
+  const enrolment = (await query('SELECT enrolment_id FROM payments WHERE id = $1', [id])).rows[0]?.enrolment_id;
+  if (!enrolment) return false;
+  const r = await locked(enrolment, async (_e, q) => {
+    const done = (await q('UPDATE payments SET voided_at = NOW(), voided_by = $2, void_reason = $3 WHERE id = $1 AND voided_at IS NULL', [id, by, reason])).rowCount === 1;
+    if (done) await dropReminder(q, [enrolment]);
+    return done;
+  });
+  return r === true;
+}
+
+/**
+ * A deleted student's username can be given to somebody new, who must not inherit the old fees or be reminded of them.
+ * The records stay, under a name no account can have.
+ */
+export const closeAccount = (userid: string) =>
+  query(`UPDATE enrolments SET userid = userid || to_char(NOW(), '" (deleted "YYYY-MM-DD HH24:MI:SS")"') WHERE userid = $1`, [userid]);
+
+/* ── Reminders ────────────────────────────────────────────────────────── */
+
+// Keep in step with reminderText in frontend/src/lib/fees.ts, which shows the owner what will be sent.
+const REMINDER_WORDS = ['name', 'course', 'amount', 'date'];
+const DATE = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+export function readReminder(raw: unknown): { text: string } | { error: string } {
+  const t = typeof raw === 'string' ? raw.trim() : '';
+  if (!t || t.length > 1000) return { error: 'Write a reminder of up to 1,000 characters.' };
+  const wrong = [...t.matchAll(/\{([^{}]*)\}/g)].find((m) => !REMINDER_WORDS.includes(m[1]));
+  if (wrong) return { error: `${wrong[0]} can’t be filled in. Use {name}, {course}, {amount} or {date}.` };
+  return { text: t };
+}
+
+/** Every word in one pass, so a course called “{name}” stays as it is. */
+export function reminderText(template: string, e: { student: string; course: string; overdue: number; next: Instalment | null }): string {
+  const words = { name: e.student.split(' ')[0], course: e.course, amount: rupees(e.overdue), date: e.next ? DATE.format(new Date(`${e.next.due}T00:00:00Z`)) : '' };
+  return template.replace(/\{(name|course|amount|date)\}/g, (_, w: keyof typeof words) => words[w]);
+}
+
+/**
+ * Queue a reminder for each of these enrolments that is still overdue, can be reached, and wasn't reminded today.
+ * Amounts are read now, not taken from the browser. Returns the enrolments it queued.
+ */
+export async function remind(ids: number[], from: { id: string; name: string }, template: string, by: string): Promise<number[]> {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    // Holds off payments (see locked) and a second press of Send until these are queued.
+    await client.query('SELECT 1 FROM enrolments WHERE id = ANY($1) ORDER BY id FOR UPDATE', [ids]);
+    const now = today();
+    const [book, contacts] = await Promise.all([feeBook(now), listContacts()]);
+    const due = book.enrolments.filter((e) => {
+      const c = contacts[e.userid];
+      return ids.includes(e.id) && e.overdue > 0 && c?.phone && !c.opted_out && !(e.reminded && today(e.reminded) === now);
+    });
+    if (due.length) {
+      // One from an earlier day can still be waiting if the number was offline. They get today's instead, not both.
+      await dropReminder((t, p) => client.query(t, p), due.map((e) => e.id), 'A newer reminder replaced this one.');
+      const broadcast = (
+        await client.query('INSERT INTO wa_broadcasts (session_id, session_name, body, created_by, fees) VALUES ($1, $2, $3, $4, TRUE) RETURNING id', [from.id, from.name, template, by])
+      ).rows[0].id;
+      await client.query(
+        `INSERT INTO wa_messages (broadcast_id, enrolment_id, userid, name, phone, body)
+         SELECT $1, * FROM unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[])`,
+        [broadcast, due.map((e) => e.id), due.map((e) => e.userid), due.map((e) => e.student), due.map((e) => contacts[e.userid].phone), due.map((e) => reminderText(template, e))],
+      );
+    }
+    await client.query('COMMIT');
+    return due.map((e) => e.id);
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}

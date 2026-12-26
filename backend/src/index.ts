@@ -10,8 +10,11 @@ import { autoStopRouter } from './routes/autoStop.js';
 import { healthRouter } from './routes/health.js';
 import { settingsRouter, upstream } from './routes/settings.js';
 import { adminRouter } from './routes/admin.js';
+import { feesRouter } from './routes/fees.js';
 import { labsRouter } from './routes/labs.js';
 import { adminMessagingRouter, updatesRouter } from './routes/messaging.js';
+import { academyRouter, meRouter } from './routes/academy.js';
+import { publicRouter } from './routes/public.js';
 import { attachConsoleWebSocketUpgrade, consoleRouter } from './services/consoleProxy.js';
 import { loadSettings, settings } from './services/settings.js';
 import { syncPrimaryNode } from './services/nodes.js';
@@ -22,6 +25,7 @@ import { startPointsMeter, stopPointsMeter } from './services/points.js';
 import { recoverJobs } from './services/jobs.js';
 import { startOutbox, stopOutbox } from './services/whatsapp.js';
 import { startDesk, stopDesk } from './services/desk.js';
+import { startGrader, stopGrader } from './services/grading.js';
 
 const app = express();
 
@@ -70,8 +74,12 @@ app.use('/api/labs', labsRouter);
 app.use('/api/console', consoleRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/admin/messaging', adminMessagingRouter); // before adminRouter, so the admin check runs once
+app.use('/api/admin/fees', feesRouter);
+app.use('/api/admin/academy', academyRouter);
 app.use('/api/admin', adminRouter);
 app.use('/api/updates', updatesRouter);
+app.use('/api/public', publicRouter);
+app.use('/api/me', meRouter);
 // nginx asks this on every Proxmox request; nginx only exposes /api/, so it stays internal.
 app.get('/internal/upstream', upstream);
 
@@ -120,6 +128,7 @@ async function start() {
     startAutoscaler();
     startOutbox();
     startDesk();
+    await startGrader();
     logger.info('Auto-stop scheduler, points meter and multi-node autoscaler started');
 
     // Start server
@@ -138,6 +147,7 @@ async function start() {
       stopAutoscaler();
       stopOutbox();
       stopDesk();
+      stopGrader();
       server.close(() => {
         logger.info('HTTP server closed');
         process.exit(0);

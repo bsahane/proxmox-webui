@@ -36,8 +36,10 @@ export function statusOf(m: Machine, pending: LabAction | null) {
 }
 
 export function useMyFleet() {
+  const username = useAuthStore((s) => s.username);
   return useQuery({
-    queryKey: ['machines'],
+    queryKey: ['machines', username],
+    enabled: username !== null,
     queryFn: () => proxmoxApi.myFleet(),
     refetchInterval: (q) => {
       const busy = q.state.data?.labs.some((l) =>

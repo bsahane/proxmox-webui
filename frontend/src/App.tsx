@@ -12,6 +12,16 @@ import Dashboard from '@/pages/Dashboard';
 const Exam = lazy(() => import('@/pages/Exam'));
 const Updates = lazy(() => import('@/pages/Updates'));
 const Console = lazy(() => import('@/pages/Console'));
+const Courses = lazy(() => import('@/pages/Courses'));
+const Verify = lazy(() => import('@/pages/Verify'));
+const CorporateReport = lazy(() => import('@/pages/CorporateReport'));
+const MyCourse = lazy(() => import('@/pages/MyCourse'));
+const AdminEnquiries = lazy(() => import('@/pages/AdminEnquiries'));
+const AdminClasses = lazy(() => import('@/pages/AdminClasses'));
+const AdminCertificates = lazy(() => import('@/pages/AdminCertificates'));
+const AdminDoubts = lazy(() => import('@/pages/AdminDoubts'));
+const AdminPlacements = lazy(() => import('@/pages/AdminPlacements'));
+const AdminCorporate = lazy(() => import('@/pages/AdminCorporate'));
 const AdminLayout = lazy(() => import('@/pages/Admin'));
 const AdminSettings = lazy(() => import('@/pages/Admin').then((m) => ({ default: m.AdminSettings })));
 const AdminOverview = lazy(() => import('@/pages/AdminOverview'));
@@ -21,6 +31,9 @@ const AdminBlueprints = lazy(() => import('@/pages/AdminBlueprints'));
 const BlueprintEditor = lazy(() => import('@/pages/AdminBlueprints').then((m) => ({ default: m.BlueprintEditor })));
 const AdminTemplates = lazy(() => import('@/pages/AdminTemplates'));
 const AdminLabs = lazy(() => import('@/pages/AdminLabs'));
+const AdminGlance = lazy(() => import('@/pages/AdminGlance'));
+const AdminFees = lazy(() => import('@/pages/AdminFees'));
+const AdminCourses = lazy(() => import('@/pages/AdminFees').then((m) => ({ default: m.AdminCourses })));
 const AdminExams = lazy(() => import('@/pages/AdminExams'));
 const AdminNotes = lazy(() => import('@/pages/AdminNotes'));
 const AdminUpdates = lazy(() => import('@/pages/AdminUpdates'));
@@ -56,7 +69,12 @@ export default function App() {
         <Suspense fallback={<div className="min-h-screen" aria-busy="true" />}>
         <Routes>
           <Route path="/" element={<Login />} />
+          <Route path="/courses" element={<Courses />} />
+          <Route path="/verify" element={<Verify />} />
+          <Route path="/verify/:code" element={<Verify />} />
+          <Route path="/corporate/:code" element={<CorporateReport />} />
           <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
+          <Route path="/course" element={<RequireAuth><MyCourse /></RequireAuth>} />
           <Route path="/exam" element={<RequireAuth><Exam /></RequireAuth>} />
           <Route path="/updates" element={<RequireAuth><Updates /></RequireAuth>} />
           <Route path="/updates/:id" element={<RequireAuth><Updates /></RequireAuth>} />
@@ -69,7 +87,16 @@ export default function App() {
             <Route path="blueprints/new" element={<BlueprintEditor />} />
             <Route path="blueprints/:id" element={<BlueprintEditor />} />
             <Route path="labs" element={<AdminLabs />} />
+            <Route path="classes" element={<AdminClasses />} />
+            <Route path="certificates" element={<AdminCertificates />} />
+            <Route path="enquiries" element={<AdminEnquiries />} />
+            <Route path="doubts" element={<AdminDoubts />} />
+            <Route path="placements" element={<AdminPlacements />} />
+            <Route path="corporate" element={<AdminCorporate />} />
             <Route path="exams" element={<AdminExams />} />
+            <Route path="glance" element={<AdminGlance />} />
+            <Route path="fees" element={<AdminFees />} />
+            <Route path="courses" element={<AdminCourses />} />
             <Route path="notes" element={<AdminNotes />} />
             <Route path="updates" element={<AdminUpdates />} />
             <Route path="whatsapp" element={<AdminWhatsApp />} />

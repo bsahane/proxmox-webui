@@ -108,8 +108,11 @@ function Attention({ setup, nodes }: { setup: ReadinessCheck[]; nodes: NodeInfo[
   const labs = useQuery({ queryKey: ['labs'], queryFn: () => proxmoxApi.labs(), refetchInterval: 15_000 });
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students() });
   const desk = useQuery({ queryKey: ['desk'], queryFn: () => proxmoxApi.desk(), refetchInterval: 30_000 });
+  const enquiries = useQuery({ queryKey: ['enquiries'], queryFn: () => proxmoxApi.enquiries(), refetchInterval: 60_000 });
+  const doubts = useQuery({ queryKey: ['admin-doubts'], queryFn: () => proxmoxApi.adminDoubts(), refetchInterval: 30_000 });
+  const centre = useQuery({ queryKey: ['admin-exam-centre'], queryFn: () => proxmoxApi.adminExamCentre(), refetchInterval: 60_000 });
 
-  const all = [jobs, labs, students, desk];
+  const all = [jobs, labs, students, desk, enquiries, doubts, centre];
   const failed = all.some((x) => x.isLoadingError);
   const now = Date.now();
   const todo: Todo[] = [];
@@ -128,7 +131,16 @@ function Attention({ setup, nodes }: { setup: ReadinessCheck[]; nodes: NodeInfo[
   add(waitingJobs.length > 0 && { key: 'jobs', text: `${plural(waitingJobs.length, 'job')} waiting for your decision`, detail: names(waitingJobs.map((j) => j.payload.summary ?? j.kind)), to: '/admin/jobs', action: 'Review' });
 
   const chats = desk.data?.chats.filter((c) => c.waiting).length ?? 0;
-  add(chats > 0 && { key: 'desk', text: `${plural(chats, 'enquiry', 'enquiries')} waiting for a reply`, to: '/admin/desk', action: 'Open the desk' });
+  add(chats > 0 && { key: 'desk', text: `${plural(chats, 'WhatsApp chat')} waiting for a reply`, to: '/admin/desk', action: 'Open the desk' });
+
+  const newWebEnq = enquiries.data?.filter((e) => e.status === 'new').length ?? 0;
+  add(newWebEnq > 0 && { key: 'enquiries', text: `${plural(newWebEnq, 'course enquiry', 'course enquiries')} to call back`, to: '/admin/enquiries', action: 'Open enquiries' });
+
+  const openDoubts = doubts.data?.filter((d) => d.status === 'open').length ?? 0;
+  add(openDoubts > 0 && { key: 'doubts', text: `${plural(openDoubts, 'student doubt')} waiting for an instructor`, to: '/admin/doubts', action: 'Answer doubts' });
+
+  const examReqs = centre.data?.bookings.filter((b) => b.status === 'requested').length ?? 0;
+  add(examReqs > 0 && { key: 'exam-centre', text: `${plural(examReqs, 'Red Hat exam seat request')} to confirm`, to: '/admin/exams?tab=centre', action: 'Exam centre' });
 
   // Below an hour of one machine, the same line the student sees.
   const short = students.data?.filter((s) => s.enabled && s.points && s.points.balance_seconds <= 3600) ?? [];

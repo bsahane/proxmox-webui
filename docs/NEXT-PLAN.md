@@ -162,7 +162,7 @@ What changed: [ADMIN-PLAN.md](ADMIN-PLAN.md), Phase 7. Checked against a mock Pr
 
 ## 6. Not in this plan (don't start without the user)
 
-Graded exams via the guest agent, server-side exam sessions with power lock, console extras, HttpOnly sessions, an instructor tier narrower than admin, LDAP sync. See README "Roadmap" and ADMIN-PLAN section 9 "Later".
+Graded exams via the guest agent (designed in [GRADING-PLAN.md](GRADING-PLAN.md), not built), server-side exam sessions with power lock, console extras, HttpOnly sessions, an instructor tier narrower than admin, LDAP sync. See README "Roadmap" and ADMIN-PLAN section 9 "Later".
 
 ## 7. Handoff checklist when you stop
 

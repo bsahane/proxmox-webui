@@ -95,6 +95,16 @@ Settings live in PostgreSQL and win over the env values below, which are only st
 If the Proxmox server moves and nobody can sign in, clear the saved host and set it again on the sign-in page:
 `./db-shell.sh` → `UPDATE app_settings SET value = value - 'host';` → `./restart.sh`.
 
+**Courses and fees** (Admin → Owner) are visible only to owner accounts. The first admin to press *Make me the owner* becomes
+the owner and can add others at the bottom of the Fees page. Locked out? `./db-shell.sh` →
+`UPDATE app_settings SET value = value - 'owners';` → `./restart.sh`, then claim it again. Fee records are not affected.
+**At a glance** puts each student's courses, balance, lab and running machines on one line, and picks out mismatches such as a
+student who left but still has a lab.
+Deleting a student keeps their fee records, marked as deleted, so a new student can safely reuse the username.
+
+**Remind overdue** on the Fees page writes to students on WhatsApp. It never sends by itself: an owner checks the list and
+presses Send. Each enrolment gets at most one reminder a day, and one still waiting is dropped if the student pays first.
+
 | Variable | Required | Meaning |
 |---|---|---|
 | `PROXMOX_HOST` / `PROXMOX_PORT` | no / `8006` | Starting Proxmox host; empty means "set it on the sign-in page" |
@@ -130,15 +140,49 @@ Each number has its own switches on that page: **Switched on** (off = this app n
 - The conversation and your class details are sent to the provider you pick. Claude Opus 5.6 needs an account with 30-day data retention.
 - Chats are erased from this app after 90 quiet days.
 
-### Certificates
+### Institute: course page, enquiries, classes, attendance and certificates
 
-- **`selfsigned`** (default): works anywhere; browsers warn once, then you continue past it.
+For the training institute side (built for Skynet Linux Training Institute's RHCSA, RHCE, OpenShift, Ansible, AWS, DevOps and Python batches):
+
+- **Public course page** (`/courses`, no sign-in): lists the courses an owner ticks *Show on the course page* under **Owner → Courses**, with a summary, a Markdown syllabus, online/classroom, and the fee only if *Show the fee to visitors* is ticked. Visitors leave an enquiry (name, mobile, course, preference). Five enquiries per address per hour; a hidden field drops form-filling bots; the same number again within 10 minutes updates the first enquiry.
+- **Enquiries** (`/admin/enquiries`, every admin): New → Contacted → Demo booked → Joined / Not joining, with a note, a follow-up date (due ones are counted at the top), and one-tap call or WhatsApp.
+- **Classes** (`/admin/classes`): a timetable per batch (a batch is a cohort), once, every weekday or weekly, classroom or online with a meeting link; cancel or restore a class; take the **register** (Present / Late / Absent, *Everyone else present*); per-student attendance with the lowest first; a **Syllabus** checklist linked to a course's Markdown syllabus; **Feedback** check-in surveys after each module; and automatic **WhatsApp alerts** (pre-class reminders with online links plus absence check-ins through the outbox). Times are India time.
+- **Doubts** (`/admin/doubts`): technical questions students ask from their Course page or document reader, linked to the lab pool or note, with one-click **Draft with AI** (reviewed by the instructor before sending).
+- **Placements** (`/admin/placements`): job and internship openings, open-to-work student profiles and resume links, and transparent application stages (Applied → Shortlisted → Interview → Offered → Placed).
+- **Exams & Red Hat Exam Centre** (`/admin/exams`): live and finished practice exams (including **auto-graded exams** via QEMU guest-agent check scripts on question papers, with check-by-check breakdown and *Grade again*), plus official Red Hat certification exam centre kiosk slots (`EX200`, `EX294`, `EX280`), Red Hat ID seat bookings, and official score records.
+- **Corporate** (`/admin/corporate` and `/corporate/:code`): link client companies to one or more cohorts and share a read-only, print-ready HR training report (sessions delivered, syllabus %, attendance %, lab hours, practice exam scores and verified certificates).
+- **Certificates** (`/admin/certificates`): issue a completion certificate to a student; each has a code like `ABCD-EFGH-JKLM` that anyone can check at **`/verify`**, which also prints it (A4 landscape). A wrong one is revoked with a reason, never deleted.
+- **Student → Course** (`/course`): four tabs — **Classes & progress** (module feedback check-ins, upcoming classes with *Join now*, batch syllabus checklist, attendance %, own fees/receipts and certificates), **Doubts**, **Placements** (career profile & openings) and **Exam centre** (kiosk seat requests & official scores).
+- **Settings → Institute**: the name, tagline, phone, address and certificate signatory shown on the course page and certificates.
+
+### Certificates (HTTPS): works anywhere; browsers warn once, then you continue past it.
 - **`mkcert`**: no warnings on machines that trust your local CA. Install mkcert on the host (`brew install mkcert`, then `mkcert -install`) and set `CERT_METHOD=mkcert`. To skip installing mkcert, run `docker compose --profile setup run --rm mkcert-setup`. It creates a CA in a container and exports it to `ca-export/mkcert-ca.pem` so you can import it into each student machine's trust store.
 - **`letsencrypt`**: publicly trusted. It needs a public DNS name pointing at this host with port 80 reachable, and doesn't work for `localhost` or private IPs.
 
 After changing the method, run `./deploy.sh` again.
 
-Day-to-day: `./start.sh`, `./stop.sh`, `./restart.sh`, `./status.sh`, `./logs.sh [service]`, `./rebuild.sh`, `./db-shell.sh`.
+### Backups
+
+The `backup` service saves the whole database every night at 02:00 (`BACKUP_HOUR`, in the `TZ` from `.env`) and restores each
+backup into a scratch database before it counts. If the server was off, it catches up later that day. Files older than 30 days
+(`BACKUP_KEEP_DAYS`) are deleted, but only after a newer backup has succeeded. The Fees page shows the last backup and warns
+once it is over 36 hours old; `./status.sh` shows it too. `./deploy.sh` also takes one before it changes anything.
+
+```bash
+./backup.sh              # back up now
+./restore.sh             # list the backups
+./restore.sh FILE        # put one back; the database it replaces is kept under another name
+```
+
+- **Set `BACKUP_DIR` to another disk or a mounted NAS folder.** The default, `./backups`, is on the same disk as the database,
+  so one disk failure takes both.
+- **Keep a copy of `.env` somewhere safe.** Saved tokens and keys are encrypted with `TOKEN_ENCRYPTION_KEY` (or
+  `POSTGRES_PASSWORD` when that is empty) and can't be read without it. Fees and courses don't need it.
+- Backup files hold student names and fees, unencrypted. Keep the folder private.
+- Not covered: lab machines (Proxmox's own backups do that) and the linked WhatsApp numbers, which you would link again.
+- On a new server: copy over `.env` and the backup folder, run `./deploy.sh`, then `./restore.sh FILE`.
+
+Day-to-day: `./start.sh`, `./stop.sh`, `./restart.sh`, `./status.sh`, `./logs.sh [service]`, `./rebuild.sh`, `./db-shell.sh`, `./backup.sh`, `./restore.sh`.
 
 ---
 

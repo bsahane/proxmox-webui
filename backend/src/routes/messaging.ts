@@ -10,11 +10,11 @@ import {
 import { PROVIDERS, QUESTION_TYPES, activeAi, isProvider, listModels, savedAi, type AiTarget, type ModelByType, type ProviderId, type QuestionType } from '../services/ai.js';
 import { deletePost, inAudience, listPosts, openPost, postBody, readAudience, readPost, savePost, visiblePosts, type Reader } from '../services/posts.js';
 import { asAdmin, authCookie, verifyTicketIdentity } from '../services/proxmox.js';
-import { saveSettings, settings } from '../services/settings.js';
+import { isOwner, saveSettings, settings } from '../services/settings.js';
 import { USERID_RE, isActive, listStudents, ownCohorts } from '../services/students.js';
 import {
   MAX_TEXT, PHONE_HELP, broadcastMessages, cancelBroadcast, createBroadcast, getContact, listBroadcasts, listContacts, normalizePhone,
-  pausedNumbers, retryBroadcast, saveContacts, saveOwnContact, unpause,
+  pausedNumbers, readySender, retryBroadcast, saveContacts, saveOwnContact, unpause,
 } from '../services/whatsapp.js';
 import { encryptSecret } from '../utils/crypto.js';
 
@@ -171,12 +171,12 @@ adminMessagingRouter.delete('/whatsapp/numbers/:number', wrap(async (req, res) =
 }));
 
 adminMessagingRouter.get('/whatsapp/messages', wrap(async (_req, res) => {
-  res.json(await listBroadcasts());
+  res.json(await listBroadcasts(isOwner(res.locals.admin)));
 }));
 
 adminMessagingRouter.get('/whatsapp/messages/:id', wrap(async (req, res) => {
   const id = rowId(req.params.id);
-  res.json(id === null ? [] : await broadcastMessages(id));
+  res.json(id === null ? [] : await broadcastMessages(id, isOwner(res.locals.admin)));
 }));
 
 /** Queue one text for everyone in the audience who has a number and hasn't stopped messages. */
@@ -185,10 +185,8 @@ adminMessagingRouter.post('/whatsapp/messages', wrap(async (req, res) => {
   const audience = readAudience(req.body);
   if (!text || text.length > MAX_TEXT) return reply(res, 400, `Write a message of up to ${MAX_TEXT} characters.`);
   if ('error' in audience) return reply(res, 400, audience.error);
-  if (!NUMBER_ID_RE.test(String(req.body?.numberId ?? ''))) return reply(res, 400, 'Pick the number to send from.');
-  const from = await getNumber(req.body.numberId);
-  if (!useOf(from.id).on) return reply(res, 409, `“${from.name}” is switched off. Switch it on or pick another number.`);
-  if (from.status !== 'ready') return reply(res, 409, `“${from.name}” isn’t connected. Connect it first or pick another number.`);
+  const from = await readySender(req.body?.numberId);
+  if ('error' in from) return reply(res, 409, from.error);
 
   const contacts = await listContacts();
   const people = (await students(res)).filter((s) => isActive(s) && inAudience(audience, s));
@@ -204,7 +202,7 @@ adminMessagingRouter.post('/whatsapp/messages', wrap(async (req, res) => {
 
 adminMessagingRouter.post('/whatsapp/messages/:id/cancel', wrap(async (req, res) => {
   const id = rowId(req.params.id);
-  const n = id === null ? 0 : await cancelBroadcast(id);
+  const n = id === null ? 0 : await cancelBroadcast(id, isOwner(res.locals.admin));
   if (n) await audit(res.locals.admin, 'whatsapp.cancel', null, { messageId: id, students: n });
   res.json({ cancelled: n });
 }));

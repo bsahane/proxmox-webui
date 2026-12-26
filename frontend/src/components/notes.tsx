@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
-import { BookOpen, Check, FileQuestion, Flag, Loader2, X } from 'lucide-react';
+import { BookOpen, Check, FileQuestion, Flag, HelpCircle, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TaskSlot, countMarks, markTask, type ExamSession, type Mark } from '@/lib/exam';
 import type { ExamTask } from '@/lib/exam-tasks';
@@ -117,6 +118,14 @@ export function NotesPanel({
           <p className="min-w-0 flex-1 truncate text-sm font-medium" title={note.title}>
             {note.title}
           </p>
+        )}
+        {!tracker && (
+          <Button size="sm" variant={night ? 'night-ghost' : 'ghost'} asChild>
+            <Link to={`/course?tab=doubts&note=${note.id}`} onClick={onClose}>
+              <HelpCircle aria-hidden />
+              <span className="max-sm:sr-only">Ask doubt</span>
+            </Link>
+          </Button>
         )}
         <Button size="icon" variant={night ? 'night-ghost' : 'ghost'} onClick={onClose} aria-label="Close notes" title="Close notes">
           <X />
