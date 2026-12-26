@@ -5,6 +5,7 @@ import { Award, CheckCircle2, FileSpreadsheet, Loader2, Server } from 'lucide-re
 import { Button } from '@/components/ui/button';
 import { Alert } from '@/components/ui/feedback';
 import { currentAttribution, dialDigits } from '@/lib/academy';
+import { tPublic, usePublicLocale } from '@/lib/i18n';
 import { usePublicCourses } from '@/lib/lab';
 import { useSeoMeta } from '@/lib/seo';
 import { APP_NAME, cn } from '@/lib/utils';
@@ -25,6 +26,7 @@ const EMPTY_FORM = {
 };
 
 export default function CorporateTraining() {
+  const [locale] = usePublicLocale();
   const page = usePublicCourses();
   const institute = page.data?.institute;
   const brand = institute?.name || APP_NAME;
@@ -69,13 +71,13 @@ export default function CorporateTraining() {
       <main className="mx-auto max-w-6xl px-4 pb-20 pt-8 sm:px-6 sm:pt-12">
         <div className="max-w-3xl">
           <p className="inline-flex items-center gap-1.5 rounded-control border border-line bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink">
-            Corporate &amp; Enterprise Upskilling
+            {tPublic(locale, 'corporateBadge')}
           </p>
           <h1 className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">
-            Hands-on Linux, OpenShift, Ansible &amp; Cloud training for engineering teams
+            {tPublic(locale, 'corporateHeading')}
           </h1>
           <p className="mt-2 text-lg text-ink-2">
-            Upskill SRE, platform, infrastructure, and DevOps cohorts on dedicated multi-VM lab pods — zero local laptop setup, real troubleshooting scenarios, and live progress reports for L&amp;D and engineering managers.
+            {tPublic(locale, 'corporateSubtext')}
           </p>
         </div>
 
@@ -127,9 +129,13 @@ export default function CorporateTraining() {
             {send.isSuccess ? (
               <div className={cn(panel, 'p-6')} role="status">
                 <CheckCircle2 className="h-6 w-6 text-ok" aria-hidden />
-                <h2 className="mt-3 text-lg font-semibold">Proposal request received</h2>
+                <h2 className="mt-3 text-lg font-semibold">{tPublic(locale, 'proposalReceivedTitle')}</h2>
                 <p className="mt-1.5 text-sm text-ink-2">
-                  Thank you, {f.name.split(' ')[0]}. Our corporate training coordinator will reach out to {f.company} on {f.phone} with a tailored curriculum and schedule proposal.
+                  {tPublic(locale, 'proposalReceivedBody', {
+                    name: f.name.split(' ')[0],
+                    company: f.company,
+                    phone: f.phone,
+                  })}
                 </p>
                 <Button
                   className="mt-5"
@@ -139,7 +145,7 @@ export default function CorporateTraining() {
                     send.reset();
                   }}
                 >
-                  Submit another request
+                  {tPublic(locale, 'submitAnotherRequest')}
                 </Button>
               </div>
             ) : (
@@ -150,14 +156,14 @@ export default function CorporateTraining() {
               >
                 <div>
                   <h2 id="corp-proposal-title" className="text-lg font-semibold">
-                    Request a training proposal
+                    {tPublic(locale, 'requestProposal')}
                   </h2>
                   <p className="mt-1 text-sm text-ink-2">
-                    Tell us your team size and target stack for a custom syllabus and quote.
+                    {tPublic(locale, 'requestProposalSub')}
                   </p>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-[1fr_7.5rem]">
-                  <Field id="corp-company" label="Company / organisation">
+                  <Field id="corp-company" label={tPublic(locale, 'companyName')}>
                     <input
                       id="corp-company"
                       className="field"
@@ -169,7 +175,7 @@ export default function CorporateTraining() {
                       required
                     />
                   </Field>
-                  <Field id="corp-headcount" label="Team size">
+                  <Field id="corp-headcount" label={tPublic(locale, 'teamSize')}>
                     <input
                       id="corp-headcount"
                       type="number"
@@ -182,7 +188,7 @@ export default function CorporateTraining() {
                     />
                   </Field>
                 </div>
-                <Field id="corp-name" label="Your name">
+                <Field id="corp-name" label={tPublic(locale, 'yourName')}>
                   <input
                     id="corp-name"
                     className="field"
@@ -194,7 +200,7 @@ export default function CorporateTraining() {
                   />
                 </Field>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <Field id="corp-phone" label="Phone / WhatsApp">
+                  <Field id="corp-phone" label={tPublic(locale, 'mobileWhatsapp')}>
                     <input
                       id="corp-phone"
                       type="tel"
@@ -208,7 +214,7 @@ export default function CorporateTraining() {
                       required
                     />
                   </Field>
-                  <Field id="corp-email" label="Work email">
+                  <Field id="corp-email" label={tPublic(locale, 'workEmail')}>
                     <input
                       id="corp-email"
                       type="email"
@@ -221,13 +227,13 @@ export default function CorporateTraining() {
                   </Field>
                 </div>
                 <fieldset>
-                  <legend className="field-label">Delivery mode</legend>
+                  <legend className="field-label">{tPublic(locale, 'deliveryMode')}</legend>
                   <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
                     {(
                       [
-                        ['', 'Flexible / Hybrid'],
-                        ['online', 'Live Online'],
-                        ['offline', 'Onsite / Classroom'],
+                        ['', tPublic(locale, 'modeFlexibleHybrid')],
+                        ['online', tPublic(locale, 'modeLiveOnline')],
+                        ['offline', tPublic(locale, 'modeOnsiteClassroom')],
                       ] as const
                     ).map(([v, label]) => (
                       <label key={v} className="inline-flex items-center gap-2">
@@ -242,7 +248,7 @@ export default function CorporateTraining() {
                     ))}
                   </div>
                 </fieldset>
-                <Field id="corp-message" label="Training goals & technologies">
+                <Field id="corp-message" label={tPublic(locale, 'trainingGoals')}>
                   <textarea
                     id="corp-message"
                     className="field min-h-20"
@@ -271,17 +277,17 @@ export default function CorporateTraining() {
                     required
                   />
                   <span>
-                    I agree to be contacted by phone, email, or WhatsApp regarding this corporate training proposal (see our{' '}
+                    {tPublic(locale, 'dpdpConsentPrefix')}
                     <Link to="/privacy" className="text-accent-ink underline underline-offset-2">
-                      Privacy &amp; AI Desk notice
+                      {tPublic(locale, 'dpdpPrivacyLink')}
                     </Link>
-                    ).
+                    {tPublic(locale, 'dpdpConsentSuffix')}
                   </span>
                 </label>
                 {send.isError && <Alert>{explain(send.error)}</Alert>}
                 <Button type="submit" variant="primary" className="w-full" disabled={send.isPending || !consent}>
                   {send.isPending && <Loader2 className="animate-spin" />}
-                  Request training proposal
+                  {send.isPending ? tPublic(locale, 'sending') : tPublic(locale, 'sendProposalRequest')}
                 </Button>
               </form>
             )}

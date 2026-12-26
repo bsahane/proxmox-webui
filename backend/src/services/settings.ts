@@ -187,6 +187,29 @@ export function normalizeCertificateGates(raw: Partial<CertificateGates> | undef
   };
 }
 
+/** Phase 5 Admissions & Growth settings: referral rewards and automated Google review requests. */
+export interface GrowthSettings {
+  googleReviewUrl: string;
+  googleReviewAutoSend: boolean;
+  defaultReferralRewardInr: number;
+}
+
+export const DEFAULT_GROWTH: GrowthSettings = {
+  googleReviewUrl: '',
+  googleReviewAutoSend: false,
+  defaultReferralRewardInr: 1000,
+};
+
+export function normalizeGrowth(raw: Partial<GrowthSettings> | undefined | null): GrowthSettings {
+  const r = raw ?? {};
+  const reward = intOr(r.defaultReferralRewardInr, DEFAULT_GROWTH.defaultReferralRewardInr);
+  return {
+    googleReviewUrl: typeof r.googleReviewUrl === 'string' ? r.googleReviewUrl.trim().slice(0, 400) : '',
+    googleReviewAutoSend: Boolean(r.googleReviewAutoSend ?? DEFAULT_GROWTH.googleReviewAutoSend),
+    defaultReferralRewardInr: reward >= 0 && reward <= 1_000_000 ? reward : DEFAULT_GROWTH.defaultReferralRewardInr,
+  };
+}
+
 export interface Settings {
   host: string; // empty until first-run setup (or PROXMOX_HOST) sets it
   port: number;
@@ -210,6 +233,7 @@ export interface Settings {
   whatsappCloud: WhatsAppCloudSettings; // Meta Graph API v20.0 credentials
   billing: BillingSettings; // FY invoices, GST, Razorpay, static UPI QR & 9 PM owner digest
   certificateGates: CertificateGates; // certificate eligibility thresholds
+  growth: GrowthSettings; // referrals & Google review automation
 }
 
 /** Automatic WhatsApp alerts for scheduled classes and absences, sent through the existing outbox. */
@@ -288,6 +312,7 @@ let current: Settings = {
   whatsappCloud: { ...EMPTY_WHATSAPP_CLOUD },
   billing: { ...DEFAULT_BILLING },
   certificateGates: { ...DEFAULT_CERTIFICATE_GATES },
+  growth: { ...DEFAULT_GROWTH },
 };
 
 export const settings = (): Settings => current;
@@ -320,6 +345,7 @@ export async function loadSettings(): Promise<void> {
       whatsappCloud: { ...EMPTY_WHATSAPP_CLOUD, ...val.whatsappCloud },
       billing: normalizeBilling(val.billing),
       certificateGates: normalizeCertificateGates(val.certificateGates),
+      growth: normalizeGrowth(val.growth),
     };
   }
 }
@@ -335,6 +361,9 @@ export async function saveSettings(patch: Partial<Settings>): Promise<Settings> 
     certificateGates: patch.certificateGates
       ? normalizeCertificateGates({ ...current.certificateGates, ...patch.certificateGates })
       : current.certificateGates,
+    growth: patch.growth
+      ? normalizeGrowth({ ...current.growth, ...patch.growth })
+      : current.growth,
   };
   await query(
     `INSERT INTO app_settings (id, value) VALUES (1, $1)

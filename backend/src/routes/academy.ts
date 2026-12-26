@@ -44,6 +44,33 @@ import {
   readCertificateGates,
   submitUpiClaim,
 } from '../services/billing.js';
+import {
+  bookInterviewSlot,
+  cancelOwnInterviewBooking,
+  deleteCorporateProposal,
+  deleteInterviewSlot,
+  exportStudentData,
+  getStudentAchievements,
+  isSegmentId,
+  listAdminInterviews,
+  listAdminReferrals,
+  listCorporateProposals,
+  listStudentInterviews,
+  listStudentReferrals,
+  previewCampaignSegment,
+  readCorporateProposal,
+  readGrowthSettings,
+  readInterviewBookingPatch,
+  readInterviewSlot,
+  readReferralRewardInput,
+  rewardReferral,
+  saveCorporateProposal,
+  saveInterviewSlot,
+  sendManualReviewRequests,
+  sendSegmentedCampaign,
+  setStudentLeaderboardOptIn,
+  updateInterviewBooking,
+} from '../services/growth.js';
 import { getPerson, listRosterStudents, rosterPve } from '../services/people.js';
 import { publicInstitute, saveSettings, settings } from '../services/settings.js';
 import { COHORT_RE, USERID_RE, ownCohorts } from '../services/students.js';
@@ -101,6 +128,67 @@ academyRouter.put('/notification-settings', requireOwnerOrPveAdmin, wrap(async (
     overrides: Object.keys(parsed.notifications).length,
   });
   res.json(getNotificationSettingsView());
+}));
+
+/* Growth settings, referrals, Google review automation & segmented WhatsApp campaigns */
+const canGrowth = requireRole('owner', 'counsellor');
+const canReferralsRead = requireRole('owner', 'accountant', 'counsellor');
+const canReferralsReward = requireRole('owner', 'accountant');
+const canCorporateProposals = requireRole('owner', 'placement', 'counsellor', 'lab_admin');
+
+academyRouter.get('/growth-settings', canGrowth, (_req, res) => {
+  res.json(settings().growth);
+});
+
+academyRouter.put('/growth-settings', canGrowth, wrap(async (req, res) => {
+  const parsed = readGrowthSettings(req.body);
+  if ('error' in parsed) return bad(res, parsed.error);
+  await saveSettings({ growth: parsed });
+  await audit(res.locals.admin, 'settings.growth', null, parsed);
+  res.json(settings().growth);
+}));
+
+academyRouter.post('/growth/review-request', canGrowth, wrap(async (req, res) => {
+  const out = await sendManualReviewRequests(req.body?.userids, res.locals.admin);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'growth.review_request', null, out);
+  res.json(out);
+}));
+
+academyRouter.get('/referrals', canReferralsRead, wrap(async (_req, res) => {
+  res.json(await listAdminReferrals());
+}));
+
+academyRouter.post('/referrals/:id/reward', canReferralsReward, wrap(async (req, res) => {
+  const parsed = readReferralRewardInput(req.body);
+  if ('error' in parsed) return bad(res, parsed.error);
+  const out = await rewardReferral(idOf(req.params.id), parsed, res.locals.admin);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'referral.reward', out.referrerUserid, {
+    id: out.id,
+    status: out.status,
+    rewardAmount: out.rewardAmount,
+    applyToEnrolmentId: parsed.applyToEnrolmentId,
+    adjustmentId: out.adjustmentId,
+  });
+  res.json(out);
+}));
+
+academyRouter.get('/campaigns/preview', canGrowth, wrap(async (req, res) => {
+  const segment = req.query.segment;
+  if (!isSegmentId(segment)) return bad(res, 'Choose a valid campaign audience segment.');
+  res.json(await previewCampaignSegment(segment));
+}));
+
+academyRouter.post('/campaigns/send', canGrowth, wrap(async (req, res) => {
+  const out = await sendSegmentedCampaign(req.body, res.locals.admin);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'campaign.send', out.segment, {
+    broadcastId: out.id,
+    queued: out.queued,
+    sender: out.senderName,
+  });
+  res.status(202).json({ id: out.id, segment: out.segment, queued: out.queued });
 }));
 
 /* Enquiries / Unified Leads (owner, counsellor, or legacy Proxmox admin) */
@@ -587,6 +675,80 @@ academyRouter.get('/corporate/:id/report', canCareers, wrap(async (req, res) => 
   res.json({ ...(await buildCorporateReport(row, roster)), institute: settings().institute });
 }));
 
+/* Corporate proposals / quotes (SKY-Q-YYYY-NNN) */
+
+academyRouter.get('/corporate-proposals', canCorporateProposals, wrap(async (_req, res) => {
+  res.json(await listCorporateProposals());
+}));
+
+const putCorporateProposal = wrap(async (req, res) => {
+  const parsed = readCorporateProposal(req.body);
+  if ('error' in parsed) return bad(res, parsed.error);
+  const isCreate = req.params.id === undefined;
+  const out = await saveCorporateProposal(isCreate ? null : idOf(req.params.id), parsed, res.locals.admin);
+  if (!out) return bad(res, 'That corporate proposal wasn’t found.', 404);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, isCreate ? 'corporate.proposal.create' : 'corporate.proposal.update', out.quoteNo, {
+    id: out.id,
+    company: parsed.company,
+    amount: parsed.amount,
+    status: parsed.status,
+  });
+  res.status(isCreate ? 201 : 200).json(out);
+});
+academyRouter.post('/corporate-proposals', canCorporateProposals, putCorporateProposal);
+academyRouter.put('/corporate-proposals/:id', canCorporateProposals, putCorporateProposal);
+
+academyRouter.delete('/corporate-proposals/:id', canCorporateProposals, wrap(async (req, res) => {
+  const quoteNo = await deleteCorporateProposal(idOf(req.params.id));
+  if (!quoteNo) return bad(res, 'That corporate proposal was already deleted.', 404);
+  await audit(res.locals.admin, 'corporate.proposal.delete', quoteNo, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+/* Mock interviews & curated technical interview question bank */
+
+academyRouter.get('/interviews', canExamCentre, wrap(async (_req, res) => {
+  res.json(await listAdminInterviews());
+}));
+
+const putInterviewSlot = wrap(async (req, res) => {
+  const parsed = readInterviewSlot(req.body);
+  if ('error' in parsed) return bad(res, parsed.error);
+  const isCreate = req.params.id === undefined;
+  const id = await saveInterviewSlot(isCreate ? null : idOf(req.params.id), parsed, res.locals.admin);
+  if (id === null) return bad(res, 'That mock interview slot wasn’t found.', 404);
+  await audit(res.locals.admin, 'interview.slot', parsed.title, {
+    id,
+    track: parsed.track,
+    startsAt: parsed.startsAt.toISOString(),
+    seats: parsed.seats,
+  });
+  res.status(isCreate ? 201 : 200).json({ id });
+});
+academyRouter.post('/interviews/slots', canExamCentre, putInterviewSlot);
+academyRouter.put('/interviews/slots/:id', canExamCentre, putInterviewSlot);
+
+academyRouter.delete('/interviews/slots/:id', canExamCentre, wrap(async (req, res) => {
+  const title = await deleteInterviewSlot(idOf(req.params.id));
+  if (!title) return bad(res, 'That mock interview slot was already deleted.', 404);
+  await audit(res.locals.admin, 'interview.slot.delete', title, { id: idOf(req.params.id) });
+  res.status(204).end();
+}));
+
+academyRouter.patch('/interviews/bookings/:id', canExamCentre, wrap(async (req, res) => {
+  const patch = readInterviewBookingPatch(req.body);
+  if ('error' in patch) return bad(res, patch.error);
+  const out = await updateInterviewBooking(idOf(req.params.id), patch);
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  await audit(res.locals.admin, 'interview.booking', out.student, {
+    id: idOf(req.params.id),
+    status: out.status,
+    rating: patch.rating,
+  });
+  res.status(204).end();
+}));
+
 /* Certificates */
 
 /** Course names for the certificate form. Names only, so admins who aren't owners can use it. */
@@ -907,4 +1069,79 @@ meRouter.post('/notifications/read', wrap(async (req, res) => {
   if ('error' in parsed) return bad(res, parsed.error);
   const marked = await markNotificationsRead(me.userid, parsed);
   res.json({ marked });
+}));
+
+/* Student referrals, mock interviews, badges/leaderboard & DPDP personal data export */
+
+meRouter.get('/referrals', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  res.json(await listStudentReferrals(me.userid));
+}));
+
+meRouter.get('/interviews', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  res.json(await listStudentInterviews(me.userid));
+}));
+
+meRouter.post('/interviews/:id/book', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const out = await bookInterviewSlot(idOf(req.params.id), { userid: me.userid, student: me.student });
+  if ('error' in out) return bad(res, out.error, out.status ?? 400);
+  res.status(201).json(out);
+}));
+
+meRouter.delete('/interviews/bookings/:id', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  if (!(await cancelOwnInterviewBooking(idOf(req.params.id), me.userid))) {
+    return bad(res, 'Only an active booking for an upcoming interview slot can be cancelled.', 409);
+  }
+  res.status(204).end();
+}));
+
+meRouter.get('/achievements', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  res.json(await getStudentAchievements(me));
+}));
+
+meRouter.put('/leaderboard-opt-in', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  if (typeof req.body?.optIn !== 'boolean') {
+    return bad(res, 'Specify optIn: true or false.');
+  }
+  const optIn = await setStudentLeaderboardOptIn(me.userid, req.body.optIn);
+  res.json({ optIn });
+}));
+
+meRouter.get('/data-export', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const exported = (await exportStudentData(me.userid)) ?? {
+    schemaVersion: 'dpdp-2026-12',
+    exportedAt: new Date().toISOString(),
+    userid: me.userid,
+    profile: null,
+    contact: null,
+    careerProfile: null,
+    enrolments: [],
+    attendance: [],
+    lessonProgress: [],
+    doubts: [],
+    examAttempts: [],
+    examCentreBookings: [],
+    interviewBookings: [],
+    placementApplications: [],
+    certificates: [],
+    labPoints: null,
+    referrals: [],
+    notifications: [],
+  };
+  const safeName = me.userid.replace(/[^a-z0-9_-]/gi, '-');
+  res.setHeader('Content-Disposition', `attachment; filename="skynet-data-export-${safeName}.json"`);
+  res.json(exported);
 }));

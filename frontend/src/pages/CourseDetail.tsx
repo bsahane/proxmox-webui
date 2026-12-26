@@ -5,8 +5,9 @@ import { ChevronRight, Clock, FileText, IndianRupee, MonitorPlay, UserCheck } fr
 import { MarkdownBody } from '@/components/notes';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading } from '@/components/ui/feedback';
-import { MODE_LABEL, dialDigits } from '@/lib/academy';
+import { courseModeLabel, dialDigits } from '@/lib/academy';
 import { rupees } from '@/lib/fees';
+import { tPublic, usePublicLocale } from '@/lib/i18n';
 import { buildCourseJsonLd, useSeoMeta } from '@/lib/seo';
 import { APP_NAME, cn } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
@@ -25,6 +26,7 @@ import {
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
 export default function CourseDetail() {
+  const [locale] = usePublicLocale();
   const { slug = '' } = useParams();
   const detail = useQuery({
     queryKey: ['public-course', slug],
@@ -88,7 +90,7 @@ export default function CourseDetail() {
       <main className="mx-auto max-w-6xl px-4 pb-20 pt-6 sm:px-6 sm:pt-10">
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm text-ink-2">
           <Link to="/courses" className="hover:text-ink hover:underline">
-            Courses
+            {tPublic(locale, 'courses')}
           </Link>
           <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span className="truncate text-ink">{course?.name || slug}</span>
@@ -98,11 +100,11 @@ export default function CourseDetail() {
           <div className="mt-6 space-y-4">
             <Alert>{explain(detail.error)}</Alert>
             <Button asChild>
-              <Link to="/courses">Back to all courses</Link>
+              <Link to="/courses">{tPublic(locale, 'backToAllCourses')}</Link>
             </Button>
           </div>
         ) : !detail.data || !course ? (
-          <Loading>Loading course syllabus and schedule…</Loading>
+          <Loading>{tPublic(locale, 'loadingSyllabus')}</Loading>
         ) : (
           <div className="mt-5 grid gap-8 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
             <div className="min-w-0 space-y-8">
@@ -120,13 +122,13 @@ export default function CourseDetail() {
                   <div className="inline-flex items-center gap-1.5">
                     <MonitorPlay className="h-4 w-4 shrink-0" aria-hidden />
                     <dt className="sr-only">Mode</dt>
-                    <dd>{MODE_LABEL[course.modes]}</dd>
+                    <dd>{courseModeLabel(locale, course.modes)}</dd>
                   </div>
                   {trainer && (
                     <div className="inline-flex items-center gap-1.5">
                       <UserCheck className="h-4 w-4 shrink-0" aria-hidden />
                       <dt className="sr-only">Trainer</dt>
-                      <dd>Trainer: {trainer}</dd>
+                      <dd>{tPublic(locale, 'trainerPrefix', { name: trainer })}</dd>
                     </div>
                   )}
                   {course.fee !== null && course.fee !== undefined && (
@@ -137,7 +139,7 @@ export default function CourseDetail() {
                         {rupees(course.fee).replace('₹', '')}
                         {course.instalments && course.instalments > 1 && (
                           <span className="ml-1 font-normal text-ink-2">
-                            (up to {course.instalments} monthly instalments)
+                            ({tPublic(locale, 'upToInstalments', { n: course.instalments })})
                           </span>
                         )}
                       </dd>
@@ -146,12 +148,12 @@ export default function CourseDetail() {
                 </dl>
                 <div className="mt-5 flex flex-wrap gap-2.5">
                   <Button variant="primary" onClick={() => scrollToEnquiry(course.id)}>
-                    Enquire about this course
+                    {tPublic(locale, 'enquireAboutCourse')}
                   </Button>
                   {brochure && (
                     <Button variant="secondary" asChild>
                       <a href={brochure} target="_blank" rel="noopener noreferrer">
-                        <FileText aria-hidden /> Download brochure
+                        <FileText aria-hidden /> {tPublic(locale, 'downloadBrochure')}
                       </a>
                     </Button>
                   )}
@@ -161,7 +163,7 @@ export default function CourseDetail() {
               {detail.data.upcomingBatches.length > 0 && (
                 <section aria-labelledby="course-batches-heading" className="space-y-3">
                   <h2 id="course-batches-heading" className="text-xl font-semibold tracking-tight">
-                    Upcoming batches
+                    {tPublic(locale, 'upcomingBatches')}
                   </h2>
                   <UpcomingBatchesList
                     batches={detail.data.upcomingBatches}
@@ -174,7 +176,7 @@ export default function CourseDetail() {
               {detail.data.demoSlots.length > 0 && (
                 <section aria-labelledby="course-demos-heading" className="space-y-3">
                   <h2 id="course-demos-heading" className="text-xl font-semibold tracking-tight">
-                    Free demo sessions
+                    {tPublic(locale, 'freeDemoSessions')}
                   </h2>
                   <DemoSlotsGrid slots={detail.data.demoSlots} onBook={setBookingSlot} />
                 </section>
@@ -183,10 +185,10 @@ export default function CourseDetail() {
               {course.syllabus && (
                 <section aria-labelledby="course-syllabus-heading" className="space-y-3">
                   <h2 id="course-syllabus-heading" className="text-xl font-semibold tracking-tight">
-                    Course syllabus
+                    {tPublic(locale, 'courseSyllabus')}
                   </h2>
                   <div className={cn(panel, 'p-5 text-sm sm:p-6')}>
-                    <Suspense fallback={<Loading>Loading syllabus…</Loading>}>
+                    <Suspense fallback={<Loading>{tPublic(locale, 'loadingSyllabus')}</Loading>}>
                       <MarkdownBody text={course.syllabus} />
                     </Suspense>
                   </div>
@@ -196,7 +198,7 @@ export default function CourseDetail() {
               {faqs.length > 0 && (
                 <section aria-labelledby="course-faq-heading" className="space-y-3">
                   <h2 id="course-faq-heading" className="text-xl font-semibold tracking-tight">
-                    Frequently asked questions
+                    {tPublic(locale, 'frequentlyAskedQuestions')}
                   </h2>
                   <div className={cn(panel, 'divide-y divide-line')}>
                     {faqs.map((item, idx) => (
@@ -216,7 +218,7 @@ export default function CourseDetail() {
               {shownTestimonials.length > 0 && (
                 <section aria-labelledby="course-testimonials-heading" className="space-y-3">
                   <h2 id="course-testimonials-heading" className="text-xl font-semibold tracking-tight">
-                    What students say
+                    {tPublic(locale, 'whatStudentsSay')}
                   </h2>
                   <div className="grid gap-4 sm:grid-cols-2">
                     {shownTestimonials.map((t) => (
@@ -232,7 +234,7 @@ export default function CourseDetail() {
                 courses={[course]}
                 picked={picked ?? course.id}
                 onPick={setPicked}
-                heading={`Ask about ${course.name}`}
+                heading={tPublic(locale, 'askAboutNamedCourse', { course: course.name })}
               />
             </div>
           </div>

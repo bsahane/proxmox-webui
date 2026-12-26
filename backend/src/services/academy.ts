@@ -3,6 +3,7 @@ import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { isDay, standing, today, type Instalment } from './fees.js';
 import { buildUpiUri, getUpiPayView } from './billing.js';
+import { linkReferralOnEnquiry, queueGoogleReviewRequest } from './growth.js';
 import { NUMBER_ID_RE } from './openwa.js';
 import { recordInAppNotification, resolveChannels } from './notify.js';
 import { COHORT_RE, USERID_RE } from './students.js';
@@ -231,6 +232,11 @@ export async function addEnquiry(e: EnquiryInput & LeadExtraInput): Promise<{ id
         `INSERT INTO lead_events (enquiry_id, kind, detail, actor) VALUES ($1, 'followup_message', $2, $3)`,
         [prev.id, detailParts.join(' | ').slice(0, 1500), e.actor ?? 'visitor'],
       );
+      if (e.referrerCode) {
+        await linkReferralOnEnquiry(prev.id, e.referrerCode, e.name).catch((err) =>
+          logger.warn(`Referral link on follow-up enquiry ${prev.id} failed: ${(err as Error).message}`),
+        );
+      }
       return { id: prev.id, isNew: false, course: course?.name || prev.course || '' };
     }
   }
@@ -297,6 +303,12 @@ export async function addEnquiry(e: EnquiryInput & LeadExtraInput): Promise<{ id
     `INSERT INTO lead_events (enquiry_id, kind, detail, actor) VALUES ($1, 'created', $2, $3)`,
     [id, createdSummary, e.actor ?? 'visitor'],
   );
+
+  if (e.referrerCode) {
+    await linkReferralOnEnquiry(id, e.referrerCode, e.name).catch((err) =>
+      logger.warn(`Referral link on enquiry ${id} failed: ${(err as Error).message}`),
+    );
+  }
 
   return { id, isNew: true, course: course?.name ?? '' };
 }
@@ -684,6 +696,9 @@ export async function issueCertificate(c: CertificateInput & { student: string; 
       const r = await query(
         'INSERT INTO certificates (code, userid, student, course, cohort, issued_on, remark, issued_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
         [code, c.userid, c.student, c.course, c.cohort, c.issuedOn, c.remark, by],
+      );
+      await queueGoogleReviewRequest(c.userid, c.student, `completing ${c.course}`, { actor: by }).catch((err) =>
+        logger.warn(`Auto Google review request for ${c.userid} failed: ${(err as Error).message}`),
       );
       return { id: r.rows[0].id, code };
     } catch (e) {

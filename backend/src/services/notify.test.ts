@@ -37,6 +37,8 @@ test('event catalogue & pure channel resolution: defaults + partial admin overri
     'points.low',
     'access.expiring',
     'digest.owner',
+    'referral.reward',
+    'review.request',
   ]);
 
   assert.deepEqual(resolveChannels('doubt.reply', {}), { inApp: true, whatsapp: true });

@@ -230,6 +230,17 @@ With owner decisions D4 (Razorpay Payment Links + webhook auto-receipts AND dire
 
 Next from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): **Phase 5 (Growth & scale)** — student/alumni referral programme, automated Google review requests after certification/pass, segmented WhatsApp campaigns, Hindi/Marathi i18n, installable PWA + offline notes, and server-side cluster polling cache / SSE.
 
+### 5.15 Improvement plan, Phase 5: growth, referrals, campaigns, corporate B2B quotes, mock interviews, Hindi/Marathi i18n, offline PWA, DPDP & scale hardening (built 2026-12-26)
+
+All phases (Phase 0 through Phase 5 + Quick Wins 1–8) of [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md) are now built and tested:
+
+- **Migration `007_growth_scale_pwa.sql`:** `people.(referral_code, leaderboard_opt_in)`, `referrals`, extended `corporate_clients` contract/PO/GSTIN/billing columns, `corporate_proposals` (`SKY-Q-YYYY-NNN`), `interview_slots` & `interview_bookings`, and `desk_quota_usage`.
+- **Growth, B2B, Career & DPDP (`services/growth.ts`, `AdminGrowth.tsx`, `AdminCorporate.tsx`, `AdminPlacements.tsx`, `MyCourse.tsx`):** `SKY-...` referral codes auto-linked on enquiry & admission + scholarship/cash reward payouts, automated Google review invites on certificate/Red Hat pass, 5-segment WhatsApp campaigns, A4 printable B2B proposals & contract tracking, 1:1 mock interview booking + Linux/Ansible/OpenShift/DevOps interview Q&A bank, objective badges & opt-in batch leaderboard, and DPDP JSON data export + audited anonymisation.
+- **Multilingual (`EN | हिंदी | मराठी`) & Offline PWA (`lib/i18n.ts`, `lib/offline-notes.ts`, `public/manifest.webmanifest`, `public/sw.js`):** full English/Hindi/Marathi public switcher, installable standalone PWA, and ~2 MB LRU offline Course Notes sync & network-fallback reader.
+- **AI Desk Safety & Scale Hardening (`services/desk.ts`, `services/nodeCache.ts`, `services/leader.ts`, `routes/health.ts`, `AdminDesk.tsx`):** `autoSendSafetyProblem` blocking unverified promises & destructive study-mode shell commands, persistent `desk_quota_usage`, AI-sent weekly review modal, 5s coalesced `cluster/resources` polling cache, Postgres advisory leader locks, and loop heartbeats on `/health/detailed`.
+
+Ready for live deployment (`./backup.sh` then `./deploy.sh`) on `sknt.tech247.in` (`192.168.1.239`).
+
 ---
 
 ## 6. Not in this plan (don't start without the user)

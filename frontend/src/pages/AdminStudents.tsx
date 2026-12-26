@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AxiosError } from 'axios';
-import { Check, Coins, Copy, Download, KeyRound, Loader2, MessageCircle, Phone, Plus, Search, Trash2, UserPlus } from 'lucide-react';
+import { Check, Coins, Copy, Download, KeyRound, Loader2, MessageCircle, Phone, Plus, Search, ShieldAlert, Trash2, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/machine';
 import { PointsActivityPanel } from '@/components/points-history';
@@ -20,6 +20,7 @@ const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
 export default function AdminStudents() {
   const hasPveAdmin = useHasPveAdmin();
+  const isOwner = useHasRole('owner');
   const canAdmitWalkIn = useHasRole('owner', 'counsellor', 'accountant');
   const cohorts = useQuery({ queryKey: ['cohorts'], queryFn: () => proxmoxApi.cohorts() });
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students() });
@@ -123,6 +124,7 @@ export default function AdminStudents() {
                 setSelected={setSelected}
                 showCohort={!cohort}
                 hasPveAdmin={hasPveAdmin}
+                isOwner={isOwner}
               />
             </div>
           )}
@@ -377,6 +379,7 @@ function StudentTable({
   setSelected,
   showCohort,
   hasPveAdmin,
+  isOwner,
 }: {
   students: Student[];
   contacts: Record<string, WhatsAppContact> | undefined;
@@ -384,6 +387,7 @@ function StudentTable({
   setSelected: (s: Set<string>) => void;
   showCohort: boolean;
   hasPveAdmin: boolean;
+  isOwner: boolean;
 }) {
   const allOn = students.every((s) => selected.has(s.userid));
   const toggle = (id: string) => {
@@ -473,6 +477,8 @@ function StudentTable({
                 {contacts && <EditContact s={s} c={contacts[s.userid]} />}
                 {hasPveAdmin && <ManageStudentPoints s={s} />}
                 {hasPveAdmin && s.has_pve_account !== false && <ResetPassword s={s} />}
+                {isOwner && <ExportStudentDpdp s={s} />}
+                {isOwner && <AnonymizeStudentDpdp s={s} />}
                 {hasPveAdmin && <DeleteStudent s={s} />}
               </td>
             </tr>
@@ -1512,6 +1518,74 @@ function ResetPassword({ s }: { s: Student }) {
         </form>
       )}
     </Modal>
+  );
+}
+
+function ExportStudentDpdp({ s }: { s: Student }) {
+  const exp = useMutation({
+    mutationFn: () => proxmoxApi.downloadStudentDataExport(s.userid),
+    onSuccess: () =>
+      pushToast({
+        title: `Downloaded DPDP data export for ${s.username}`,
+        tone: 'ok',
+      }),
+    onError: (err) => pushToast({ title: explain(err) }),
+  });
+
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={`Export data (DPDP) for ${s.username}`}
+      title="Export data (DPDP)"
+      disabled={exp.isPending}
+      onClick={() => exp.mutate()}
+    >
+      {exp.isPending ? <Loader2 className="animate-spin" /> : <Download aria-hidden />}
+    </Button>
+  );
+}
+
+function AnonymizeStudentDpdp({ s }: { s: Student }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const anon = useMutation({
+    mutationFn: () => proxmoxApi.anonymizeStudent(s.userid),
+    onSuccess: (res) => {
+      pushToast({
+        title: `Anonymised ${s.username} under DPDP`,
+        detail: `${plural(res.enrolmentsAnonymised, 'enrolment')} renamed to Anonymised Student; ${plural(res.sessionsRevoked, 'session')} revoked.`,
+        tone: 'ok',
+      });
+      qc.invalidateQueries({ queryKey: ['students'] });
+      qc.invalidateQueries({ queryKey: ['contacts'] });
+      qc.invalidateQueries({ queryKey: ['fees'] });
+    },
+    onError: (err) => pushToast({ title: explain(err) }),
+  });
+
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={`Anonymise (DPDP) ${s.username}`}
+        title="Anonymise (DPDP)"
+        disabled={anon.isPending}
+        onClick={() => setOpen(true)}
+      >
+        {anon.isPending ? <Loader2 className="animate-spin" /> : <ShieldAlert aria-hidden />}
+      </Button>
+      <ConfirmDialog
+        tone="day"
+        open={open}
+        onOpenChange={setOpen}
+        title={`Anonymise ${s.userid} (DPDP erasure)?`}
+        body="This permanently erases their personal data — name, email, WhatsApp number, Desk chats, password, referral code, career profile, placement applications, doubt screenshots, notifications, and active sign-in sessions — and disables the account. Statutory tax invoices, GST breakups, and credit notes are retained under “Anonymised Student” as required for India’s 8-year tax record retention."
+        confirmLabel="Anonymise personal data"
+        onConfirm={() => anon.mutate()}
+      />
+    </>
   );
 }
 

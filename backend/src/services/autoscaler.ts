@@ -1,4 +1,5 @@
 import { audit } from './audit.js';
+import { LEADER_LOCKS, recordLoopHeartbeat, withLeaderLock } from './leader.js';
 import {
   dispatchWaitingLabs,
   plannedMemory,
@@ -225,8 +226,20 @@ export function shouldPollNodeStatus(n: Pick<ProxmoxNode, 'is_primary' | 'power_
 }
 
 export async function runAutoscalerTick(): Promise<void> {
+  recordLoopHeartbeat('autoscaler');
   if (runningTick) return;
   runningTick = true;
+  try {
+    const locked = await withLeaderLock(LEADER_LOCKS.autoscaler, async () => runAutoscalerTickInner());
+    if (!locked.acquired) return;
+  } catch (err) {
+    logger.error('Autoscaler tick error', err);
+  } finally {
+    runningTick = false;
+  }
+}
+
+async function runAutoscalerTickInner(): Promise<void> {
   try {
     const policy = settings().autoscale;
     let nodes = await listNodes();
@@ -371,8 +384,6 @@ export async function runAutoscalerTick(): Promise<void> {
     }
   } catch (err) {
     logger.error('Autoscaler tick error', err);
-  } finally {
-    runningTick = false;
   }
 }
 

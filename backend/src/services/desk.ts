@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod/v4';
-import { query } from '../database/index.js';
+import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { audit } from './audit.js';
 import { activeAi, askAi, explainAi, modelFor } from './ai.js';
+import { today } from './fees.js';
+import { recordLoopHeartbeat } from './leader.js';
 import { syncDeskLead } from './leads.js';
 import { contactPhone, gateway, listMessages, sendText, type SendResult, type WaRow } from './openwa.js';
 import { settings } from './settings.js';
@@ -292,6 +294,47 @@ export function studyProblem(reply: string, facts: string): string | null {
   return link ? `The link ${link} isn’t in your class details.` : null;
 }
 
+const PROMISE_DENY_PATTERNS: readonly RegExp[] = [
+  /\b100\s*%\s*(?:placement|job|pass|offer|guarantee|refund)/i,
+  /\bguaranteed?\s+(?:job|placement|pass|offer|result|certification|salary|package)\b/i,
+  /\b(?:job|placement|pass|offer)\s+(?:is\s+)?guaranteed\b/i,
+  /\bmoney[\s-]*back\b/i,
+  /\bfull\s+refund\b/i,
+  /\bno[\s-]*questions[\s-]*asked\s+refund\b/i,
+];
+
+const ABUSE_DENY_RE =
+  /\b(?:idiot|stupid|moron|shut\s+up|bastard|bullshit|wtf|fuck(?:ing)?|shit|bitch|asshole|dumbass)\b/i;
+
+const DESTRUCTIVE_SHELL_PATTERNS: readonly RegExp[] = [
+  /\brm\s+(?:-[a-zA-Z]*[rfR][a-zA-Z]*\s+)+(?:\/(?:\s|$|\*|[;|&])|--no-preserve-root|\/(?:boot|etc|usr|var|lib|lib64|bin|sbin|dev|root)\b)/,
+  /\bmkfs(?:\.[a-zA-Z0-9_]+)?\b/,
+  /\bdd\s+[^\n;|&]*\bof=\/dev\//,
+  /:\(\)\s*\{/,
+  /\bchmod\s+(?:-[a-zA-Z]*R[a-zA-Z]*\s+)+0?777\s+\/(?:\s|$|\*|[;|&])/,
+  /\bwipefs\b/,
+  /\b(?:fdisk|parted|sfdisk|gdisk)\b[^\n;|&]*\/dev\/(?:sd[a-z]|vd[a-z]|nvme0n1|xvd[a-z])(?:\s|$|[;|&])/,
+];
+
+/**
+ * Deterministic AI safety deny-list before any reply is sent automatically:
+ * - Blocks unverified placement/job/pass guarantees, money-back/full-refund promises, and insults/profanity.
+ * - In study mode (`isStudy === true`), blocks destructive root/disk shell commands so an instructor reviews them first.
+ */
+export function autoSendSafetyProblem(reply: string, isStudy: boolean): string | null {
+  const text = String(reply ?? '');
+  if (PROMISE_DENY_PATTERNS.some((re) => re.test(text))) {
+    return 'Promises or guarantees about placements, pass rates, or refunds wait for staff review.';
+  }
+  if (ABUSE_DENY_RE.test(text)) {
+    return 'This draft contains language that requires human review before sending.';
+  }
+  if (isStudy && DESTRUCTIVE_SHELL_PATTERNS.some((re) => re.test(text))) {
+    return 'This study answer includes a destructive disk or root command; an instructor must review it before sending.';
+  }
+  return null;
+}
+
 /** Send a fresh draft without an admin, if every rule allows it. Otherwise it waits on the desk like any other draft. */
 async function sendByItself(id: number, draftedFor: number, study: boolean, send: typeof sendText, refresh: typeof fetchNumber): Promise<void> {
   const before = await getChat(id);
@@ -308,6 +351,8 @@ async function sendByItself(id: number, draftedFor: number, study: boolean, send
   const { deskFacts, study: help } = settings();
   const isStudy = study && Boolean(c.userid) && help.mode !== 'off';
   if (isStudy && help.mode === 'draft') return void (await wait('Course answers wait for you, as set under Course help for students.'));
+  const safety = autoSendSafetyProblem(c.draft, isStudy);
+  if (safety) return void (await wait(safety));
   const problem = (isStudy ? studyProblem : unsupported)(c.draft, deskFacts);
   if (problem) return void (await wait(problem));
   const sent = await query(`SELECT COUNT(*)::int AS n FROM desk_messages WHERE chat_id = $1 AND sent_by = $2 AND at > NOW() - INTERVAL '24 hours'`, [id, AI_SENDER]);
@@ -319,7 +364,7 @@ async function sendByItself(id: number, draftedFor: number, study: boolean, send
 
 let used = { day: '', total: 0, chats: new Map<number, number>() };
 
-/** Counts a draft against today's limits; false when they are used up. In memory: a restart starts over. */
+/** Counts a draft against today's limits; false when they are used up. Kept synchronous for pure unit tests. */
 export function takeDraft(chatId: number, day = new Date().toISOString().slice(0, 10)): boolean {
   if (used.day !== day) used = { day, total: 0, chats: new Map() };
   const n = used.chats.get(chatId) ?? 0;
@@ -327,6 +372,81 @@ export function takeDraft(chatId: number, day = new Date().toISOString().slice(0
   used.total++;
   used.chats.set(chatId, n + 1);
   return true;
+}
+
+const DESK_QUOTA_LOCK_ID = 7_406_699;
+
+/**
+ * Persistent Postgres-backed daily draft quota (`desk_quota_usage`):
+ * enforces `<= 20` drafts per chat per day and `<= 200` total drafts per day across restarts and replicas.
+ */
+export async function takeDraftDb(chatId: number, day = today()): Promise<boolean> {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)', [DESK_QUOTA_LOCK_ID]);
+    const stats = (
+      await client.query(
+        `SELECT COALESCE(SUM(drafts), 0)::int AS total,
+                COALESCE(MAX(drafts) FILTER (WHERE chat_id = $2), 0)::int AS chat_used
+         FROM desk_quota_usage
+         WHERE day = $1::date`,
+        [day, chatId],
+      )
+    ).rows[0];
+
+    if (Number(stats.total) >= DRAFTS_PER_DAY || Number(stats.chat_used) >= DRAFTS_PER_CHAT) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+
+    await client.query(
+      `INSERT INTO desk_quota_usage (day, chat_id, drafts)
+       VALUES ($1::date, $2, 1)
+       ON CONFLICT (day, chat_id)
+       DO UPDATE SET drafts = desk_quota_usage.drafts + 1`,
+      [day, chatId],
+    );
+    await client.query('COMMIT');
+    return true;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/** Newest 50 auto-sent AI messages with chat context & the incoming prompt message for weekly owner quality review. */
+export async function listAutoSentDeskMessages(limit = 50) {
+  const cap = Math.min(200, Math.max(1, Math.trunc(limit)));
+  return (
+    await query(
+      `SELECT m.id::int AS id,
+              m.chat_id,
+              c.session_id,
+              c.name,
+              NULLIF(c.phone, '') AS phone,
+              m.body,
+              m.at,
+              m.sent_by,
+              prev.body AS prompt_body,
+              prev.at AS prompt_at
+       FROM desk_messages m
+       JOIN desk_chats c ON c.id = m.chat_id
+       LEFT JOIN LATERAL (
+         SELECT p.body, p.at
+         FROM desk_messages p
+         WHERE p.chat_id = m.chat_id AND NOT p.from_me AND p.at <= m.at
+         ORDER BY p.at DESC, p.id DESC
+         LIMIT 1
+       ) prev ON TRUE
+       WHERE m.sent_by = $1
+       ORDER BY m.at DESC, m.id DESC
+       LIMIT $2`,
+      [AI_SENDER, cap],
+    )
+  ).rows;
 }
 
 /** Draft for every waiting chat whose newest message has no draft yet. Each message is tried once; "Draft again" retries. */
@@ -341,7 +461,7 @@ export async function draftWaiting(ask: typeof askForDraft = askForDraft, send: 
   for (const c of todo) {
     let draft: DraftReply | null = null;
     let error: string | null = null;
-    if (!takeDraft(c.id)) {
+    if (!(await takeDraftDb(c.id))) {
       error = 'Today’s limit for AI drafts is used up. Write this reply yourself.';
     } else {
       try {
@@ -388,6 +508,7 @@ const forgetOld = () =>
 const loop = (everyMs: number, ready: () => boolean, run: () => Promise<unknown>, done: (e: Error | null) => void) => {
   let busy = false;
   return setInterval(async () => {
+    recordLoopHeartbeat('desk');
     if (busy || !ready()) return;
     busy = true;
     try {

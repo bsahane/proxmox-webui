@@ -1,14 +1,15 @@
-import { Suspense, lazy, useCallback, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
-import { BookOpen, Check, FileQuestion, Flag, HelpCircle, Loader2, X } from 'lucide-react';
+import { BookOpen, Check, Download, FileQuestion, Flag, HelpCircle, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TaskSlot, countMarks, markTask, type ExamSession, type Mark } from '@/lib/exam';
 import { applyAttemptParams, type ExamTask } from '@/lib/exam-tasks';
 import { NOTE_KIND, useNoteBody } from '@/lib/notes';
-import { useWhileOpen } from '@/lib/ui-store';
+import { listOfflineNoteIds, syncNotesForOffline } from '@/lib/offline-notes';
+import { pushToast, useWhileOpen } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
-import { explain } from '@/services/proxmox-api';
+import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { CourseNote, NoteKind } from '@/types/proxmox';
 
 export const MarkdownBody = lazy(() => import('@/components/markdown'));
@@ -77,9 +78,37 @@ export function NotesPanel({
 }) {
   const night = tone === 'night';
   const [picked, setPicked] = useState(initialId);
+  const [savedOfflineIds, setSavedOfflineIds] = useState<Set<number>>(() => new Set(listOfflineNoteIds()));
+  const [syncingOffline, setSyncingOffline] = useState(false);
   const note = notes.find((n) => n.id === picked) ?? notes[0];
   const isTrackedPaper = Boolean(tracker && note && tracker.noteId === note.id);
   const body = useNoteBody(note, isTrackedPaper ? tracker?.attemptId : undefined);
+  useEffect(() => {
+    if (body.data !== undefined) {
+      setSavedOfflineIds(new Set(listOfflineNoteIds()));
+    }
+  }, [body.data, note?.id]);
+  const allSavedOffline = notes.length > 0 && notes.every((n) => savedOfflineIds.has(n.id));
+  const handleSyncOffline = async () => {
+    if (syncingOffline || notes.length === 0) return;
+    setSyncingOffline(true);
+    try {
+      const res = await syncNotesForOffline(notes, (id) => proxmoxApi.noteBody(id));
+      setSavedOfflineIds(new Set(listOfflineNoteIds()));
+      if (res.failedIds.length === 0) {
+        pushToast({
+          title: `Saved ${res.savedIds.length} ${res.savedIds.length === 1 ? 'note' : 'notes'} for offline reading`,
+          tone: 'ok',
+        });
+      } else {
+        pushToast({
+          title: `Saved ${res.savedIds.length} offline (${res.failedIds.length} could not download)`,
+        });
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  };
   const renderedBody =
     body.data !== undefined
       ? isTrackedPaper
@@ -129,12 +158,30 @@ export function NotesPanel({
           </p>
         )}
         {!tracker && (
-          <Button size="sm" variant={night ? 'night-ghost' : 'ghost'} asChild>
-            <Link to={`/course?tab=doubts&note=${note.id}`} onClick={onClose}>
-              <HelpCircle aria-hidden />
-              <span className="max-sm:sr-only">Ask doubt</span>
-            </Link>
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant={night ? 'night-ghost' : 'ghost'}
+              disabled={syncingOffline}
+              onClick={handleSyncOffline}
+              title={allSavedOffline ? 'Saved offline — tap to refresh offline copies' : 'Save all course notes for offline reading'}
+            >
+              {syncingOffline ? (
+                <Loader2 className="animate-spin" aria-hidden />
+              ) : allSavedOffline ? (
+                <Check className="text-ok" aria-hidden />
+              ) : (
+                <Download aria-hidden />
+              )}
+              <span>{allSavedOffline ? 'Saved offline' : 'Save all offline'}</span>
+            </Button>
+            <Button size="sm" variant={night ? 'night-ghost' : 'ghost'} asChild>
+              <Link to={`/course?tab=doubts&note=${note.id}`} onClick={onClose}>
+                <HelpCircle aria-hidden />
+                <span className="max-sm:sr-only">Ask doubt</span>
+              </Link>
+            </Button>
+          </>
         )}
         <Button size="icon" variant={night ? 'night-ghost' : 'ghost'} onClick={onClose} aria-label="Close notes" title="Close notes">
           <X />

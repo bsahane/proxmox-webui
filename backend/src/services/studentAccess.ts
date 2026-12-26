@@ -1,6 +1,6 @@
 import { query } from '../database/index.js';
 import { resolveLabNetwork, type BlueprintSpec } from './blueprints.js';
-import { guestsByPool } from './labs.js';
+import { cachedClusterResources } from './nodeCache.js';
 import { getStudentPoints, secondsToPoints, type StudentPointsSummary } from './points.js';
 import {
   asNodeClient,
@@ -128,7 +128,11 @@ export async function authorizeGuestAccess(
   if (node.is_primary && (caller.isAdmin || (await userCan(ticket, `/vms/${vmid}`, fallbackPriv)))) {
     try {
       const callerApi = asAdminOn(node.host, node.port, { ticket, csrf });
-      const resources: any[] = (await callerApi.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [];
+      const callerCacheKey = caller.isAdmin ? node.id : `${node.id}:${caller.username}`;
+      const resources: any[] = await cachedClusterResources(
+        callerCacheKey,
+        async () => (await callerApi.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [],
+      );
       if (node.power_state !== 'online') void refreshNodeStatus(node).catch(() => {});
       const g = resources.find((r) => !r.template && Number(r.vmid) === vmid && (!r.node || r.node === node.pve_node));
       if (g) {
@@ -156,7 +160,10 @@ export async function authorizeGuestAccess(
     return null;
   }
 
-  const resources: any[] = (await api.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [];
+  const resources: any[] = await cachedClusterResources(
+    node.id,
+    async () => (await api.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [],
+  );
   const g = resources.find((r) => !r.template && Number(r.vmid) === vmid && (!r.node || r.node === node.pve_node));
   if (!g) return null;
 
@@ -296,11 +303,20 @@ export async function studentFleetView(
 
       // Primary unmanaged check uses caller's own ticket; managed labs use controller token when it holds Pool.Audit
       const token = nodeDecryptedToken(node);
+      let controllerFetchedAll = false;
       if (token) {
         try {
           const api = asNodeClient(node);
           if (!node.is_primary || (await hasControllerPrivs(api))) {
-            const byPool = await guestsByPool(api);
+            const allGuests: any[] = await cachedClusterResources(
+              node.id,
+              async () => (await api.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [],
+            );
+            controllerFetchedAll = true;
+            const byPool = new Map<string, any[]>();
+            for (const g of allGuests) {
+              if (g.pool && !g.template) byPool.set(g.pool, [...(byPool.get(g.pool) ?? []), g]);
+            }
             if (node.power_state !== 'online') void refreshNodeStatus(node).catch(() => {});
             for (const [pool, guests] of byPool) {
               const ownedLab = labByNodeAndPool.get(`${node.id}:${pool}`) ?? (node.is_primary ? labByPoolAny.get(pool) : undefined);
@@ -334,10 +350,16 @@ export async function studentFleetView(
 
       // On Primary node, also surface any guests Proxmox lets this caller's ticket see directly
       // (and self-heal labs whose VMs already exist on Primary even if DB status drifted to 'assigned').
-      if (node.is_primary) {
+      // Skip the per-student ticket call when the controller token already fetched the full node inventory
+      // unless the caller is an admin viewing unmanaged VMs outside Exam Lab pools.
+      if (node.is_primary && (!controllerFetchedAll || caller.isAdmin)) {
         try {
           const callerApi = asAdminOn(node.host, node.port, { ticket, csrf });
-          const raw: any[] = (await callerApi.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [];
+          const callerCacheKey = caller.isAdmin ? node.id : `${node.id}:${caller.username}`;
+          const raw: any[] = await cachedClusterResources(
+            callerCacheKey,
+            async () => (await callerApi.get('cluster/resources', { params: { type: 'vm' } })).data.data ?? [],
+          );
           if (node.power_state !== 'online') void refreshNodeStatus(node).catch(() => {});
           const seenKeys = new Set(machines.filter((m) => m.nodeId === node.id).map((m) => m.vmid));
           const healedLabIds = new Set<number>();

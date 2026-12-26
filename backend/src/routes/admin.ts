@@ -19,6 +19,7 @@ import { audit, listAudit } from '../services/audit.js';
 import { deleteExams, listExams } from '../services/exams.js';
 import { forgetInPosts } from '../services/posts.js';
 import { closeAccount } from '../services/fees.js';
+import { anonymizeStudentData, exportStudentData } from '../services/growth.js';
 import { forgetStudentInstituteData } from '../services/institute.js';
 import { deleteContact, normalizePhone, saveContacts } from '../services/whatsapp.js';
 import { deleteNote, listNotes, noteDetail, readNote, saveNote } from '../services/notes.js';
@@ -557,6 +558,37 @@ adminRouter.post('/students/:userid/password', requirePveAdmin, wrap(async (req,
   }
   await audit(res.locals.admin, 'student.password', s.userid);
   res.json({ userid: s.userid, password });
+}));
+
+adminRouter.get('/students/:userid/data-export', requireRole('owner'), wrap(async (req, res) => {
+  const userid = String(req.params.userid ?? '');
+  if (!USERID_RE.test(userid)) {
+    res.status(400).json({ message: 'Enter a valid student ID.' });
+    return;
+  }
+  const exported = await exportStudentData(userid);
+  if (!exported) {
+    res.status(404).json({ message: `${userid} wasn’t found.` });
+    return;
+  }
+  await audit(res.locals.admin, 'dpdp.export', userid);
+  const safeName = userid.replace(/[^a-z0-9_-]/gi, '-');
+  res.setHeader('Content-Disposition', `attachment; filename="skynet-data-export-${safeName}.json"`);
+  res.json(exported);
+}));
+
+adminRouter.post('/students/:userid/anonymize', requireRole('owner'), wrap(async (req, res) => {
+  const userid = String(req.params.userid ?? '');
+  const out = await anonymizeStudentData(userid, res.locals.admin);
+  if ('error' in out) {
+    res.status(out.status ?? 400).json({ message: out.error });
+    return;
+  }
+  await audit(res.locals.admin, 'dpdp.anonymize', userid, {
+    enrolmentsAnonymised: out.enrolmentsAnonymised,
+    sessionsRevoked: out.sessionsRevoked,
+  });
+  res.json(out);
 }));
 
 adminRouter.delete('/students/:userid', requirePveAdmin, wrap(async (req, res) => {

@@ -1,3 +1,4 @@
+import { tPublic, type PublicLocale } from './i18n.ts';
 import type {
   ApplicationStatus, AttendanceMark, BookingResult, BookingStatus, CourseMode, DemoBookingStatus, DoubtStatus,
   EnquiryStatus, JobKind, JobMode, LeadAttribution, LeadSource, SurveyPace,
@@ -6,6 +7,12 @@ import type {
 /** Shared words and formats for the course page, enquiries, timetable, attendance, doubts, placements, exam centre and certificates. */
 
 export const MODE_LABEL: Record<CourseMode, string> = { both: 'Online and classroom', offline: 'Classroom', online: 'Online' };
+
+export function courseModeLabel(locale: PublicLocale, mode: CourseMode): string {
+  if (mode === 'online') return tPublic(locale, 'modeOnlineOnly');
+  if (mode === 'offline') return tPublic(locale, 'modeOfflineOnly');
+  return tPublic(locale, 'modeBoth');
+}
 
 export const ENQUIRY_LABEL: Record<EnquiryStatus, string> = { new: 'New', contacted: 'Contacted', demo: 'Demo booked', joined: 'Joined', lost: 'Not joining' };
 export const ENQUIRY_ORDER: EnquiryStatus[] = ['new', 'contacted', 'demo', 'joined', 'lost'];

@@ -12,6 +12,7 @@ import { runLeadsTick } from './leads.js';
 import { runAccessExpiryWarningsTick } from './learning.js';
 import { runOwnerDigestTick } from './billing.js';
 import { gradingPools } from './grading.js';
+import { LEADER_LOCKS, recordLoopHeartbeat, withLeaderLock } from './leader.js';
 
 let schedulerTask: cron.ScheduledTask | null = null;
 let lastExpiryWarningTickAt = 0;
@@ -182,22 +183,27 @@ export function startAutoStopScheduler(): void {
 
   // Check for pending schedules every minute
   schedulerTask = cron.schedule(config.scheduler.checkInterval, async () => {
-    await processPendingSchedules();
-    await processEndedLabs();
-    await sendDueClassReminders().catch((e) => logger.error(`Error sending class reminders: ${(e as Error).message}`));
-    await runLeadsTick().catch((e) => logger.error(`Error in leads scheduler tick: ${(e as Error).message}`));
-    await runOwnerDigestTick().catch((e) => logger.error(`Error in owner digest tick: ${(e as Error).message}`));
-    if (Date.now() - lastExpiryWarningTickAt >= EXPIRY_WARNING_INTERVAL_MS) {
-      lastExpiryWarningTickAt = Date.now();
-      await runAccessExpiryWarningsTick().catch((e) =>
-        logger.error(`Error sending access expiry warnings: ${(e as Error).message}`),
-      );
-    }
+    recordLoopHeartbeat('scheduler');
+    await withLeaderLock(LEADER_LOCKS.scheduler, async () => {
+      await processPendingSchedules();
+      await processEndedLabs();
+      await sendDueClassReminders().catch((e) => logger.error(`Error sending class reminders: ${(e as Error).message}`));
+      await runLeadsTick().catch((e) => logger.error(`Error in leads scheduler tick: ${(e as Error).message}`));
+      await runOwnerDigestTick().catch((e) => logger.error(`Error in owner digest tick: ${(e as Error).message}`));
+      if (Date.now() - lastExpiryWarningTickAt >= EXPIRY_WARNING_INTERVAL_MS) {
+        lastExpiryWarningTickAt = Date.now();
+        await runAccessExpiryWarningsTick().catch((e) =>
+          logger.error(`Error sending access expiry warnings: ${(e as Error).message}`),
+        );
+      }
+    }).catch((e) => logger.error(`Error acquiring scheduler leader lock: ${(e as Error).message}`));
   });
 
   // Cleanup old schedules daily at 2 AM
   cron.schedule('0 2 * * *', async () => {
-    await cleanupOldSchedules();
+    await withLeaderLock(LEADER_LOCKS.scheduler, cleanupOldSchedules).catch((e) =>
+      logger.error(`Error in daily schedule cleanup: ${(e as Error).message}`),
+    );
   });
 
   logger.info('Auto-stop scheduler started');

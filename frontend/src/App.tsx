@@ -21,6 +21,7 @@ const Privacy = lazy(() => import('@/pages/Privacy'));
 const CorporateReport = lazy(() => import('@/pages/CorporateReport'));
 const MyCourse = lazy(() => import('@/pages/MyCourse'));
 const AdminEnquiries = lazy(() => import('@/pages/AdminEnquiries'));
+const AdminGrowth = lazy(() => import('@/pages/AdminGrowth'));
 const AdminClasses = lazy(() => import('@/pages/AdminClasses'));
 const AdminCertificates = lazy(() => import('@/pages/AdminCertificates'));
 const AdminDoubts = lazy(() => import('@/pages/AdminDoubts'));
@@ -139,6 +140,7 @@ export default function App() {
             <Route path="classes" element={<AdminClasses />} />
             <Route path="certificates" element={<AdminCertificates />} />
             <Route path="enquiries" element={<AdminEnquiries />} />
+            <Route path="growth" element={<AdminGrowth />} />
             <Route path="doubts" element={<AdminDoubts />} />
             <Route path="placements" element={<AdminPlacements />} />
             <Route path="corporate" element={<AdminCorporate />} />

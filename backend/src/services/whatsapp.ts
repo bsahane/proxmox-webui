@@ -1,5 +1,6 @@
 import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
+import { recordLoopHeartbeat } from './leader.js';
 import { NUMBER_ID_RE, activeWhatsAppDriver, gateway, getNumber, listNumbers, sendText, whatsappCloudConfig, type SendResult, type WaNumber } from './openwa.js';
 import { settings } from './settings.js';
 
@@ -235,7 +236,10 @@ export async function sendNext(send: typeof sendText = dispatchViaActiveDriver):
 let timer: NodeJS.Timeout | null = null;
 
 export function startOutbox(): void {
-  timer ??= setInterval(() => void (activeWhatsAppDriver().configured() && sendNext()), EVERY_MS);
+  timer ??= setInterval(() => {
+    recordLoopHeartbeat('outbox');
+    if (activeWhatsAppDriver().configured()) void sendNext();
+  }, EVERY_MS);
 }
 
 export function stopOutbox(): void {

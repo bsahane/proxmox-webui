@@ -1,4 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
+import {
+  OFFLINE_NOTES_CACHE_NAME,
+  getOfflineNote,
+  saveNoteOffline,
+} from '@/lib/offline-notes';
 import { proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
 import type { CourseNote, NoteKind } from '@/types/proxmox';
@@ -11,7 +16,18 @@ export function useNotes(): CourseNote[] {
   const canUseLab = useAuthStore((s) => s.isStudent || s.hasPveAdmin);
   const notes = useQuery({
     queryKey: ['notes', username],
-    queryFn: () => proxmoxApi.notes(),
+    queryFn: async () => {
+      try {
+        return await proxmoxApi.notes();
+      } catch (err) {
+        if (typeof caches !== 'undefined') {
+          const cache = await caches.open(OFFLINE_NOTES_CACHE_NAME).catch(() => null);
+          const hit = await cache?.match('/api/labs/notes').catch(() => undefined);
+          if (hit) return (await hit.json()) as CourseNote[];
+        }
+        throw err;
+      }
+    },
     enabled: username !== null && canUseLab,
     refetchInterval: 60_000,
   });
@@ -23,9 +39,21 @@ export function useNoteBody(note: CourseNote | undefined, attemptId?: number) {
   const username = useAuthStore((s) => s.username);
   return useQuery({
     queryKey: ['note-body', username, note?.id, note?.updated_at, attemptId ?? null],
-    queryFn: () => proxmoxApi.noteBody(note!.id, attemptId),
+    queryFn: async () => {
+      const target = note!;
+      try {
+        const body = await proxmoxApi.noteBody(target.id, attemptId);
+        saveNoteOffline(target.id, target.title, body);
+        return body;
+      } catch (err) {
+        const cached = getOfflineNote(target.id);
+        if (cached) return cached.body;
+        throw err;
+      }
+    },
     enabled: Boolean(note),
     staleTime: Infinity,
+    retry: (count) => (typeof navigator === 'undefined' || navigator.onLine) && count < 1,
   });
 }
 

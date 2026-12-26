@@ -4,6 +4,7 @@ import { CsrfError, resolveCaller, type Caller } from '../middleware/admin.js';
 import { NODE_RE, pveError, userCan, verifyTicketIdentity, waitTask } from '../services/proxmox.js';
 import { labsByPools, launchLabOnDemand } from '../services/labs.js';
 import { resolveLabNetwork } from '../services/blueprints.js';
+import { invalidateNodeResourcesCache } from '../services/nodeCache.js';
 import { authorizeGuestAccess, studentFleetView } from '../services/studentAccess.js';
 import {
   checkStudentCanRunVm,
@@ -215,6 +216,7 @@ labsRouter.post('/launch/:labId', wrap(async (req: Request, res: Response) => {
   }
   try {
     const result = await launchLabOnDemand(labId, caller);
+    invalidateNodeResourcesCache();
     res.status(202).json(result);
   } catch (e) {
     const msg = (e as Error).message;
@@ -264,6 +266,7 @@ labsRouter.post('/machines/:nodeSlug/:type/:vmid/power', wrap(async (req: Reques
         [access.labId],
       );
     }
+    invalidateNodeResourcesCache(access.node.id);
     triggerPointsMeterNow();
     res.status(204).end();
   } catch (e) {
@@ -304,6 +307,7 @@ labsRouter.post('/machines/:nodeSlug/:type/:vmid/rebuild', wrap(async (req: Requ
     if (access.labId) {
       await query('UPDATE labs SET last_active_at = NOW() WHERE id = $1', [access.labId]);
     }
+    invalidateNodeResourcesCache(access.node.id);
     res.status(204).end();
   } catch (e) {
     res.status(400).json({ message: pveError(e) });

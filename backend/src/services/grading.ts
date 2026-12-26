@@ -3,6 +3,7 @@ import { query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { resolveLabNetwork, type BlueprintSpec } from './blueprints.js';
 import { guestsByPool, tagged } from './labs.js';
+import { LEADER_LOCKS, recordLoopHeartbeat, withLeaderLock } from './leader.js';
 import { autoCompleteLessonsForObjectives, OBJECTIVE_SLUG_RE } from './learning.js';
 import { asNodeToken, getNode, getPrimaryNode, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
 import { notify } from './notify.js';
@@ -402,6 +403,8 @@ async function execViaAgent(api: Pve, pveNode: string, vmid: number, script: str
 const activeAttempts = new Set<number>();
 let graderTimer: NodeJS.Timeout | null = null;
 
+export const activeGradingCount = (): number => activeAttempts.size;
+
 /**
  * Lab pools whose exam is queued for or in grading. The grader reboots those machines and runs the checks, so a shutdown,
  * power change or rollback there makes it blame the student ("didn't start again"). Every automatic power path skips them.
@@ -607,58 +610,61 @@ const EFFECTIVE_END_SQL = `COALESCE(a.ended_at, CASE WHEN ${DEADLINE_SQL} <= NOW
 
 /** Queue newly expired gradable attempts (covers closed laptops) and run up to MAX_CONCURRENT_GRADES at once. */
 async function tickGrader(): Promise<void> {
+  recordLoopHeartbeat('grader');
   try {
-    // 1. Auto-queue eligible attempts whose deadline passed while the browser was closed.
-    await query(
-      `UPDATE exam_attempts a SET grade_state = 'queued', ended_at = COALESCE(a.ended_at, ${DEADLINE_SQL})
-       FROM notes n
-       WHERE a.note_id = n.id
-         AND a.pool <> ''
-         AND a.grade_state IS NULL
-         AND n.checks IS NOT NULL AND length(trim(n.checks)) > 0
-         AND ${EFFECTIVE_END_SQL} <= NOW()
-         AND NOW() - ${EFFECTIVE_END_SQL} <= ($1::int * interval '1 minute')
-         AND NOT EXISTS (
-           SELECT 1 FROM exam_attempts newer
-           WHERE newer.userid = a.userid AND newer.pool = a.pool
-             AND (newer.started_at > a.started_at OR (newer.started_at = a.started_at AND newer.id > a.id))
-         )`,
-      [GRADE_WINDOW_MINUTES],
-    );
-
-    const slots = MAX_CONCURRENT_GRADES - activeAttempts.size;
-    if (slots <= 0) return;
-
-    const picked = (
+    await withLeaderLock(LEADER_LOCKS.grader, async () => {
+      // 1. Auto-queue eligible attempts whose deadline passed while the browser was closed.
       await query(
-        `UPDATE exam_attempts SET grade_state = 'running'
-         WHERE id IN (
-           SELECT id FROM exam_attempts
-           WHERE grade_state = 'queued'
-           ORDER BY ended_at NULLS LAST, id
-           LIMIT $1
-           FOR UPDATE SKIP LOCKED
-         )
-         RETURNING id`,
-        [slots],
-      )
-    ).rows as { id: number }[];
+        `UPDATE exam_attempts a SET grade_state = 'queued', ended_at = COALESCE(a.ended_at, ${DEADLINE_SQL})
+         FROM notes n
+         WHERE a.note_id = n.id
+           AND a.pool <> ''
+           AND a.grade_state IS NULL
+           AND n.checks IS NOT NULL AND length(trim(n.checks)) > 0
+           AND ${EFFECTIVE_END_SQL} <= NOW()
+           AND NOW() - ${EFFECTIVE_END_SQL} <= ($1::int * interval '1 minute')
+           AND NOT EXISTS (
+             SELECT 1 FROM exam_attempts newer
+             WHERE newer.userid = a.userid AND newer.pool = a.pool
+               AND (newer.started_at > a.started_at OR (newer.started_at = a.started_at AND newer.id > a.id))
+           )`,
+        [GRADE_WINDOW_MINUTES],
+      );
 
-    for (const { id } of picked) {
-      activeAttempts.add(id);
-      gradeOneAttempt(id)
-        .catch(async (e) => {
-          logger.error(`Unexpected grading error on attempt ${id}: ${(e as Error).message}`);
-          await query(`UPDATE exam_attempts SET grade_state = 'error', grade = $2 WHERE id = $1`, [
-            id,
-            { error: 'Grading stopped unexpectedly. An admin can run Grade again.' },
-          ]).catch(() => {});
-        })
-        .finally(() => {
-          activeAttempts.delete(id);
-          if (graderTimer) setImmediate(() => void tickGrader());
-        });
-    }
+      const slots = MAX_CONCURRENT_GRADES - activeAttempts.size;
+      if (slots <= 0) return;
+
+      const picked = (
+        await query(
+          `UPDATE exam_attempts SET grade_state = 'running'
+           WHERE id IN (
+             SELECT id FROM exam_attempts
+             WHERE grade_state = 'queued'
+             ORDER BY ended_at NULLS LAST, id
+             LIMIT $1
+             FOR UPDATE SKIP LOCKED
+           )
+           RETURNING id`,
+          [slots],
+        )
+      ).rows as { id: number }[];
+
+      for (const { id } of picked) {
+        activeAttempts.add(id);
+        gradeOneAttempt(id)
+          .catch(async (e) => {
+            logger.error(`Unexpected grading error on attempt ${id}: ${(e as Error).message}`);
+            await query(`UPDATE exam_attempts SET grade_state = 'error', grade = $2 WHERE id = $1`, [
+              id,
+              { error: 'Grading stopped unexpectedly. An admin can run Grade again.' },
+            ]).catch(() => {});
+          })
+          .finally(() => {
+            activeAttempts.delete(id);
+            if (graderTimer) setImmediate(() => void tickGrader());
+          });
+      }
+    });
   } catch (e) {
     logger.error(`Exam grader tick failed: ${(e as Error).message}`);
   }

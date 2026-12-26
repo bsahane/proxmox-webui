@@ -6,6 +6,7 @@ import type { BlueprintSpec } from './blueprints.js';
 import { today } from './fees.js';
 import { guestsByPool } from './labs.js';
 import { gradingPools } from './grading.js';
+import { recordLoopHeartbeat } from './leader.js';
 import { asNodeToken, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
 import { crossedPointsThreshold, notify, pointsLowDedupeKey, type LowPointsPct, type NotifyDeps } from './notify.js';
 import { pveError, shutdownVmOn } from './proxmox.js';
@@ -680,6 +681,7 @@ let meterTimer: NodeJS.Timeout | null = null;
 let runningMeter = false;
 
 export async function runPointsMeterTick(): Promise<void> {
+  recordLoopHeartbeat('pointsMeter');
   if (runningMeter) return;
   runningMeter = true;
   try {

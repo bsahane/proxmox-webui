@@ -29,6 +29,8 @@ export const NOTIFICATION_EVENTS = {
   'points.low': { label: 'Low lab time warning (25% and 10%)', inApp: true, whatsapp: true },
   'access.expiring': { label: 'Lab access expiring soon', inApp: true, whatsapp: true },
   'digest.owner': { label: 'Daily owner summary', inApp: false, whatsapp: true },
+  'referral.reward': { label: 'Referral reward credited', inApp: true, whatsapp: true },
+  'review.request': { label: 'Google review request after certification', inApp: true, whatsapp: true },
 } as const;
 
 export type NotificationEvent = keyof typeof NOTIFICATION_EVENTS;

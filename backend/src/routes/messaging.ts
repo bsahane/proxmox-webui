@@ -5,7 +5,7 @@ import {
   NUMBER_ID_RE, NUMBER_NAME_RE, createNumber, gateway, cleanUrl, gatewayUrl, getNumber, listNumbers, numberQr, removeNumber, startNumber,
 } from '../services/openwa.js';
 import {
-  MAX_FACTS, chatMessages, clearChat, deskError, deskNumbers, isChatChange, listChats, reply as sendDeskReply, updateChat,
+  MAX_FACTS, chatMessages, clearChat, deskError, deskNumbers, isChatChange, listAutoSentDeskMessages, listChats, reply as sendDeskReply, updateChat,
 } from '../services/desk.js';
 import { PROVIDERS, QUESTION_TYPES, activeAi, isProvider, listModels, savedAi, type AiTarget, type ModelByType, type ProviderId, type QuestionType } from '../services/ai.js';
 import { getPerson, listRosterStudents, rosterPve } from '../services/people.js';
@@ -33,6 +33,7 @@ const canPosts = requireRole('owner', 'trainer');
 const canContactsAndMessages = requireRole('owner', 'counsellor', 'trainer', 'accountant', 'placement');
 const canWaConfig = requireRole('owner', 'lab_admin');
 const canDeskWork = requireRole('owner', 'counsellor');
+const canDeskAutoReview = requireRole('owner', 'counsellor', 'lab_admin');
 const canDeskConfig = requireRole('owner');
 
 const POST_GONE = 'That post doesn’t exist any more.';
@@ -302,6 +303,10 @@ adminMessagingRouter.delete('/desk/ai/:provider', canDeskConfig, wrap(async (req
   await saveSettings({ ai: rest });
   await audit(res.locals.admin, 'desk.ai', PROVIDERS[provider].label, { removed: true });
   res.status(204).end();
+}));
+
+adminMessagingRouter.get('/desk/auto-sent', canDeskAutoReview, wrap(async (_req, res) => {
+  res.json(await listAutoSentDeskMessages(50));
 }));
 
 const CHAT_GONE = 'That chat isn’t on the desk any more.';

@@ -780,6 +780,19 @@ export interface DeskMessage {
   sent_by: string | null;
 }
 
+export interface AutoSentDeskMessage {
+  id: number;
+  chat_id: number;
+  session_id: string;
+  name: string | null;
+  phone: string | null;
+  body: string;
+  at: string;
+  sent_by: string;
+  prompt_body: string | null;
+  prompt_at: string | null;
+}
+
 export type WhatsAppSendStatus = 'queued' | 'sent' | 'failed' | 'unknown' | 'skipped' | 'cancelled';
 
 export interface WhatsAppBroadcast {
@@ -1840,6 +1853,15 @@ export interface CorporateClient {
   expires_at: string | null;
   views_count: number;
   last_viewed_at: string | null;
+  contract_value?: number;
+  po_number?: string;
+  headcount?: number;
+  starts_on?: string | null;
+  ends_on?: string | null;
+  invoiced_amount?: number;
+  paid_amount?: number;
+  billing_gstin?: string;
+  notes?: string;
   created_by: string;
   created_at: string;
 }
@@ -1853,6 +1875,55 @@ export interface CorporateClientInput {
   portalEnabled: boolean;
   note: string;
   expiresAt?: string | null;
+  contractValue?: number;
+  poNumber?: string;
+  headcount?: number;
+  startsOn?: string | null;
+  endsOn?: string | null;
+  invoicedAmount?: number;
+  paidAmount?: number;
+  billingGstin?: string;
+  notes?: string;
+}
+
+export type ProposalStatus = 'draft' | 'sent' | 'accepted' | 'declined';
+
+export interface CorporateProposal {
+  id: number;
+  enquiry_id: number | null;
+  client_id: number | null;
+  quote_no: string;
+  company: string;
+  contact_name: string;
+  contact_email: string;
+  contact_phone: string;
+  title: string;
+  headcount: number;
+  amount: number;
+  gst_rate: number;
+  gst_amount: number;
+  total_with_gst: number;
+  deliverables: string;
+  valid_until: string | null;
+  status: ProposalStatus;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CorporateProposalInput {
+  enquiryId?: number | null;
+  clientId?: number | null;
+  company: string;
+  contactName?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  title: string;
+  headcount: number;
+  amount: number;
+  gstRate: number;
+  deliverables?: string;
+  validUntil?: string | null;
+  status: ProposalStatus;
 }
 
 export interface CorporateReport {
@@ -2060,4 +2131,171 @@ export interface MyCourse {
     slots: ExamSlot[];
     bookings: StudentExamBooking[];
   };
+}
+
+/* ── Phase 5: Growth, Referrals, Campaigns, Mock Interviews & Achievements ── */
+
+export interface GrowthSettings {
+  googleReviewUrl: string;
+  googleReviewAutoSend: boolean;
+  defaultReferralRewardInr: number;
+}
+
+export type ReferralStatus = 'lead' | 'admitted' | 'rewarded' | 'cancelled';
+
+export interface StudentReferralItem {
+  id: number;
+  referred_name: string;
+  status: ReferralStatus;
+  reward_amount: number;
+  reward_note: string;
+  created_at: string;
+  rewarded_at: string | null;
+}
+
+export interface StudentReferralsView {
+  code: string | null;
+  defaultRewardInr: number;
+  items: StudentReferralItem[];
+}
+
+export interface AdminReferralItem {
+  id: number;
+  referrer_userid: string;
+  referrer_name: string;
+  referrer_cohort: string;
+  referral_code: string | null;
+  enquiry_id: number | null;
+  enquiry_status: EnquiryStatus | null;
+  enquiry_course: string | null;
+  referred_userid: string | null;
+  referred_name: string;
+  reward_amount: number;
+  status: ReferralStatus;
+  reward_note: string;
+  created_at: string;
+  rewarded_at: string | null;
+  referrerActiveEnrolments: {
+    id: number;
+    course: string;
+    unpaidBalance: number;
+  }[];
+}
+
+export type CampaignSegmentId =
+  | 'graduates_next_course'
+  | 'warm_leads'
+  | 'alumni_all'
+  | 'active_students'
+  | 'overdue_fees';
+
+export interface CampaignPreview {
+  segment: CampaignSegmentId;
+  count: number;
+  sample: {
+    name: string;
+    phone: string;
+    detail: string;
+  }[];
+}
+
+export type InterviewTrackId = 'linux' | 'ansible' | 'openshift' | 'devops';
+export type InterviewMode = 'online' | 'offline';
+export type InterviewBookingStatus = 'booked' | 'completed' | 'cancelled';
+
+export interface InterviewQuestion {
+  id: string;
+  question: string;
+  talkingPoints: string[];
+}
+
+export interface InterviewTrack {
+  id: InterviewTrackId;
+  title: string;
+  role: string;
+  questions: InterviewQuestion[];
+}
+
+export interface InterviewSlot {
+  id: number;
+  title: string;
+  track: InterviewTrackId;
+  interviewer: string;
+  starts_at: string;
+  duration_minutes: number;
+  mode: InterviewMode;
+  meeting_link: string;
+  seats: number;
+  seats_left: number;
+  booked?: number;
+  active?: boolean;
+  created_by?: string;
+  created_at?: string;
+}
+
+export interface InterviewSlotInput {
+  title: string;
+  track: InterviewTrackId;
+  interviewer: string;
+  startsAt: string;
+  durationMinutes: number;
+  mode: InterviewMode;
+  meetingLink: string;
+  seats: number;
+  active: boolean;
+}
+
+export interface InterviewBooking {
+  id: number;
+  slot_id: number;
+  title?: string;
+  slot_title?: string;
+  track: InterviewTrackId;
+  interviewer: string;
+  starts_at: string;
+  duration_minutes?: number;
+  mode?: InterviewMode;
+  meeting_link?: string;
+  userid?: string;
+  student?: string;
+  status: InterviewBookingStatus;
+  rating: number | null;
+  feedback: string;
+  created_at: string;
+}
+
+export interface InterviewsResponse {
+  tracks: InterviewTrack[];
+  slots: InterviewSlot[];
+  bookings: InterviewBooking[];
+}
+
+export interface StudentBadge {
+  id: string;
+  title: string;
+  description: string;
+  earned: boolean;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  firstName: string;
+  readinessPct: number | null;
+  streakDays: number;
+  isMe: boolean;
+}
+
+export interface AchievementsView {
+  optIn: boolean;
+  cohort: string;
+  stats: {
+    readinessPct: number | null;
+    streakDays: number;
+    certificatesCount: number;
+    lessonsCompleted: number;
+    lessonsTotal: number;
+  };
+  badges: StudentBadge[];
+  earnedCount: number;
+  leaderboard: LeaderboardEntry[];
 }

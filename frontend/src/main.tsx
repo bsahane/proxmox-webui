@@ -19,3 +19,16 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   </React.StrictMode>,
 );
 
+// Register the offline-notes & PWA service worker only in production builds so Vite HMR in dev never caches stale modules.
+if (
+  import.meta.env.PROD &&
+  'serviceWorker' in navigator &&
+  (window.isSecureContext || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      // Offline notes fall back to localStorage when Service Worker registration is unavailable.
+    });
+  });
+}
+

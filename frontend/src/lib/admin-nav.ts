@@ -23,6 +23,7 @@ import {
   Settings,
   ShieldCheck,
   Timer,
+  TrendingUp,
   UserCog,
   Users,
   type LucideIcon,
@@ -78,6 +79,14 @@ export const ADMIN_NAV: AdminNavGroup[] = [
     pages: [
       { to: '/admin/enquiries', label: 'Enquiries', detail: 'People who asked on the course page', keywords: 'enquiries enquiry inquiry leads admissions call back follow up course page', Icon: Inbox },
       { to: '/admin/desk', label: 'Desk', detail: 'WhatsApp enquiries and replies to approve', keywords: 'desk enquiry enquiries inquiry ai reply chat leads', Icon: MessagesSquare },
+      {
+        to: '/admin/growth',
+        label: 'Growth & referrals',
+        detail: 'Student referrals, segmented WhatsApp campaigns and Google reviews',
+        keywords: 'growth referrals reward scholarship campaigns broadcast google reviews outreach alumni',
+        Icon: TrendingUp,
+        roles: ['owner', 'counsellor', 'accountant', 'lab_admin'],
+      },
     ],
   },
   {

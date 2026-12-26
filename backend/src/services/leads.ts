@@ -17,6 +17,7 @@ import {
 } from './academy.js';
 import { COURSE_SLUG_RE, enrol, isDay, readTerms, today, type Instalment } from './fees.js';
 import { COUPON_CODE_RE, computeCouponDiscount, enrolWithCoupon } from './billing.js';
+import { linkReferralOnAdmit } from './growth.js';
 import { recordInAppNotification } from './notify.js';
 import { createWalkInStudent, getPerson, listRosterCohorts, listRosterStudents, type RosterStudent } from './people.js';
 import type { Pve } from './proxmox.js';
@@ -549,6 +550,16 @@ export async function admitLead(
     `INSERT INTO lead_events (enquiry_id, kind, detail, actor) VALUES ($1, 'admitted', $2, $3)`,
     [enquiryId, admitDetail, caller.actor],
   );
+
+  const displayName = `${student.firstname} ${student.lastname}`.trim() || student.username;
+  const effectiveReferrerCode =
+    text(raw?.referrerCode ?? raw?.referrer_code, 64) || String(enquiry.referrer_code ?? '');
+  await linkReferralOnAdmit({
+    enquiryId,
+    referredUserid: student.userid,
+    referredName: displayName,
+    referrerCode: effectiveReferrerCode,
+  }).catch((err) => logger.warn(`Referral admit link for enquiry ${enquiryId} failed: ${(err as Error).message}`));
 
   return { userid: student.userid, student, enrolmentId };
 }

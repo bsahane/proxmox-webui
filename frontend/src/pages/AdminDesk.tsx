@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, ChevronRight, Loader2, RotateCw, Send, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, History, Loader2, RotateCw, Send, Trash2 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/machine';
 import { Button } from '@/components/ui/button';
 import { plural, useWhatsApp } from '@/lib/updates';
 import { cn } from '@/lib/utils';
-import { Alert, Loading } from '@/components/ui/feedback';
+import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import type { AiProvider, DeskChat, DeskState, StudyHelp } from '@/types/proxmox';
 
@@ -23,6 +23,7 @@ export default function AdminDesk() {
   const desk = useQuery({ queryKey: ['desk'], queryFn: () => proxmoxApi.desk(), refetchInterval: 5000 });
   const wa = useWhatsApp();
   const [openId, setOpenId] = useState<number | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
   if (desk.error && !desk.data)
     return (
       <div className="mt-6">
@@ -43,10 +44,15 @@ export default function AdminDesk() {
 
   return (
     <div className="mt-6 space-y-6">
-      <p className="max-w-prose text-ink-2">
-        People who write to your enquiry numbers appear here with a reply drafted from your class details.{' '}
-        {auto.length ? `On ${auto.join(', ')}, AI sends replies your class details fully cover. The rest wait for you.` : 'Nothing is sent until you press Send.'}
-      </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <p className="min-w-64 max-w-prose flex-1 text-ink-2">
+          People who write to your enquiry numbers appear here with a reply drafted from your class details.{' '}
+          {auto.length ? `On ${auto.join(', ')}, AI sends replies your class details fully cover. The rest wait for you.` : 'Nothing is sent until you press Send.'}
+        </p>
+        <Button size="sm" variant="secondary" onClick={() => setReviewOpen(true)}>
+          <History aria-hidden /> AI-sent review
+        </Button>
+      </div>
       {error && <Alert>New messages can’t be fetched right now. {error}</Alert>}
       {on && (!aiReady || !facts) && (
         <p role="status" className="rounded-md border border-line bg-surface-2 px-3 py-2.5 text-sm text-ink-2">
@@ -103,7 +109,98 @@ export default function AdminDesk() {
       <ClassDetails saved={facts} />
       <CourseHelp saved={desk.data.study} autoNumbers={auto} />
       <AiSettings desk={desk.data} />
+      <AutoSentReviewModal
+        open={reviewOpen}
+        onOpenChange={setReviewOpen}
+        chatIds={new Set(chats.map((c) => c.id))}
+        onOpenChat={(chatId) => {
+          setOpenId(chatId);
+          setReviewOpen(false);
+        }}
+      />
     </div>
+  );
+}
+
+function AutoSentReviewModal({
+  open,
+  onOpenChange,
+  chatIds,
+  onOpenChat,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  chatIds: Set<number>;
+  onOpenChat: (chatId: number) => void;
+}) {
+  const autoSent = useQuery({
+    queryKey: ['desk-auto-sent'],
+    queryFn: () => proxmoxApi.deskAutoSent(),
+    enabled: open,
+  });
+
+  return (
+    <Modal open={open} onOpenChange={onOpenChange} title="AI-sent replies review (newest 50)">
+      <div className="space-y-4">
+        <p className="text-xs text-ink-2">
+          Weekly quality audit of the most recent replies sent automatically by AI, paired with the incoming WhatsApp message that triggered each one.
+        </p>
+        {autoSent.isError ? (
+          <Alert>{explain(autoSent.error)}</Alert>
+        ) : !autoSent.data ? (
+          <Loading>Loading auto-sent replies…</Loading>
+        ) : autoSent.data.length === 0 ? (
+          <p className="rounded-md border border-line bg-surface-2 px-4 py-8 text-center text-sm text-ink-2">
+            No replies have been auto-sent by AI yet.
+          </p>
+        ) : (
+          <ol className="max-h-[60vh] space-y-3 overflow-y-auto pr-1 text-sm">
+            {autoSent.data.map((item) => {
+              const who = item.name || (item.phone ? `+${item.phone}` : `Chat #${item.chat_id}`);
+              const canJump = chatIds.has(item.chat_id);
+              return (
+                <li key={item.id} className="space-y-2 rounded-md border border-line bg-surface-2/40 p-3.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-ink-2">
+                    <span className="font-semibold text-ink">{who}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="data">{when(item.at)}</span>
+                      {canJump && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenChat(item.chat_id)}
+                          className="font-medium text-accent-ink underline underline-offset-2"
+                        >
+                          Open chat
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {item.prompt_body && (
+                    <div className="rounded border border-line bg-surface px-3 py-2 text-xs">
+                      <p className="font-medium text-ink-2">Incoming message:</p>
+                      <p className="mt-0.5 whitespace-pre-line text-ink [overflow-wrap:anywhere]">
+                        {item.prompt_body}
+                      </p>
+                    </div>
+                  )}
+                  <div className="rounded border border-accent/35 bg-accent-soft/25 px-3 py-2 text-xs">
+                    <p className="font-medium text-accent-ink">AI auto-sent reply:</p>
+                    <p className="mt-0.5 whitespace-pre-line text-ink [overflow-wrap:anywhere]">
+                      {item.body}
+                    </p>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <div className="flex justify-end">
+          <Button size="sm" variant="secondary" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

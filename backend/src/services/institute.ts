@@ -1083,18 +1083,30 @@ export async function updateExamBooking(
     return { error: 'Score must be a whole number from 0 to 300, or empty.' };
   const adminNote = text(raw?.adminNote, 500);
   const r = await query(
-    `UPDATE exam_bookings SET status = $2, result = $3, score = $4, admin_note = $5, updated_at = NOW()
-     WHERE id = $1 RETURNING student`,
+    `UPDATE exam_bookings
+     SET status = $2, result = $3, score = $4, admin_note = $5, updated_at = NOW()
+     WHERE id = $1
+     RETURNING userid, student, (SELECT exam_code FROM exam_slots s WHERE s.id = exam_bookings.slot_id) AS exam_code`,
     [id, raw.status, result, score, adminNote],
   );
   if (!r.rows[0]) return { error: 'That booking wasn’t found.', status: 404 };
-  return { student: r.rows[0].student as string, status: raw.status };
+  const row = r.rows[0];
+  if (result === 'pass' && USERID_RE.test(String(row.userid ?? ''))) {
+    const { queueGoogleReviewRequest } = await import('./growth.js');
+    await queueGoogleReviewRequest(
+      String(row.userid),
+      String(row.student),
+      `passing ${String(row.exam_code || 'your Red Hat certification exam')}`,
+    ).catch((e) => logger.warn(`Auto Google review request on exam pass failed: ${(e as Error).message}`));
+  }
+  return { student: row.student as string, status: raw.status };
 }
 
 /* ── 7. Corporate batches and client reports ──────────────────────────── */
 
 export const newPortalCode = () => randomBytes(12).toString('base64url');
 export const PORTAL_CODE_RE = /^[A-Za-z0-9_-]{12,32}$/;
+const CORP_GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 
 export interface CorporateClientInput {
   company: string;
@@ -1105,6 +1117,15 @@ export interface CorporateClientInput {
   portalEnabled: boolean;
   note: string;
   expiresAt?: string | null;
+  contractValue?: number;
+  poNumber?: string;
+  headcount?: number;
+  startsOn?: string | null;
+  endsOn?: string | null;
+  invoicedAmount?: number;
+  paidAmount?: number;
+  billingGstin?: string;
+  notes?: string;
 }
 
 export function readCorporateClient(raw: any): CorporateClientInput | { error: string } {
@@ -1132,6 +1153,50 @@ export function readCorporateClient(raw: any): CorporateClientInput | { error: s
     }
   }
 
+  const readMoneyOpt = (val: unknown, label: string): number | { error: string } => {
+    if (val === undefined || val === null || val === '') return 0;
+    const n = Number(val);
+    if (!Number.isInteger(n) || n < 0 || n > 100_000_000) {
+      return { error: `${label} must be a whole number of rupees (0 to 10 crore).` };
+    }
+    return n;
+  };
+
+  const contractValue = readMoneyOpt(raw?.contractValue ?? raw?.contract_value, 'Contract value');
+  if (typeof contractValue !== 'number') return contractValue;
+
+  const invoicedAmount = readMoneyOpt(raw?.invoicedAmount ?? raw?.invoiced_amount, 'Invoiced amount');
+  if (typeof invoicedAmount !== 'number') return invoicedAmount;
+
+  const paidAmount = readMoneyOpt(raw?.paidAmount ?? raw?.paid_amount, 'Paid amount');
+  if (typeof paidAmount !== 'number') return paidAmount;
+
+  const rawHeadcount = raw?.headcount;
+  const headcount = rawHeadcount === undefined || rawHeadcount === null || rawHeadcount === '' ? 0 : Number(rawHeadcount);
+  if (!Number.isInteger(headcount) || headcount < 0 || headcount > 100_000) {
+    return { error: 'Headcount must be a whole number of learners (0 or more).' };
+  }
+
+  const rawStart = raw?.startsOn ?? raw?.starts_on ?? null;
+  const startsOn = rawStart === null || rawStart === '' ? null : String(rawStart);
+  if (startsOn !== null && !isDay(startsOn)) {
+    return { error: 'Choose a valid contract start date (YYYY-MM-DD), or leave it empty.' };
+  }
+
+  const rawEnd = raw?.endsOn ?? raw?.ends_on ?? null;
+  const endsOn = rawEnd === null || rawEnd === '' ? null : String(rawEnd);
+  if (endsOn !== null && !isDay(endsOn)) {
+    return { error: 'Choose a valid contract end date (YYYY-MM-DD), or leave it empty.' };
+  }
+  if (startsOn && endsOn && endsOn < startsOn) {
+    return { error: 'The contract end date cannot be before its start date.' };
+  }
+
+  const billingGstin = text(raw?.billingGstin ?? raw?.billing_gstin, 15).toUpperCase();
+  if (billingGstin && !CORP_GSTIN_RE.test(billingGstin)) {
+    return { error: 'Enter a valid 15-character client GSTIN, or leave it empty.' };
+  }
+
   return {
     company,
     contactName: text(raw?.contactName, 100),
@@ -1141,23 +1206,51 @@ export function readCorporateClient(raw: any): CorporateClientInput | { error: s
     portalEnabled: raw?.portalEnabled !== false,
     note: text(raw?.note, 1000),
     expiresAt,
+    contractValue,
+    poNumber: text(raw?.poNumber ?? raw?.po_number, 80),
+    headcount,
+    startsOn,
+    endsOn,
+    invoicedAmount,
+    paidAmount,
+    billingGstin,
+    notes: text(raw?.notes, 4000),
   };
 }
 
 export async function saveCorporateClient(id: number | null, c: CorporateClientInput, by: string): Promise<{ id: number; portalCode: string } | null> {
+  const contractVals = [
+    c.contractValue ?? 0,
+    c.poNumber ?? '',
+    c.headcount ?? 0,
+    c.startsOn ?? null,
+    c.endsOn ?? null,
+    c.invoicedAmount ?? 0,
+    c.paidAmount ?? 0,
+    c.billingGstin ?? '',
+    c.notes ?? '',
+  ];
   if (id === null) {
     const code = newPortalCode();
     const r = await query(
-      `INSERT INTO corporate_clients (company, contact_name, email, phone, cohorts, portal_code, portal_enabled, note, expires_at, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, portal_code`,
-      [c.company, c.contactName, c.email, c.phone, c.cohorts, code, c.portalEnabled, c.note, c.expiresAt ?? null, by],
+      `INSERT INTO corporate_clients (
+         company, contact_name, email, phone, cohorts, portal_code, portal_enabled, note, expires_at,
+         contract_value, po_number, headcount, starts_on, ends_on, invoiced_amount, paid_amount, billing_gstin, notes,
+         created_by
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+       RETURNING id, portal_code`,
+      [c.company, c.contactName, c.email, c.phone, c.cohorts, code, c.portalEnabled, c.note, c.expiresAt ?? null, ...contractVals, by],
     );
     return { id: r.rows[0].id, portalCode: r.rows[0].portal_code };
   }
   const r = await query(
-    `UPDATE corporate_clients SET company=$1, contact_name=$2, email=$3, phone=$4, cohorts=$5, portal_enabled=$6, note=$7, expires_at=$8
-     WHERE id=$9 RETURNING id, portal_code`,
-    [c.company, c.contactName, c.email, c.phone, c.cohorts, c.portalEnabled, c.note, c.expiresAt ?? null, id],
+    `UPDATE corporate_clients
+     SET company=$1, contact_name=$2, email=$3, phone=$4, cohorts=$5, portal_enabled=$6, note=$7, expires_at=$8,
+         contract_value=$9, po_number=$10, headcount=$11, starts_on=$12, ends_on=$13,
+         invoiced_amount=$14, paid_amount=$15, billing_gstin=$16, notes=$17
+     WHERE id=$18 RETURNING id, portal_code`,
+    [c.company, c.contactName, c.email, c.phone, c.cohorts, c.portalEnabled, c.note, c.expiresAt ?? null, ...contractVals, id],
   );
   return r.rows[0] ? { id: r.rows[0].id, portalCode: r.rows[0].portal_code } : null;
 }
@@ -1175,7 +1268,11 @@ export const listCorporateClients = async () =>
   (
     await query(
       `SELECT id, company, contact_name, email, phone, cohorts, portal_code, portal_enabled, note,
-              expires_at, views_count, last_viewed_at, created_by, created_at
+              expires_at, views_count, last_viewed_at,
+              contract_value, po_number, headcount,
+              starts_on::text AS starts_on, ends_on::text AS ends_on,
+              invoiced_amount, paid_amount, billing_gstin, notes,
+              created_by, created_at
        FROM corporate_clients ORDER BY company, id DESC`,
     )
   ).rows;

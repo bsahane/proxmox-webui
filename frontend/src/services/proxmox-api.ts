@@ -19,17 +19,19 @@ import type {
   PaymentOrder,
 } from '@/types/proxmox';
 import type {
-  AdminExamBooking, AdminPlacementApplication, AdminPublicSiteResponse, AdmitLeadInput, AdmitLeadResult,
+  AchievementsView, AdminExamBooking, AdminPlacementApplication, AdminPublicSiteResponse, AdminReferralItem, AdmitLeadInput, AdmitLeadResult,
   ApplicationStatus, AttendanceMark, BatchAdminItem, BatchClasses, BatchMetaInput, BookingResult, BookingStatus,
-  Certificate, ClassAlerts, CorporateClient, CorporateClientInput, CorporateEnquiryInput, CorporateReport,
+  CampaignPreview, CampaignSegmentId, Certificate, ClassAlerts, CorporateClient, CorporateClientInput, CorporateEnquiryInput,
+  CorporateProposal, CorporateProposalInput, CorporateReport,
   CourseLesson, DemoBookingAdmin, DemoBookingRequest, DemoBookingStatus, DemoSlotAdmin, DemoSlotInput, DoubtItem,
-  DoubtThread, Enquiry, EnquiryInput, EnquiryStatus, ExamSlot, ExamSlotInput, Institute, LeadTimeline, LessonInput,
+  DoubtThread, Enquiry, EnquiryInput, EnquiryStatus, ExamSlot, ExamSlotInput, GrowthSettings, Institute,
+  InterviewBookingStatus, InterviewSlotInput, InterviewsResponse, LeadTimeline, LessonInput,
   ManualLeadInput, MyCourse, PlacementJob, PlacementJobInput, PublicCertificate, PublicCourse,
   PublicCourseDetailResponse, PublicHomeResponse, PublicTestimonialInput, PublicTrainerInput, SessionInput,
-  StudentLessonView, StudentProfile, StudentProfileInput, StudentTodayView, SurveyPace,
+  StudentLessonView, StudentProfile, StudentProfileInput, StudentReferralsView, StudentTodayView, SurveyPace,
 } from '@/types/proxmox';
 import type {
-  AdminPost, Audience, AiProviderInput, DeskMessage, MyNotificationsResponse, NotificationSettings,
+  AdminPost, Audience, AiProviderInput, AutoSentDeskMessage, DeskMessage, MyNotificationsResponse, NotificationSettings,
   NotificationSettingsPatch, NumberUse, DeskState, StudyHelp, PostInput, UpdateItem, WhatsAppBroadcast,
   WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState,
 } from '@/types/proxmox';
@@ -555,6 +557,161 @@ export const proxmoxApi = {
 
   async publicCorporateReport(code: string): Promise<CorporateReport> {
     return (await publicApi.get<CorporateReport>(`corporate/${encodeURIComponent(code)}`)).data;
+  },
+
+  async corporateProposals(): Promise<CorporateProposal[]> {
+    return (await academyApi.get<CorporateProposal[]>('corporate-proposals')).data;
+  },
+
+  async createCorporateProposal(input: CorporateProposalInput): Promise<{ id: number; quoteNo: string }> {
+    return (await academyApi.post<{ id: number; quoteNo: string }>('corporate-proposals', input)).data;
+  },
+
+  async updateCorporateProposal(id: number, input: CorporateProposalInput): Promise<{ id: number; quoteNo: string }> {
+    return (await academyApi.put<{ id: number; quoteNo: string }>(`corporate-proposals/${id}`, input)).data;
+  },
+
+  async deleteCorporateProposal(id: number): Promise<void> {
+    await academyApi.delete(`corporate-proposals/${id}`);
+  },
+
+  /* ── Growth, Referrals, Campaigns, Mock Interviews, Achievements & DPDP ── */
+
+  async growthSettings(): Promise<GrowthSettings> {
+    return (await academyApi.get<GrowthSettings>('growth-settings')).data;
+  },
+
+  async saveGrowthSettings(patch: Partial<GrowthSettings>): Promise<GrowthSettings> {
+    return (await academyApi.put<GrowthSettings>('growth-settings', patch)).data;
+  },
+
+  async sendReviewRequests(userids: string[]): Promise<{ sent: number; deduped: number; total: number }> {
+    return (
+      await academyApi.post<{ sent: number; deduped: number; total: number }>('growth/review-request', { userids })
+    ).data;
+  },
+
+  async myReferrals(): Promise<StudentReferralsView> {
+    return (await meApi.get<StudentReferralsView>('referrals')).data;
+  },
+
+  async adminReferrals(): Promise<AdminReferralItem[]> {
+    return (await academyApi.get<AdminReferralItem[]>('referrals')).data;
+  },
+
+  async rewardReferral(
+    id: number,
+    body: {
+      status?: 'rewarded' | 'cancelled';
+      rewardAmount?: number;
+      rewardNote?: string;
+      applyToEnrolmentId?: number | null;
+    },
+  ): Promise<{
+    id: number;
+    referrerUserid: string;
+    status: 'rewarded' | 'cancelled';
+    rewardAmount: number;
+    adjustmentId: number | null;
+  }> {
+    return (
+      await academyApi.post<{
+        id: number;
+        referrerUserid: string;
+        status: 'rewarded' | 'cancelled';
+        rewardAmount: number;
+        adjustmentId: number | null;
+      }>(`referrals/${id}/reward`, body)
+    ).data;
+  },
+
+  async previewCampaign(segment: CampaignSegmentId): Promise<CampaignPreview> {
+    return (await academyApi.get<CampaignPreview>('campaigns/preview', { params: { segment } })).data;
+  },
+
+  async sendCampaign(body: {
+    segment: CampaignSegmentId;
+    numberId: string;
+    template: string;
+  }): Promise<{ id: number; segment: CampaignSegmentId; queued: number }> {
+    return (
+      await academyApi.post<{ id: number; segment: CampaignSegmentId; queued: number }>('campaigns/send', body)
+    ).data;
+  },
+
+  async myInterviews(): Promise<InterviewsResponse> {
+    return (await meApi.get<InterviewsResponse>('interviews')).data;
+  },
+
+  async bookInterviewSlot(slotId: number): Promise<{ id: number }> {
+    return (await meApi.post<{ id: number }>(`interviews/${slotId}/book`)).data;
+  },
+
+  async cancelInterviewBooking(bookingId: number): Promise<void> {
+    await meApi.delete(`interviews/bookings/${bookingId}`);
+  },
+
+  async adminInterviews(): Promise<InterviewsResponse> {
+    return (await academyApi.get<InterviewsResponse>('interviews')).data;
+  },
+
+  async createInterviewSlot(input: InterviewSlotInput): Promise<{ id: number }> {
+    return (await academyApi.post<{ id: number }>('interviews/slots', input)).data;
+  },
+
+  async updateInterviewSlot(id: number, input: InterviewSlotInput): Promise<{ id: number }> {
+    return (await academyApi.put<{ id: number }>(`interviews/slots/${id}`, input)).data;
+  },
+
+  async deleteInterviewSlot(id: number): Promise<void> {
+    await academyApi.delete(`interviews/slots/${id}`);
+  },
+
+  async updateInterviewBooking(
+    id: number,
+    patch: { status: InterviewBookingStatus; rating: number | null; feedback: string },
+  ): Promise<void> {
+    await academyApi.patch(`interviews/bookings/${id}`, patch);
+  },
+
+  async myAchievements(): Promise<AchievementsView> {
+    return (await meApi.get<AchievementsView>('achievements')).data;
+  },
+
+  async setLeaderboardOptIn(optIn: boolean): Promise<{ optIn: boolean }> {
+    return (await meApi.put<{ optIn: boolean }>('leaderboard-opt-in', { optIn })).data;
+  },
+
+  async downloadMyDataExport(): Promise<void> {
+    try {
+      const res = await meApi.get<Blob>('data-export', { responseType: 'blob' });
+      const safeName = (sessionMeta?.username || 'student').replace(/[^a-z0-9_-]/gi, '-');
+      triggerBlobDownload(res.data, `skynet-data-export-${safeName}.json`);
+    } catch (err) {
+      await rethrowBlobError(err);
+    }
+  },
+
+  async downloadStudentDataExport(userid: string): Promise<void> {
+    try {
+      const res = await adminApi.get<Blob>(`students/${encodeURIComponent(userid)}/data-export`, {
+        responseType: 'blob',
+      });
+      const safeName = userid.replace(/[^a-z0-9_-]/gi, '-');
+      triggerBlobDownload(res.data, `skynet-data-export-${safeName}.json`);
+    } catch (err) {
+      await rethrowBlobError(err);
+    }
+  },
+
+  async anonymizeStudent(
+    userid: string,
+  ): Promise<{ userid: string; enrolmentsAnonymised: number; sessionsRevoked: number }> {
+    return (
+      await adminApi.post<{ userid: string; enrolmentsAnonymised: number; sessionsRevoked: number }>(
+        `students/${encodeURIComponent(userid)}/anonymize`,
+      )
+    ).data;
   },
 
   async courseNames(): Promise<string[]> {
@@ -1461,6 +1618,10 @@ export const proxmoxApi = {
 
   async forgetAi(provider: string): Promise<void> {
     await messagingApi.delete(`desk/ai/${provider}`);
+  },
+
+  async deskAutoSent(): Promise<AutoSentDeskMessage[]> {
+    return (await messagingApi.get<AutoSentDeskMessage[]>('desk/auto-sent')).data;
   },
 
   async deskMessages(id: number): Promise<DeskMessage[]> {

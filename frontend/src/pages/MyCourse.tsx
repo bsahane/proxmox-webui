@@ -3,8 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle, Award, BookCheck, BookOpen, Briefcase, CalendarDays, CheckCircle2, Circle, Copy, CreditCard, ExternalLink, FileText,
-  FlaskConical, HelpCircle, IndianRupee, Loader2, Plus, Printer, QrCode, RotateCcw, Send, ShieldCheck, Star, Target, UserCheck, Video, X,
+  AlertTriangle, Award, BookCheck, BookOpen, Briefcase, CalendarDays, CheckCircle2, Circle, Copy, CreditCard, Download, ExternalLink, FileText,
+  FlaskConical, Gift, HelpCircle, IndianRupee, Loader2, MessageCircle, Plus, Printer, QrCode, RotateCcw, Send, ShieldCheck, Star, Target, Trophy, UserCheck, Video, X,
 } from 'lucide-react';
 import { DoubtAttachmentPicker, DoubtMessageAttachment } from '@/components/doubt-attachment';
 import { CreditNoteModal, InvoiceModal } from '@/components/invoice-sheet';
@@ -29,7 +29,7 @@ import { APP_NAME, cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
 import type {
-  BatchSyllabus, ExamSlot, FeeAdjustment, MyCourse as Data, MyCourseFeeEnrolment, Payment, PlacementJob, StudentExamBooking, StudentLessonView, StudentProfile, StudentSurvey, SurveyPace,
+  BatchSyllabus, ExamSlot, FeeAdjustment, InterviewBooking, InterviewTrackId, MyCourse as Data, MyCourseFeeEnrolment, Payment, PlacementJob, ReferralStatus, StudentExamBooking, StudentLessonView, StudentProfile, StudentSurvey, SurveyPace,
 } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -105,6 +105,7 @@ function Heading({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 /* ── 1. Classes, syllabus, module feedback, attendance, fees & certs ──── */
 
 function OverviewTab({ d }: { d: Data }) {
+  const isStudent = useAuthStore((s) => s.isStudent);
   const pendingSurveys = (d.surveys ?? []).filter((s) => s.rating === null);
   const lessons = d.lessons ?? [];
   return (
@@ -118,14 +119,255 @@ function OverviewTab({ d }: { d: Data }) {
         {(d.syllabi ?? []).map((syl) => (
           <SyllabusCard key={syl.cohort} syl={syl} />
         ))}
+        {isStudent && <AchievementsAndLeaderboardCard />}
         <History d={d} />
       </div>
       <div className="space-y-6">
         <AttendanceCard d={d} />
         <Fees d={d} />
         <Certificates d={d} />
+        {isStudent && <ReferAFriendCard instituteName={d.institute?.name || APP_NAME} />}
+        {isStudent && <PrivacyDpdpCard />}
       </div>
     </div>
+  );
+}
+
+const REF_STATUS_LABEL: Record<ReferralStatus, string> = {
+  lead: 'Enquired',
+  admitted: 'Admitted',
+  rewarded: 'Rewarded',
+  cancelled: 'Cancelled',
+};
+
+function AchievementsAndLeaderboardCard() {
+  const qc = useQueryClient();
+  const username = useAuthStore((s) => s.username);
+  const ach = useQuery({
+    queryKey: ['my-achievements', username],
+    queryFn: () => proxmoxApi.myAchievements(),
+  });
+
+  const toggleOptIn = useMutation({
+    mutationFn: (optIn: boolean) => proxmoxApi.setLeaderboardOptIn(optIn),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['my-achievements', username] });
+    },
+  });
+
+  if (ach.isError || !ach.data) return null;
+  const { badges, earnedCount, optIn, cohort, leaderboard } = ach.data;
+
+  return (
+    <section className={panel} aria-label="Achievements and batch leaderboard">
+      <Heading icon={<Trophy aria-hidden />}>
+        Achievements & Batch Leaderboard
+        <span className="data ml-auto text-xs font-normal text-ink-2">
+          {earnedCount} / {badges.length} earned
+        </span>
+      </Heading>
+
+      <div className="space-y-5 p-5">
+        <ul className="grid gap-2.5 sm:grid-cols-2" aria-label="Practice badges">
+          {badges.map((b) => (
+            <li
+              key={b.id}
+              className={cn(
+                'flex items-start gap-2.5 rounded-md border p-3 text-sm',
+                b.earned ? 'border-ok/40 bg-surface-2/60' : 'border-line text-ink-2',
+              )}
+            >
+              {b.earned ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" aria-hidden />
+              ) : (
+                <Circle className="mt-0.5 h-4 w-4 shrink-0 text-ink-2/45" aria-hidden />
+              )}
+              <div className="min-w-0">
+                <p className={cn('font-medium', b.earned ? 'text-ink' : 'text-ink-2')}>{b.title}</p>
+                <p className="mt-0.5 text-xs text-ink-2">{b.description}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+
+        <div className="space-y-3 border-t border-line pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">
+              {cohort ? `Batch ${cohort} practice leaderboard (Top 10)` : 'Batch practice leaderboard'}
+            </h3>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-2">
+              <input
+                type="checkbox"
+                checked={optIn}
+                disabled={toggleOptIn.isPending}
+                onChange={(e) => toggleOptIn.mutate(e.target.checked)}
+              />
+              <span>Include my first name on our batch practice leaderboard</span>
+            </label>
+          </div>
+
+          {toggleOptIn.isError && <Alert>{explain(toggleOptIn.error)}</Alert>}
+
+          {leaderboard.length === 0 ? (
+            <p className="rounded-md border border-line bg-surface-2/45 px-3.5 py-3 text-xs text-ink-2">
+              No classmates in your batch have opted into the practice leaderboard yet. Tick the box above to share your first name, readiness %, and streak!
+            </p>
+          ) : (
+            <ol className="divide-y divide-line rounded-md border border-line text-sm">
+              {leaderboard.map((entry) => (
+                <li
+                  key={`${entry.rank}-${entry.firstName}`}
+                  className={cn(
+                    'flex items-center justify-between gap-3 px-3.5 py-2',
+                    entry.isMe && 'bg-accent-soft/30',
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <span className="data w-6 text-xs font-semibold text-ink-2">#{entry.rank}</span>
+                    <span className="truncate font-medium text-ink">
+                      {entry.firstName}
+                      {entry.isMe && <span className="ml-1.5 text-xs text-accent-ink">(You)</span>}
+                    </span>
+                  </span>
+                  <span className="data flex shrink-0 items-center gap-3 text-xs">
+                    <span className="text-ink-2">{entry.streakDays}d streak</span>
+                    <span className="font-semibold text-ink">
+                      {entry.readinessPct !== null ? `${entry.readinessPct}%` : '—'}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ReferAFriendCard({ instituteName }: { instituteName: string }) {
+  const username = useAuthStore((s) => s.username);
+  const refs = useQuery({
+    queryKey: ['my-referrals', username],
+    queryFn: () => proxmoxApi.myReferrals(),
+  });
+
+  if (refs.isError || !refs.data || !refs.data.code) return null;
+  const { code, defaultRewardInr, items } = refs.data;
+  const referralUrl = `${window.location.origin}/courses?ref=${encodeURIComponent(code)}`;
+  const shareText = `Hey! Check out hands-on Linux, Cloud & DevOps courses on real virtual lab machines at ${instituteName}. Use my referral link when you enquire: ${referralUrl}`;
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+
+  return (
+    <section className={panel} aria-label="Refer a friend">
+      <Heading icon={<Gift aria-hidden />}>Refer a Friend</Heading>
+      <div className="space-y-3.5 p-5 text-sm">
+        <p className="text-ink-2">
+          Share your personal referral link with friends or colleagues.
+          {defaultRewardInr > 0 && (
+            <>
+              {' '}
+              Earn <strong className="font-semibold text-ink">{rupees(defaultRewardInr)}</strong> when they admit!
+            </>
+          )}
+        </p>
+
+        <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-3 py-2">
+          <span className="text-xs text-ink-2">Your code</span>
+          <span className="data font-semibold tracking-wider text-ink">{code}</span>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            className="flex-1"
+            onClick={async () => {
+              const ok = await copyText(referralUrl);
+              pushToast({ title: ok ? 'Referral link copied' : 'Couldn’t copy link', tone: ok ? 'ok' : undefined });
+            }}
+          >
+            <Copy aria-hidden /> Copy link
+          </Button>
+          <Button size="sm" variant="primary" className="flex-1" asChild>
+            <a href={whatsappShareUrl} target="_blank" rel="noopener noreferrer">
+              <MessageCircle aria-hidden /> Share on WhatsApp
+            </a>
+          </Button>
+        </div>
+
+        {items.length > 0 && (
+          <div className="border-t border-line pt-3">
+            <p className="mb-2 text-xs font-medium text-ink-2">Your referred friends ({items.length})</p>
+            <ul className="divide-y divide-line rounded-md border border-line text-xs">
+              {items.map((item) => (
+                <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0">
+                    <span className="block truncate font-medium text-ink">
+                      {item.referred_name || 'Referred learner'}
+                    </span>
+                    {item.reward_note && <span className="block text-ink-2">{item.reward_note}</span>}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {item.reward_amount > 0 && (
+                      <span className="data font-medium text-ink">{rupees(item.reward_amount)}</span>
+                    )}
+                    <span
+                      className={cn(
+                        'rounded-control border px-1.5 py-0.5 font-medium',
+                        item.status === 'rewarded'
+                          ? 'border-ok/40 text-ok'
+                          : item.status === 'admitted'
+                            ? 'border-accent text-accent-ink'
+                            : 'border-line text-ink-2',
+                      )}
+                    >
+                      {REF_STATUS_LABEL[item.status]}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function PrivacyDpdpCard() {
+  const download = useMutation({
+    mutationFn: () => proxmoxApi.downloadMyDataExport(),
+    onSuccess: () =>
+      pushToast({
+        title: 'Personal data export downloaded',
+        tone: 'ok',
+      }),
+  });
+
+  return (
+    <section className={cn(panel, 'space-y-3 p-4 text-xs text-ink-2')} aria-label="Privacy and DPDP data export">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-ink">Privacy & DPDP</span>
+        <Link to="/privacy" className="text-accent-ink underline underline-offset-2">
+          Privacy notice
+        </Link>
+      </div>
+      <p>
+        Download a machine-readable copy of your profile, attendance, fee invoices, exam attempts, doubts, and certificates under the DPDP Act 2023.
+      </p>
+      {download.isError && <Alert>{explain(download.error)}</Alert>}
+      <Button
+        size="sm"
+        variant="secondary"
+        className="w-full"
+        disabled={download.isPending}
+        onClick={() => download.mutate()}
+      >
+        {download.isPending ? <Loader2 className="animate-spin" /> : <Download aria-hidden />}
+        Download my personal data (JSON)
+      </Button>
+    </section>
   );
 }
 
@@ -1348,6 +1590,7 @@ function StudentDoubtThread({ id }: { id: number }) {
 
 function PlacementsTab({ d }: { d: Data }) {
   const qc = useQueryClient();
+  const isStudent = useAuthStore((s) => s.isStudent);
   const [applying, setApplying] = useState<PlacementJob | null>(null);
   const [applyNote, setApplyNote] = useState('');
   const [editingProfile, setEditingProfile] = useState(false);
@@ -1441,6 +1684,8 @@ function PlacementsTab({ d }: { d: Data }) {
             </ul>
           )}
         </section>
+
+        {isStudent && <MockInterviewsAndPrepSection />}
       </div>
 
       <section className={cn(panel, 'p-5')} aria-label="Career profile">
@@ -1519,6 +1764,243 @@ function PlacementsTab({ d }: { d: Data }) {
           </form>
         )}
       </Modal>
+    </div>
+  );
+}
+
+const INTERVIEW_TRACK_SHORT: Record<InterviewTrackId, string> = {
+  linux: 'Linux',
+  ansible: 'Ansible',
+  openshift: 'OpenShift',
+  devops: 'DevOps',
+};
+
+function MockInterviewsAndPrepSection() {
+  const qc = useQueryClient();
+  const username = useAuthStore((s) => s.username);
+  const interviews = useQuery({
+    queryKey: ['my-interviews', username],
+    queryFn: () => proxmoxApi.myInterviews(),
+  });
+  const [selectedTrack, setSelectedTrack] = useState<InterviewTrackId>('linux');
+  const [cancelling, setCancelling] = useState<InterviewBooking | null>(null);
+
+  const book = useMutation({
+    mutationFn: (slotId: number) => proxmoxApi.bookInterviewSlot(slotId),
+    onSuccess: () => {
+      pushToast({ title: 'Mock interview slot booked', tone: 'ok' });
+      qc.invalidateQueries({ queryKey: ['my-interviews', username] });
+    },
+  });
+
+  const cancel = useMutation({
+    mutationFn: (bookingId: number) => proxmoxApi.cancelInterviewBooking(bookingId),
+    onSuccess: () => {
+      pushToast({ title: 'Mock interview booking cancelled' });
+      qc.invalidateQueries({ queryKey: ['my-interviews', username] });
+    },
+  });
+
+  if (interviews.isError) return <Alert>{explain(interviews.error)}</Alert>;
+  if (!interviews.data) return null;
+
+  const { tracks, slots, bookings } = interviews.data;
+  const activeBookedSlotIds = new Set(
+    bookings.filter((b) => b.status !== 'cancelled').map((b) => b.slot_id),
+  );
+  const currentTrack = tracks.find((t) => t.id === selectedTrack) ?? tracks[0];
+
+  return (
+    <div className="space-y-6">
+      <section className={panel} aria-label="Mock interviews">
+        <Heading icon={<UserCheck aria-hidden />}>1:1 Mock Interviews & Feedback</Heading>
+
+        {(book.isError || cancel.isError) && (
+          <div className="px-5 pt-4">
+            <Alert>{explain(book.error ?? cancel.error)}</Alert>
+          </div>
+        )}
+
+        {bookings.length > 0 && (
+          <div className="border-b border-line">
+            <p className="bg-surface-2/50 px-5 py-2 text-xs font-medium uppercase tracking-wide text-ink-2">
+              Your mock interviews
+            </p>
+            <ul className="divide-y divide-line text-sm">
+              {bookings.map((b) => {
+                const upcoming = b.status === 'booked' && Date.parse(b.starts_at) > Date.now();
+                return (
+                  <li key={b.id} className="space-y-2 px-5 py-3.5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-ink">{b.title || b.slot_title || '1:1 Mock Interview'}</p>
+                        <p className="text-xs text-ink-2">
+                          {[
+                            INTERVIEW_TRACK_SHORT[b.track] ?? b.track,
+                            classDay(b.starts_at),
+                            b.duration_minutes ? classSpan(b.starts_at, b.duration_minutes) : null,
+                            b.interviewer && `Interviewer: ${b.interviewer}`,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {b.rating !== null && (
+                          <span
+                            className="data inline-flex items-center gap-0.5 text-xs font-semibold text-warn-ink"
+                            aria-label={`Rated ${b.rating} out of 5 stars`}
+                          >
+                            {Array.from({ length: b.rating }, (_, i) => (
+                              <Star key={i} className="h-3.5 w-3.5 fill-current" aria-hidden />
+                            ))}
+                          </span>
+                        )}
+                        <span
+                          className={cn(
+                            'inline-flex h-6 items-center rounded-control border px-2 text-xs font-medium',
+                            b.status === 'completed'
+                              ? 'border-ok/40 text-ok'
+                              : b.status === 'cancelled'
+                                ? 'border-line text-ink-2'
+                                : 'border-accent text-accent-ink',
+                          )}
+                        >
+                          {b.status === 'completed'
+                            ? 'Completed'
+                            : b.status === 'cancelled'
+                              ? 'Cancelled'
+                              : 'Booked'}
+                        </span>
+                        {upcoming && b.meeting_link && (
+                          <Button size="sm" variant="primary" asChild>
+                            <a href={b.meeting_link} target="_blank" rel="noreferrer">
+                              Join <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                            </a>
+                          </Button>
+                        )}
+                        {upcoming && (
+                          <Button size="sm" variant="ghost" onClick={() => setCancelling(b)}>
+                            Cancel
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    {b.feedback && (
+                      <div className="rounded-md border border-line bg-surface-2/50 px-3.5 py-2.5 text-xs">
+                        <p className="font-medium text-ink-2">Interviewer feedback:</p>
+                        <p className="mt-0.5 whitespace-pre-line text-ink">{b.feedback}</p>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
+        {slots.length === 0 ? (
+          <p className="px-5 py-8 text-center text-sm text-ink-2">
+            No upcoming 1:1 mock interview slots are open right now. Practise with the technical Q&A bank below while new slots are scheduled.
+          </p>
+        ) : (
+          <ul className="divide-y divide-line text-sm">
+            {slots.map((s) => {
+              const booked = activeBookedSlotIds.has(s.id);
+              const full = s.seats_left <= 0;
+              const pendingThis = book.isPending && book.variables === s.id;
+              return (
+                <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-ink">{s.title}</span>
+                      <span className="rounded-control border border-line bg-surface-2 px-2 py-0.5 text-xs font-medium text-ink-2">
+                        {INTERVIEW_TRACK_SHORT[s.track] ?? s.track}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-ink-2">
+                      {classDay(s.starts_at)} · {classSpan(s.starts_at, s.duration_minutes)} IST ·{' '}
+                      {s.mode === 'online' ? 'Online' : 'In person'}
+                      {s.interviewer && ` · ${s.interviewer}`} ·{' '}
+                      <span className="data">{plural(s.seats_left, 'seat')} left</span>
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={booked || full ? 'secondary' : 'primary'}
+                    disabled={booked || full || pendingThis}
+                    onClick={() => book.mutate(s.id)}
+                  >
+                    {pendingThis && <Loader2 className="animate-spin" />}
+                    {booked ? 'Booked' : full ? 'Full' : 'Book slot'}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      {tracks.length > 0 && currentTrack && (
+        <section className={panel} aria-label="Technical interview Q&A bank">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3">
+            <h2 className="flex items-center gap-2 font-semibold">
+              <BookOpen className="h-4 w-4 text-ink-2" aria-hidden />
+              Technical Interview Q&A Bank
+            </h2>
+            <div className="max-w-full overflow-x-auto">
+              <SegmentedControl
+                size="sm"
+                ariaLabel="Interview track"
+                value={currentTrack.id}
+                onChange={setSelectedTrack}
+                options={tracks.map((t) => ({
+                  value: t.id,
+                  label: INTERVIEW_TRACK_SHORT[t.id] ?? t.title,
+                }))}
+              />
+            </div>
+          </div>
+
+          <div className="border-b border-line bg-surface-2/40 px-5 py-2.5 text-xs text-ink-2">
+            <span className="font-medium text-ink">{currentTrack.title}</span> · Target role: {currentTrack.role}
+          </div>
+
+          <div className="divide-y divide-line text-sm">
+            {currentTrack.questions.map((q, idx) => (
+              <details key={q.id} className="group">
+                <summary className="cursor-pointer select-none px-5 py-3.5 font-medium text-ink hover:bg-surface-2">
+                  <span className="data mr-2 text-xs text-ink-2">Q{idx + 1}.</span>
+                  {q.question}
+                </summary>
+                <div className="border-t border-line bg-surface-2/25 px-5 py-3.5">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-2">
+                    Model talking points
+                  </p>
+                  <ul className="list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-ink">
+                    {q.talkingPoints.map((pt, pi) => (
+                      <li key={pi}>{pt}</li>
+                    ))}
+                  </ul>
+                </div>
+              </details>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <ConfirmDialog
+        tone="day"
+        open={cancelling !== null}
+        onOpenChange={(o) => !o && setCancelling(null)}
+        title="Cancel mock interview booking?"
+        body="Your booked 1:1 mock interview slot will be released so another classmate can book it."
+        confirmLabel="Cancel booking"
+        onConfirm={() => {
+          if (cancelling) cancel.mutate(cancelling.id);
+          setCancelling(null);
+        }}
+      />
     </div>
   );
 }
