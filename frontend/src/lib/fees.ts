@@ -4,6 +4,10 @@ export const METHOD_LABEL: Record<PaymentMethod, string> = { cash: 'Cash', upi: 
 
 export const rupees = (n: number) => `₹${n.toLocaleString('en-IN')}`;
 
+/** Exact paise formatted as Indian rupees with two decimal places (`₹12,711.86`). */
+export const paiseRupees = (paise: number) =>
+  `₹${(Math.round(paise) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 /** YYYY-MM-DD as a readable day. Local midnight, so no time zone shifts it. */
 export const day = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -45,23 +49,92 @@ export function standingAt(e: Pick<Enrolment, 'fee' | 'plan' | 'payments'>, p: P
   return { paid, balance, next };
 }
 
+/** Format the GST summary lines for a GST-enabled payment receipt. */
+function gstReceiptLines(p: Payment): string[] {
+  if (!p.gst_enabled) return [];
+  const taxablePaise = p.taxable_paise ?? p.amount * 100;
+  const cgstPaise = p.cgst_paise ?? 0;
+  const sgstPaise = p.sgst_paise ?? 0;
+  const igstPaise = p.igst_paise ?? 0;
+  const rate = p.gst_rate ?? 0;
+  const meta = [p.gstin && `GSTIN: ${p.gstin}`, `SAC: ${p.sac_code || '999293'}`].filter(Boolean).join(' · ');
+  const taxLine =
+    p.tax_mode === 'inter' || igstPaise > 0
+      ? `IGST (${rate}%): ${paiseRupees(igstPaise)}`
+      : `CGST (${rate / 2}%): ${paiseRupees(cgstPaise)} · SGST (${rate / 2}%): ${paiseRupees(sgstPaise)}`;
+  return [
+    meta,
+    `Taxable value: ${paiseRupees(taxablePaise)}`,
+    taxLine,
+  ];
+}
+
 /** A receipt to paste into WhatsApp or an email, with the balance as it stood after that payment. `org` heads it. */
 export function receiptText(org: string, e: Pick<Enrolment, 'student' | 'course' | 'fee' | 'plan' | 'payments'>, p: Payment): string {
   const then = standingAt(e, p);
+  const refNo = p.invoice_no || `#${p.id}`;
+  const titleLine = p.gst_enabled ? `Tax invoice no. ${refNo}` : `Receipt no. ${refNo}`;
+  const gstLines = gstReceiptLines(p);
   return [
     ...(org ? [org] : []),
-    `Receipt no. ${p.id}`,
+    titleLine,
     '',
     `Received ${rupees(p.amount)} from ${e.student}`,
     `Course: ${e.course}`,
     `Date: ${day(p.paid_on)}`,
     `Paid by: ${METHOD_LABEL[p.method]}${p.reference ? ` (${p.reference})` : ''}`,
+    ...(gstLines.length ? ['', ...gstLines] : []),
     '',
     `Course fee: ${rupees(e.fee)}`,
     `Paid so far: ${rupees(then.paid)}`,
     `Balance: ${rupees(then.balance)}`,
     ...(then.next ? [`Next instalment: ${rupees(then.next.amount)} by ${day(then.next.due)}`] : []),
   ].join('\n');
+}
+
+/**
+ * Compact NPCI UPI deep link (`upi://pay?pa=...&pn=...&am=...&cu=INR&tn=...`) kept `<= 120` UTF-8 bytes
+ * so our zero-dependency QR encoder (`encodeQrMatrix`, max 134 bytes) always renders a crisp QR symbol.
+ */
+export function buildClientUpiUri(opts: {
+  vpa: string;
+  payeeName?: string;
+  amount: number;
+  invoiceRef?: string;
+}): string {
+  const cleanAscii = (s: string, maxChars: number) =>
+    s
+      .normalize('NFKD')
+      .replace(/[^\x20-\x7E]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxChars);
+
+  const pa = encodeURIComponent(String(opts.vpa ?? '').trim()).replace(/%40/g, '@');
+  const amtNum = Math.max(0, Number(opts.amount) || 0);
+  const am = Number.isInteger(amtNum) ? String(amtNum) : amtNum.toFixed(2);
+
+  let rawPn = cleanAscii(String(opts.payeeName ?? ''), 24) || 'Institute';
+  let rawTn = cleanAscii(String(opts.invoiceRef ?? ''), 24);
+
+  const assemble = (pnStr: string, tnStr: string) => {
+    const pn = encodeURIComponent(pnStr || 'Institute');
+    const tn = encodeURIComponent(tnStr);
+    return tn
+      ? `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=INR&tn=${tn}`
+      : `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=INR`;
+  };
+
+  let uri = assemble(rawPn, rawTn);
+  while (uri.length > 120 && rawTn.length > 0) {
+    rawTn = rawTn.slice(0, -1).trimEnd();
+    uri = assemble(rawPn, rawTn);
+  }
+  while (uri.length > 120 && rawPn.length > 3) {
+    rawPn = rawPn.slice(0, -1).trimEnd();
+    uri = assemble(rawPn, rawTn);
+  }
+  return uri;
 }
 
 /** crypto.randomUUID is missing on plain-HTTP classroom servers; getRandomValues isn't. */

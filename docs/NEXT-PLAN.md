@@ -220,6 +220,16 @@ With owner decisions D9 (automatic 7-day & 1-day expiry warnings + RHLS-style re
 
 Next from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): **Phase 4 (Money)** — online fee payment links & webhook auto-receipts (Razorpay/UPI), GST-ready PDF invoices with FY series (`SKY/26-27/0001`), refunds/write-offs/scholarships/coupons, certificate gates, collections/forecast/ageing reports + CSV/Tally export, infra cost per student, and the 9 PM daily owner WhatsApp digest.
 
+### 5.14 Improvement plan, Phase 4: money, GST/FY invoices, Razorpay & UPI QR, reports/Tally export, certificate gates & daily owner digest (built 2026-12-26)
+
+With owner decisions D4 (Razorpay Payment Links + webhook auto-receipts AND direct static UPI QR fallback), D6 (toggleable GST tax invoice + non-GST fee receipt mode with gap-free FY series `SKY/26-27/0001`), and configurable certificate gates with audited Owner override:
+
+- **Migration `006_money_invoices_reports.sql`:** `invoice_counters`, `payments` FY/GST/gateway columns + Indian FY `invoice_no` backfill, `enrolments.(coupon_code, discount_reason)`, `fee_coupons`, `fee_adjustments` (`refund` with `credit_note_no`, `write_off`, `scholarship`), `payment_orders` (`razorpay` & `upi_qr`), and `proxmox_nodes.(monthly_cost_inr, watts, kwh_rate_inr)`.
+- **Invoices, online payments & audited adjustments (`services/billing.ts`, `services/fees.ts`, `components/invoice-sheet.tsx`, `AdminFees.tsx`, `MyCourse.tsx`):** gap-free FY invoice & credit-note numbering (`SKY/26-27/0001`, `SKY/CN/26-27/0001`), paise-exact GST breakup (`CGST`+`SGST` or `IGST`), A4 printable `<InvoiceModal />` & `<CreditNoteModal />`, O3 write-off audit fix when marking `'left'`, coupons, Razorpay Payment Links + HMAC-SHA256 webhook auto-receipts (`/api/public/webhooks/razorpay`), and scannable student UPI QR + 12-char UTR verification queue.
+- **Reports, Tally export, certificate gates, unit economics & owner digest (`AdminFees.tsx`, `AdminCertificates.tsx`, `AdminNodes.tsx`):** 12-month collections trend, 30/60/90-day instalment forecast, overdue ageing, node infra ₹/lab-hour & per-course net margin, UTF-8 BOM CSV & Tally Prime XML downloads, certificate eligibility checks + audited Owner override, and the 9 PM IST daily Owner WhatsApp digest (with live preview).
+
+Next from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): **Phase 5 (Growth & scale)** — student/alumni referral programme, automated Google review requests after certification/pass, segmented WhatsApp campaigns, Hindi/Marathi i18n, installable PWA + offline notes, and server-side cluster polling cache / SSE.
+
 ---
 
 ## 6. Not in this plan (don't start without the user)

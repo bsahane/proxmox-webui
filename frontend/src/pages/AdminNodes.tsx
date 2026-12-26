@@ -423,6 +423,10 @@ function AddOrEditNodeModal({
   const [wakeMethod, setWakeMethod] = useState(existing?.power_summary?.method ?? 'POST');
   const [wakeHeaders, setWakeHeaders] = useState('');
 
+  const [monthlyCostInr, setMonthlyCostInr] = useState(String(existing?.monthly_cost_inr ?? 0));
+  const [watts, setWatts] = useState(String(existing?.watts ?? 0));
+  const [kwhRateInr, setKwhRateInr] = useState(String(existing?.kwh_rate_inr ?? 8.5));
+
   const resetForm = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
@@ -447,6 +451,9 @@ function AddOrEditNodeModal({
       setWakeUrl(existing?.power_summary?.wakeUrl ?? '');
       setWakeMethod(existing?.power_summary?.method ?? 'POST');
       setWakeHeaders('');
+      setMonthlyCostInr(String(existing?.monthly_cost_inr ?? 0));
+      setWatts(String(existing?.watts ?? 0));
+      setKwhRateInr(String(existing?.kwh_rate_inr ?? 8.5));
       save.reset();
     }
   };
@@ -464,6 +471,11 @@ function AddOrEditNodeModal({
     mutationFn: async () => {
       const powerConfig = buildPowerConfig();
       const maxRamRatio = Math.min(0.98, Math.max(0.3, Number(maxRamPct) / 100));
+      const costPatch = {
+        monthlyCostInr: Math.max(0, Math.trunc(Number(monthlyCostInr || 0))),
+        watts: Math.max(0, Math.trunc(Number(watts || 0))),
+        kwhRateInr: Math.max(0, Number(kwhRateInr || 0)),
+      };
       if (existing) {
         return proxmoxApi.updateNode(existing.id, {
           name,
@@ -475,9 +487,10 @@ function AddOrEditNodeModal({
           ...(isPrimary && !existing.is_primary ? { isPrimary: true } : {}),
           powerDriver: driver,
           powerConfig,
+          ...costPatch,
         });
       }
-      return proxmoxApi.createNode({
+      const created = await proxmoxApi.createNode({
         ...(slug.trim() ? { slug: slug.trim() } : {}),
         name,
         host,
@@ -489,6 +502,10 @@ function AddOrEditNodeModal({
         powerDriver: driver,
         powerConfig,
       });
+      if (costPatch.monthlyCostInr > 0 || costPatch.watts > 0 || costPatch.kwhRateInr !== 8.5) {
+        return proxmoxApi.updateNode(created.id, costPatch);
+      }
+      return created;
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin-nodes'] });
@@ -653,6 +670,53 @@ function AddOrEditNodeModal({
               onChange={(e) => setMaxRamPct(Number(e.target.value))}
             />
             <p className="mt-1 text-xs text-ink-2">Leaves headroom for Proxmox OS and ZFS ARC (85% recommended).</p>
+          </div>
+        </div>
+
+        <div className="space-y-2 rounded-md border border-line bg-surface-2 p-3">
+          <p className="text-xs font-medium text-ink">
+            Cost & power <span className="font-normal text-ink-2">(optional — powers per-course margin & cost/lab-hour reports)</span>
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="node-cost" className="field-label">Monthly server cost (₹)</label>
+              <input
+                id="node-cost"
+                type="number"
+                min={0}
+                max={10000000}
+                step={1}
+                className="field data bg-surface"
+                value={monthlyCostInr}
+                onChange={(e) => setMonthlyCostInr(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="node-watts" className="field-label">Power draw (Watts)</label>
+              <input
+                id="node-watts"
+                type="number"
+                min={0}
+                max={50000}
+                step={1}
+                className="field data bg-surface"
+                value={watts}
+                onChange={(e) => setWatts(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="node-kwh" className="field-label">Electricity rate (₹/kWh)</label>
+              <input
+                id="node-kwh"
+                type="number"
+                min={0}
+                max={200}
+                step="0.1"
+                className="field data bg-surface"
+                value={kwhRateInr}
+                onChange={(e) => setKwhRateInr(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 

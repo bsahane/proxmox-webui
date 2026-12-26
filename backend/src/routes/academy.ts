@@ -36,6 +36,14 @@ import {
 import {
   getNotificationSettingsView, listUserNotifications, markNotificationsRead, readMarkNotificationsInput, readNotificationSettings,
 } from '../services/notify.js';
+import {
+  checkCertificateEligibility,
+  createRazorpayPaymentLink,
+  getBillingSettingsView,
+  getUpiPayView,
+  readCertificateGates,
+  submitUpiClaim,
+} from '../services/billing.js';
 import { getPerson, listRosterStudents, rosterPve } from '../services/people.js';
 import { publicInstitute, saveSettings, settings } from '../services/settings.js';
 import { COHORT_RE, USERID_RE, ownCohorts } from '../services/students.js';
@@ -590,13 +598,72 @@ academyRouter.get('/certificates', requireRole('owner', 'placement', 'trainer', 
   res.json(await listCertificates());
 }));
 
+academyRouter.get('/certificate-gates', canCareers, (_req, res) => {
+  res.json(settings().certificateGates);
+});
+
+academyRouter.put('/certificate-gates', requireRole('owner'), wrap(async (req, res) => {
+  const parsed = readCertificateGates(req.body);
+  if ('error' in parsed) return bad(res, parsed.error);
+  await saveSettings({ certificateGates: parsed });
+  await audit(res.locals.admin, 'certificate.gates', null, parsed);
+  res.json(settings().certificateGates);
+}));
+
+academyRouter.get('/certificates/eligibility/:userid', canCareers, wrap(async (req, res) => {
+  const userid = String(req.params.userid ?? '');
+  if (!USERID_RE.test(userid)) return bad(res, 'Pick a valid student.');
+  res.json(await checkCertificateEligibility(userid));
+}));
+
 academyRouter.post('/certificates', canCareers, wrap(async (req, res) => {
   const c = readCertificate(req.body);
   if ('error' in c) return bad(res, c.error);
   const s = (await studentsOf(res)).find((x) => x.userid === c.userid);
   if (!s) return bad(res, 'Pick a student from the list.');
+
+  const eligibility = await checkCertificateEligibility(c.userid);
+  let didOverride = false;
+  let overrideReason = '';
+  if (eligibility.blockers.length > 0) {
+    const caller = res.locals.caller as Caller;
+    const isOwnerCaller =
+      hasRole(caller, 'owner') || (caller.hasPveAdmin && !(await isOwnerClaimed()));
+    const summary = eligibility.blockers.join(' ');
+    if (!isOwnerCaller) {
+      return void res.status(409).json({
+        message: `Certificate gates not met: ${summary}`,
+        blockers: eligibility.blockers,
+        eligibility,
+      });
+    }
+    if (req.body?.overrideGates !== true) {
+      return void res.status(409).json({
+        message: `Certificate gates not met: ${summary}`,
+        blockers: eligibility.blockers,
+        eligibility,
+      });
+    }
+    overrideReason = typeof req.body?.overrideReason === 'string' ? req.body.overrideReason.trim().slice(0, 300) : '';
+    if (!overrideReason) {
+      return bad(res, 'Give a reason for overriding the certificate eligibility gates.', 400);
+    }
+    didOverride = true;
+  }
+
   const student = `${s.firstname} ${s.lastname}`.trim() || s.username;
   const out = await issueCertificate({ ...c, student, cohort: s.cohort }, res.locals.admin);
+  if (didOverride) {
+    await audit(res.locals.admin, 'certificate.gate_override', c.userid, {
+      code: out.code,
+      course: c.course,
+      reason: overrideReason,
+      blockers: eligibility.blockers,
+      unpaidBalance: eligibility.unpaidBalance,
+      attendancePct: eligibility.attendancePct,
+      bestExamPct: eligibility.bestExamPct,
+    });
+  }
   await audit(res.locals.admin, 'certificate.issue', c.userid, { code: out.code, course: c.course });
   res.status(201).json(out);
 }));
@@ -702,6 +769,8 @@ meRouter.get('/course', wrap(async (req, res) => {
   res.json({
     cohorts: me.cohorts,
     institute: publicInstitute(settings().institute),
+    upiPay: getUpiPayView(),
+    razorpayEnabled: getBillingSettingsView().razorpayEnabled,
     ...base,
     syllabi: syllabi.filter((x) => x !== null),
     lessons,
@@ -710,6 +779,28 @@ meRouter.get('/course', wrap(async (req, res) => {
     placements,
     examCentre,
   });
+}));
+
+/* Student self-service online fee payment links & direct UPI UTR claims */
+
+meRouter.post('/enrolments/:id/payment-link', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const out = await createRazorpayPaymentLink(idOf(req.params.id), {
+    amount: req.body?.amount,
+    actor: me.userid,
+    expectUserid: me.userid,
+  });
+  if ('error' in out) return bad(res, out.error, out.status);
+  res.status(201).json({ orderId: out.orderId, shortUrl: out.shortUrl, amount: out.amount });
+}));
+
+meRouter.post('/enrolments/:id/upi-claim', wrap(async (req, res) => {
+  const me = await resolveMe(req, res);
+  if (!requireStudent(me, res)) return;
+  const out = await submitUpiClaim(idOf(req.params.id), me.userid, me.student, req.body);
+  if ('error' in out) return bad(res, out.error, out.status);
+  res.status(201).json(out);
 }));
 
 /* Student doubts */

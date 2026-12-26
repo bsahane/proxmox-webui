@@ -180,6 +180,9 @@ adminRouter.patch('/nodes/:id', requirePveAdmin, wrap(async (req, res) => {
       schedState: updated.sched_state,
       powerDriver: updated.power_driver,
       isPrimary: updated.is_primary,
+      monthlyCostInr: updated.monthly_cost_inr,
+      watts: updated.watts,
+      kwhRateInr: updated.kwh_rate_inr,
     });
     res.json(toPublicNode(updated));
   } catch (e) {

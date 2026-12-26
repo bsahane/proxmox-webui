@@ -10,6 +10,7 @@ import { END_GRACE_DAYS, claimLabs, endedLabs, expiredLabs, guestsByPool, tagged
 import { sendDueClassReminders } from './institute.js';
 import { runLeadsTick } from './leads.js';
 import { runAccessExpiryWarningsTick } from './learning.js';
+import { runOwnerDigestTick } from './billing.js';
 import { gradingPools } from './grading.js';
 
 let schedulerTask: cron.ScheduledTask | null = null;
@@ -185,6 +186,7 @@ export function startAutoStopScheduler(): void {
     await processEndedLabs();
     await sendDueClassReminders().catch((e) => logger.error(`Error sending class reminders: ${(e as Error).message}`));
     await runLeadsTick().catch((e) => logger.error(`Error in leads scheduler tick: ${(e as Error).message}`));
+    await runOwnerDigestTick().catch((e) => logger.error(`Error in owner digest tick: ${(e as Error).message}`));
     if (Date.now() - lastExpiryWarningTickAt >= EXPIRY_WARNING_INTERVAL_MS) {
       lastExpiryWarningTickAt = Date.now();
       await runAccessExpiryWarningsTick().catch((e) =>

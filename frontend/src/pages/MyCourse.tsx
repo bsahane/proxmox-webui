@@ -3,10 +3,11 @@ import { Link, useSearchParams } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle, Award, BookCheck, BookOpen, Briefcase, CalendarDays, CheckCircle2, Circle, ExternalLink, FileText,
-  FlaskConical, HelpCircle, IndianRupee, Loader2, Plus, Printer, RotateCcw, Send, ShieldCheck, Star, Target, UserCheck, Video, X,
+  AlertTriangle, Award, BookCheck, BookOpen, Briefcase, CalendarDays, CheckCircle2, Circle, Copy, CreditCard, ExternalLink, FileText,
+  FlaskConical, HelpCircle, IndianRupee, Loader2, Plus, Printer, QrCode, RotateCcw, Send, ShieldCheck, Star, Target, UserCheck, Video, X,
 } from 'lucide-react';
 import { DoubtAttachmentPicker, DoubtMessageAttachment } from '@/components/doubt-attachment';
+import { CreditNoteModal, InvoiceModal } from '@/components/invoice-sheet';
 import { ConfirmDialog } from '@/components/machine';
 import { Masthead } from '@/components/masthead';
 import { MarkdownBody } from '@/components/notes';
@@ -18,16 +19,17 @@ import {
   APP_STATUS_LABEL, BOOKING_RESULT_LABEL, BOOKING_STATUS_LABEL, DOUBT_LABEL, JOB_KIND_LABEL, JOB_MODE_LABEL,
   MARK_LABEL, PACE_LABEL, attendanceTone, classDay, classSpan, handleDoubtPaste, plainDay,
 } from '@/lib/academy';
-import { METHOD_LABEL, rupees } from '@/lib/fees';
+import { buildClientUpiUri, METHOD_LABEL, rupees, typedAmount } from '@/lib/fees';
 import { useMyFleet, useMyToday } from '@/lib/lab';
 import { useNotes } from '@/lib/notes';
+import { encodeQrMatrix, qrSvgPath } from '@/lib/qr';
 import { pushToast, usePageTitle } from '@/lib/ui-store';
 import { formatDay, plural } from '@/lib/updates';
-import { APP_NAME, cn } from '@/lib/utils';
+import { APP_NAME, cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
 import type {
-  BatchSyllabus, ExamSlot, MyCourse as Data, PlacementJob, StudentExamBooking, StudentLessonView, StudentProfile, StudentSurvey, SurveyPace,
+  BatchSyllabus, ExamSlot, FeeAdjustment, MyCourse as Data, MyCourseFeeEnrolment, Payment, PlacementJob, StudentExamBooking, StudentLessonView, StudentProfile, StudentSurvey, SurveyPace,
 } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -531,46 +533,467 @@ function AttendanceCard({ d }: { d: Data }) {
 }
 
 function Fees({ d }: { d: Data }) {
+  const displayName = useAuthStore((s) => s.displayName);
+  const username = useAuthStore((s) => s.username);
+  const studentName = displayName || username?.replace(/@pve$/, '') || 'Student';
+
+  const [invoiceTarget, setInvoiceTarget] = useState<{ enrolment: MyCourseFeeEnrolment; payment: Payment } | null>(null);
+  const [creditTarget, setCreditTarget] = useState<{ enrolment: MyCourseFeeEnrolment; adjustment: FeeAdjustment } | null>(null);
+  const [upiModalEnrol, setUpiModalEnrol] = useState<MyCourseFeeEnrolment | null>(null);
+  const [payLinks, setPayLinks] = useState<Record<number, string>>({});
+
+  const createLink = useMutation({
+    mutationFn: ({ id, amount }: { id: number; amount: number }) => proxmoxApi.createMyPaymentLink(id, amount),
+    onSuccess: (res, vars) => {
+      setPayLinks((cur) => ({ ...cur, [vars.id]: res.shortUrl }));
+      const win = window.open(res.shortUrl, '_blank', 'noopener,noreferrer');
+      if (!win) {
+        pushToast({ title: 'Payment link ready — tap Open Razorpay link below', tone: 'ok' });
+      }
+    },
+  });
+
   if (d.fees.length === 0) return null;
+  const hasSelfPay = Boolean(d.razorpayEnabled || d.upiPay?.enabled);
+
   return (
     <section className={panel} aria-label="Fees">
       <Heading icon={<IndianRupee aria-hidden />}>Fees</Heading>
       <ul className="divide-y divide-line">
-        {d.fees.map((e) => (
-          <li key={e.id} className="space-y-2 px-5 py-4 text-sm">
-            <p className="font-medium">{e.course}</p>
-            <dl className="grid grid-cols-2 gap-y-1">
-              <dt className="text-ink-2">Course fee</dt>
-              <dd className="text-right tabular-nums">{rupees(e.fee)}</dd>
-              <dt className="text-ink-2">Paid</dt>
-              <dd className="text-right tabular-nums">{rupees(e.paid)}</dd>
-              <dt className="text-ink-2">Still to pay</dt>
-              <dd className={cn('text-right font-medium tabular-nums', e.overdue > 0 && 'text-danger')}>{rupees(e.balance)}</dd>
-            </dl>
-            {e.overdue > 0 ? (
-              <p className="rounded-md bg-danger-soft px-3 py-2 text-danger">{rupees(e.overdue)} was due earlier. Please pay at the office or ask about it in class.</p>
-            ) : (
-              e.next && <p className="text-ink-2">Next: {rupees(e.next.amount)} by {plainDay(e.next.due)}</p>
-            )}
-            {e.payments.length > 0 && (
-              <details>
-                <summary className="cursor-pointer text-ink-2 hover:text-ink">{plural(e.payments.length, 'receipt')}</summary>
-                <ul className="mt-2 space-y-1">
-                  {e.payments.map((p) => (
-                    <li key={p.id} className="flex justify-between gap-3">
-                      <span className="text-ink-2">
-                        No. {p.id} · {plainDay(p.paid_on)} · {METHOD_LABEL[p.method]}
+        {d.fees.map((e) => {
+          const suggestedAmount = e.overdue > 0 ? e.overdue : (e.next?.amount ?? e.balance);
+          const pendingClaims = (e.orders ?? []).filter((o) => o.provider === 'upi_qr' && o.status === 'submitted');
+          const rejectedClaim = (e.orders ?? []).find((o) => o.provider === 'upi_qr' && o.status === 'cancelled' && o.note);
+          const refunds = (e.adjustments ?? []).filter((a) => a.kind === 'refund');
+          const waivers = (e.adjustments ?? []).filter((a) => a.kind === 'scholarship' || a.kind === 'write_off');
+          const linkPendingThis = createLink.isPending && createLink.variables?.id === e.id;
+
+          return (
+            <li key={e.id} className="space-y-2.5 px-5 py-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-medium">{e.course}</p>
+                {e.coupon_code && (
+                  <span className="data rounded-control border border-line bg-surface-2 px-1.5 py-0.5 text-[11px] text-ink-2">
+                    {e.coupon_code}
+                  </span>
+                )}
+              </div>
+
+              <dl className="grid grid-cols-2 gap-y-1">
+                <dt className="text-ink-2">Course fee</dt>
+                <dd className="text-right tabular-nums">{rupees(e.fee)}</dd>
+                <dt className="text-ink-2">Paid</dt>
+                <dd className="text-right tabular-nums">{rupees(e.paid)}</dd>
+                {(e.refunded ?? 0) > 0 && (
+                  <>
+                    <dt className="text-ink-2">Refunded</dt>
+                    <dd className="text-right tabular-nums text-ink-2">−{rupees(e.refunded!)}</dd>
+                  </>
+                )}
+                {(e.writeOffs ?? 0) > 0 && (
+                  <>
+                    <dt className="text-ink-2">Scholarship / waiver</dt>
+                    <dd className="text-right tabular-nums text-ok">−{rupees(e.writeOffs!)}</dd>
+                  </>
+                )}
+                <dt className="text-ink-2">Still to pay</dt>
+                <dd className={cn('text-right font-medium tabular-nums', e.overdue > 0 && 'text-danger')}>
+                  {rupees(e.balance)}
+                </dd>
+              </dl>
+
+              {pendingClaims.map((o) => (
+                <p
+                  key={o.id}
+                  className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn-ink"
+                >
+                  UPI claim <strong className="font-semibold">{rupees(o.amount)}</strong> (UTR{' '}
+                  <span className="data">{o.utr_reference}</span>) submitted — waiting for office verification.
+                </p>
+              ))}
+
+              {rejectedClaim && pendingClaims.length === 0 && (
+                <p className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
+                  Previous UTR <span className="data">{rejectedClaim.utr_reference}</span> not verified: {rejectedClaim.note}
+                </p>
+              )}
+
+              {e.balance > 0 && (
+                <>
+                  {e.overdue > 0 ? (
+                    <p className="rounded-md bg-danger-soft px-3 py-2 text-danger">
+                      {hasSelfPay
+                        ? `${rupees(e.overdue)} was due earlier.`
+                        : `${rupees(e.overdue)} was due earlier. Please pay at the office or ask about it in class.`}
+                    </p>
+                  ) : (
+                    e.next && (
+                      <p className="text-ink-2">
+                        Next: {rupees(e.next.amount)} by {plainDay(e.next.due)}
+                        {!hasSelfPay && ' · Please pay at the office.'}
+                      </p>
+                    )
+                  )}
+
+                  {hasSelfPay && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {d.razorpayEnabled && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={linkPendingThis}
+                          onClick={() => createLink.mutate({ id: e.id, amount: suggestedAmount })}
+                        >
+                          {linkPendingThis ? <Loader2 className="animate-spin" /> : <CreditCard aria-hidden />}
+                          Pay online ({rupees(suggestedAmount)})
+                        </Button>
+                      )}
+                      {d.upiPay?.enabled && (
+                        <Button
+                          size="sm"
+                          variant={d.razorpayEnabled ? 'secondary' : 'primary'}
+                          onClick={() => setUpiModalEnrol(e)}
+                        >
+                          <QrCode aria-hidden /> Pay via UPI QR
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                  {payLinks[e.id] && (
+                    <p className="text-xs">
+                      <a
+                        href={payLinks[e.id]}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-accent-ink underline underline-offset-2"
+                      >
+                        Open Razorpay payment link <ExternalLink className="h-3 w-3" aria-hidden />
+                      </a>
+                    </p>
+                  )}
+
+                  {createLink.isError && createLink.variables?.id === e.id && (
+                    <Alert>{explain(createLink.error)}</Alert>
+                  )}
+                </>
+              )}
+
+              {e.payments.length > 0 && (
+                <details open={e.payments.length <= 3}>
+                  <summary className="cursor-pointer text-xs font-medium text-ink-2 hover:text-ink">
+                    {plural(e.payments.length, 'receipt')}
+                  </summary>
+                  <ul className="mt-2 space-y-1.5">
+                    {e.payments.map((p) => (
+                      <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-2/50 px-2.5 py-1.5 text-xs">
+                        <div className="min-w-0">
+                          <span className="data font-medium text-ink">{p.invoice_no || `No. ${p.id}`}</span>
+                          <span className="block text-ink-2">
+                            {plainDay(p.paid_on)} · {METHOD_LABEL[p.method]}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium tabular-nums">{rupees(p.amount)}</span>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => setInvoiceTarget({ enrolment: e, payment: p })}
+                          >
+                            <Printer aria-hidden /> Receipt / PDF
+                          </Button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {(refunds.length > 0 || waivers.length > 0) && (
+                <div className="space-y-1.5 border-t border-line pt-2 text-xs">
+                  {refunds.map((r) => (
+                    <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 text-ink-2">
+                      <span>
+                        Refund <span className="data font-medium text-ink">{r.credit_note_no || `CN-#${r.id}`}</span> ·{' '}
+                        {plainDay(r.adjusted_on)} ({rupees(r.amount)})
                       </span>
-                      <span className="tabular-nums">{rupees(p.amount)}</span>
-                    </li>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setCreditTarget({ enrolment: e, adjustment: r })}
+                      >
+                        Credit note / PDF
+                      </Button>
+                    </div>
                   ))}
-                </ul>
-              </details>
-            )}
-          </li>
-        ))}
+                  {waivers.map((w) => (
+                    <p key={w.id} className="text-ink-2">
+                      {w.kind === 'scholarship' ? 'Scholarship' : 'Fee adjustment'}: {rupees(w.amount)} ({plainDay(w.adjusted_on)})
+                    </p>
+                  ))}
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ul>
+
+      <InvoiceModal
+        open={invoiceTarget !== null}
+        onOpenChange={(o) => !o && setInvoiceTarget(null)}
+        payment={invoiceTarget?.payment ?? null}
+        enrolment={
+          invoiceTarget
+            ? {
+                ...invoiceTarget.enrolment,
+                student: studentName,
+                userid: username ?? undefined,
+              }
+            : null
+        }
+        institute={d.institute}
+      />
+
+      <CreditNoteModal
+        open={creditTarget !== null}
+        onOpenChange={(o) => !o && setCreditTarget(null)}
+        adjustment={creditTarget?.adjustment ?? null}
+        enrolment={
+          creditTarget
+            ? {
+                id: creditTarget.enrolment.id,
+                student: studentName,
+                userid: username ?? undefined,
+                batch: creditTarget.enrolment.batch,
+                course: creditTarget.enrolment.course,
+                fee: creditTarget.enrolment.fee,
+                paid: creditTarget.enrolment.paid,
+                refunded: creditTarget.enrolment.refunded,
+                netPaid: creditTarget.enrolment.netPaid,
+              }
+            : null
+        }
+        institute={d.institute}
+      />
+
+      <Modal
+        open={upiModalEnrol !== null}
+        onOpenChange={(o) => !o && setUpiModalEnrol(null)}
+        title={upiModalEnrol ? `Pay via UPI QR — ${upiModalEnrol.course}` : 'Pay via UPI QR'}
+      >
+        {upiModalEnrol && d.upiPay?.enabled && (
+          <StudentUpiPayModal
+            enrolment={upiModalEnrol}
+            upiPay={d.upiPay}
+            onDone={() => setUpiModalEnrol(null)}
+          />
+        )}
+      </Modal>
     </section>
+  );
+}
+
+function StudentUpiPayModal({
+  enrolment: e,
+  upiPay,
+  onDone,
+}: {
+  enrolment: MyCourseFeeEnrolment;
+  upiPay: { enabled: boolean; vpa: string; payeeName: string };
+  onDone: () => void;
+}) {
+  const qc = useQueryClient();
+  const defaultAmt = e.overdue > 0 ? e.overdue : (e.next?.amount ?? e.balance);
+  const [amountStr, setAmountStr] = useState(String(defaultAmt));
+  const [utr, setUtr] = useState('');
+  const [note, setNote] = useState('');
+
+  const amountNum = Number(amountStr);
+  const validAmount = Number.isInteger(amountNum) && amountNum > 0 && amountNum <= e.balance;
+
+  const upiUri = useMemo(
+    () =>
+      validAmount
+        ? buildClientUpiUri({
+            vpa: upiPay.vpa,
+            payeeName: upiPay.payeeName,
+            amount: amountNum,
+            invoiceRef: `${e.course.slice(0, 14)} #${e.id}`,
+          })
+        : '',
+    [upiPay.vpa, upiPay.payeeName, validAmount, amountNum, e.course, e.id],
+  );
+
+  const qr = useMemo(() => {
+    if (!upiUri) return null;
+    const matrix = encodeQrMatrix(upiUri);
+    return matrix.length > 0 ? { size: matrix.length, path: qrSvgPath(matrix) } : null;
+  }, [upiUri]);
+
+  const cleanUtr = utr.replace(/\s+/g, '').toUpperCase();
+  const validUtr = /^[A-Z0-9]{12}$/.test(cleanUtr);
+
+  const submitClaim = useMutation({
+    mutationFn: () =>
+      proxmoxApi.submitMyUpiClaim(e.id, {
+        amount: amountNum,
+        utr: cleanUtr,
+        ...(note.trim() ? { note: note.trim() } : {}),
+      }),
+    onSuccess: (res) => {
+      pushToast({
+        title: 'UTR submitted for verification',
+        detail: `${rupees(res.amount)} (UTR ${res.utr}) — your receipt will appear once verified.`,
+        tone: 'ok',
+      });
+      qc.invalidateQueries({ queryKey: ['my-course'] });
+      onDone();
+    },
+  });
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <label htmlFor="stu-upi-amt" className="field-label">
+            Amount to pay in rupees (max {rupees(e.balance)})
+          </label>
+          {e.next && e.next.amount < e.balance && (
+            <div className="flex gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setAmountStr(String(e.next!.amount))}
+                className="text-accent-ink underline underline-offset-2"
+              >
+                Next ({rupees(e.next.amount)})
+              </button>
+              <span className="text-ink-2">·</span>
+              <button
+                type="button"
+                onClick={() => setAmountStr(String(e.balance))}
+                className="text-accent-ink underline underline-offset-2"
+              >
+                Full ({rupees(e.balance)})
+              </button>
+            </div>
+          )}
+        </div>
+        <input
+          id="stu-upi-amt"
+          className="field data"
+          inputMode="numeric"
+          pattern="[0-9]+"
+          value={amountStr}
+          onChange={(ev) => setAmountStr(typedAmount(ev.target.value))}
+          required
+        />
+        {!validAmount && (
+          <p className="mt-1 text-xs text-warn-ink">
+            Enter a whole-rupee amount between ₹1 and {rupees(e.balance)}.
+          </p>
+        )}
+      </div>
+
+      {validAmount && (
+        <div className="flex flex-col items-center gap-3 rounded-md border border-line bg-surface-2 p-4 text-center">
+          {qr && (
+            <div className="h-44 w-44 rounded-md border border-neutral-300 bg-white p-2.5 shadow-sm">
+              <svg
+                viewBox={`0 0 ${qr.size} ${qr.size}`}
+                shapeRendering="crispEdges"
+                role="img"
+                aria-label={`UPI QR code for ${rupees(amountNum)} to ${upiPay.vpa}`}
+                className="h-full w-full"
+              >
+                <rect width={qr.size} height={qr.size} fill="#ffffff" />
+                <path d={qr.path} fill="#111827" />
+              </svg>
+            </div>
+          )}
+          <div className="space-y-1 text-xs">
+            <p className="font-semibold text-ink">
+              Scan with GPay, PhonePe, Paytm or BHIM to pay {rupees(amountNum)}
+            </p>
+            <p className="text-ink-2">
+              UPI ID: <span className="data font-medium text-ink">{upiPay.vpa}</span>{' '}
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyText(upiPay.vpa);
+                  pushToast({ title: ok ? 'UPI ID copied' : 'Couldn’t copy UPI ID' });
+                }}
+                className="ml-1 inline-flex items-center gap-1 text-accent-ink underline underline-offset-2"
+              >
+                <Copy className="h-3 w-3" aria-hidden /> Copy
+              </button>
+            </p>
+          </div>
+          {upiUri && (
+            <a
+              href={upiUri}
+              className="inline-flex h-8 items-center gap-1.5 rounded-control border border-field-line bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-2"
+            >
+              Open UPI app <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+            </a>
+          )}
+        </div>
+      )}
+
+      <form
+        className="space-y-3 border-t border-line pt-3"
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          if (validAmount && validUtr) submitClaim.mutate();
+        }}
+      >
+        <div>
+          <label htmlFor="stu-upi-utr" className="field-label">
+            12-character UPI UTR / reference number after paying
+          </label>
+          <input
+            id="stu-upi-utr"
+            className="field data uppercase tracking-wider"
+            autoCapitalize="characters"
+            spellCheck={false}
+            maxLength={12}
+            placeholder="412345678901"
+            value={utr}
+            onChange={(ev) => setUtr(ev.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12))}
+            required
+          />
+          <p className="mt-1 text-xs text-ink-2">
+            Find the 12-digit UPI transaction ID / UTR in your payment app so the office can verify and issue your tax invoice.
+          </p>
+        </div>
+
+        <div>
+          <label htmlFor="stu-upi-note" className="field-label">
+            Note (optional)
+          </label>
+          <input
+            id="stu-upi-note"
+            className="field"
+            maxLength={200}
+            placeholder="Paid from parent’s UPI account"
+            value={note}
+            onChange={(ev) => setNote(ev.target.value)}
+          />
+        </div>
+
+        {submitClaim.isError && <Alert>{explain(submitClaim.error)}</Alert>}
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" disabled={submitClaim.isPending || !validAmount || !validUtr}>
+            {submitClaim.isPending && <Loader2 className="animate-spin" />}
+            Submit UTR ({cleanUtr.length}/12)
+          </Button>
+          <Button type="button" variant="ghost" onClick={onDone}>
+            Close
+          </Button>
+        </div>
+      </form>
+    </div>
   );
 }
 

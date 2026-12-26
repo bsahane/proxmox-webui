@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { isDay, standing, today, type Instalment } from './fees.js';
+import { buildUpiUri, getUpiPayView } from './billing.js';
 import { NUMBER_ID_RE } from './openwa.js';
 import { recordInAppNotification, resolveChannels } from './notify.js';
 import { COHORT_RE, USERID_RE } from './students.js';
@@ -718,7 +719,7 @@ export const publicCertificate = async (code: string) =>
 
 /** Timetable, attendance, fees and certificates for one student. Only ever their own rows. */
 export async function myCourse(userid: string, cohorts: string[], now = today()) {
-  const [upcoming, history, enrolments, payments, certificates] = await Promise.all([
+  const [upcoming, history, enrolments, payments, adjustments, orders, certificates] = await Promise.all([
     query(
       `SELECT id, cohort, topic, starts_at, minutes, mode, link, recording_url, cancelled FROM class_sessions
        WHERE cohort = ANY($1) AND starts_at + minutes * interval '1 minute' > NOW() AND starts_at < NOW() + interval '60 days'
@@ -733,18 +734,38 @@ export async function myCourse(userid: string, cohorts: string[], now = today())
       [userid, cohorts],
     ),
     query(
-      `SELECT e.id, c.name AS course, e.batch, e.fee, e.plan, e.status, e.created_at FROM enrolments e JOIN courses c ON c.id = e.course_id
+      `SELECT e.id, c.name AS course, e.batch, e.list_fee, e.fee, e.plan, e.status,
+              e.coupon_code, e.discount_reason, e.created_at
+       FROM enrolments e JOIN courses c ON c.id = e.course_id
        WHERE e.userid = $1 ORDER BY e.id DESC`,
       [userid],
     ),
     query(
-      `SELECT p.id, p.enrolment_id, p.amount, p.method, p.paid_on::text AS paid_on FROM payments p JOIN enrolments e ON e.id = p.enrolment_id
+      `SELECT p.id, p.enrolment_id, p.invoice_no, p.amount, p.method, p.reference, p.paid_on::text AS paid_on,
+              p.gst_enabled, p.gstin, p.sac_code, p.gst_rate, p.tax_mode,
+              p.taxable_paise, p.cgst_paise, p.sgst_paise, p.igst_paise
+       FROM payments p JOIN enrolments e ON e.id = p.enrolment_id
        WHERE e.userid = $1 AND p.voided_at IS NULL ORDER BY p.paid_on DESC, p.id DESC`,
+      [userid],
+    ),
+    query(
+      `SELECT a.id, a.enrolment_id, a.kind, a.amount, a.reason, a.credit_note_no,
+              a.method, a.adjusted_on::text AS adjusted_on
+       FROM fee_adjustments a JOIN enrolments e ON e.id = a.enrolment_id
+       WHERE e.userid = $1 ORDER BY a.adjusted_on DESC, a.id DESC`,
+      [userid],
+    ),
+    query(
+      `SELECT o.id, o.enrolment_id, o.provider, o.amount, o.status, o.short_url,
+              o.utr_reference, o.note, o.payment_id, o.created_at, o.updated_at
+       FROM payment_orders o JOIN enrolments e ON e.id = o.enrolment_id
+       WHERE e.userid = $1 ORDER BY o.created_at DESC, o.id DESC`,
       [userid],
     ),
     query(`SELECT code, course, cohort, issued_on::text AS issued_on, remark FROM certificates WHERE userid = $1 AND revoked_at IS NULL ORDER BY issued_on DESC`, [userid]),
   ]);
   const marked = history.rows.filter((r) => r.status) as { status: Mark }[];
+  const upi = getUpiPayView();
   return {
     today: now,
     upcoming: upcoming.rows,
@@ -752,8 +773,43 @@ export async function myCourse(userid: string, cohorts: string[], now = today())
     attendance: attendanceSummary(marked),
     fees: enrolments.rows.map((e) => {
       const mine = payments.rows.filter((p) => p.enrolment_id === e.id);
+      const myAdj = adjustments.rows.filter((a) => a.enrolment_id === e.id);
+      const myOrders = orders.rows.filter((o) => o.enrolment_id === e.id);
       const paid = mine.reduce((a, p) => a + p.amount, 0);
-      return { id: e.id, course: e.course, batch: e.batch, fee: e.fee, status: e.status, plan: e.plan as Instalment[], ...standing(e, paid, now), payments: mine };
+      const refunded = myAdj.reduce((a, adj) => a + (adj.kind === 'refund' ? adj.amount : 0), 0);
+      const writeOffs = myAdj.reduce(
+        (a, adj) => a + (adj.kind === 'write_off' || adj.kind === 'scholarship' ? adj.amount : 0),
+        0,
+      );
+      const st = standing(e, paid, now, writeOffs);
+      const suggestedDue = st.next?.amount ?? st.balance;
+      return {
+        id: e.id,
+        course: e.course,
+        batch: e.batch,
+        list_fee: e.list_fee,
+        fee: e.fee,
+        status: e.status,
+        coupon_code: e.coupon_code,
+        discount_reason: e.discount_reason,
+        plan: e.plan as Instalment[],
+        ...st,
+        refunded,
+        netPaid: Math.max(0, paid - refunded),
+        writeOffs,
+        upiUri:
+          upi.enabled && st.balance > 0
+            ? buildUpiUri({
+                vpa: upi.vpa,
+                payeeName: upi.payeeName,
+                amount: suggestedDue,
+                note: `${String(e.course).slice(0, 40)} #${e.id}`,
+              })
+            : null,
+        payments: mine,
+        adjustments: myAdj,
+        orders: myOrders,
+      };
     }),
     certificates: certificates.rows,
   };

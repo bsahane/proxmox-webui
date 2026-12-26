@@ -1,7 +1,23 @@
 import axios, { AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
 import type { StartedExam } from '@/types/proxmox';
-import type { CourseInput, EnrolmentStatus, EnrolmentTerms, FeeBook, OwnerState, PaymentMethod } from '@/types/proxmox';
+import type {
+  BillingSettingsInput,
+  BillingSettingsView,
+  CertificateEligibility,
+  CertificateGates,
+  CourseInput,
+  EnrolmentStatus,
+  EnrolmentTerms,
+  FeeBook,
+  FeeCoupon,
+  FeeCouponInput,
+  FinancialReports,
+  OwnerDigestData,
+  OwnerState,
+  PaymentMethod,
+  PaymentOrder,
+} from '@/types/proxmox';
 import type {
   AdminExamBooking, AdminPlacementApplication, AdminPublicSiteResponse, AdmitLeadInput, AdmitLeadResult,
   ApplicationStatus, AttendanceMark, BatchAdminItem, BatchClasses, BatchMetaInput, BookingResult, BookingStatus,
@@ -157,6 +173,30 @@ function storeSession(view: AuthenticatedSessionView, at = Date.now()): SessionM
     /* ignore quota/private-mode errors */
   }
   return meta;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5_000);
+}
+
+async function rethrowBlobError(err: unknown): Promise<never> {
+  if (err instanceof AxiosError && err.response?.data instanceof Blob) {
+    try {
+      const text = await err.response.data.text();
+      const parsed = JSON.parse(text) as { message?: string };
+      if (parsed?.message) throw new Error(parsed.message);
+    } catch (inner) {
+      if (inner instanceof Error && !(inner instanceof SyntaxError)) throw inner;
+    }
+  }
+  throw err;
 }
 
 export const proxmoxApi = {
@@ -525,7 +565,26 @@ export const proxmoxApi = {
     return (await academyApi.get<Certificate[]>('certificates')).data;
   },
 
-  async issueCertificate(c: { userid: string; course: string; issuedOn: string; remark: string }): Promise<{ id: number; code: string }> {
+  async certificateGates(): Promise<CertificateGates> {
+    return (await academyApi.get<CertificateGates>('certificate-gates')).data;
+  },
+
+  async saveCertificateGates(gates: CertificateGates): Promise<CertificateGates> {
+    return (await academyApi.put<CertificateGates>('certificate-gates', gates)).data;
+  },
+
+  async certificateEligibility(userid: string): Promise<CertificateEligibility> {
+    return (await academyApi.get<CertificateEligibility>(`certificates/eligibility/${encodeURIComponent(userid)}`)).data;
+  },
+
+  async issueCertificate(c: {
+    userid: string;
+    course: string;
+    issuedOn: string;
+    remark: string;
+    overrideGates?: boolean;
+    overrideReason?: string;
+  }): Promise<{ id: number; code: string }> {
     return (await academyApi.post<{ id: number; code: string }>('certificates', c)).data;
   },
 
@@ -728,6 +787,30 @@ export const proxmoxApi = {
     return (await adminApi.get<FeeBook>('fees')).data;
   },
 
+  async billingSettings(): Promise<BillingSettingsView> {
+    return (await adminApi.get<BillingSettingsView>('fees/billing')).data;
+  },
+
+  async saveBillingSettings(patch: BillingSettingsInput): Promise<BillingSettingsView> {
+    return (await adminApi.put<BillingSettingsView>('fees/billing', patch)).data;
+  },
+
+  async feeCoupons(): Promise<FeeCoupon[]> {
+    return (await adminApi.get<FeeCoupon[]>('fees/coupons')).data;
+  },
+
+  async createFeeCoupon(c: FeeCouponInput): Promise<{ id: number; code: string }> {
+    return (await adminApi.post<{ id: number; code: string }>('fees/coupons', c)).data;
+  },
+
+  async updateFeeCoupon(id: number, c: FeeCouponInput): Promise<{ id: number; code: string }> {
+    return (await adminApi.put<{ id: number; code: string }>(`fees/coupons/${id}`, c)).data;
+  },
+
+  async deleteFeeCoupon(id: number): Promise<void> {
+    await adminApi.delete(`fees/coupons/${id}`);
+  },
+
   /** id null creates. */
   async saveCourse(id: number | null, course: CourseInput): Promise<void> {
     await (id === null ? adminApi.post('fees/courses', course) : adminApi.put(`fees/courses/${id}`, course));
@@ -737,17 +820,176 @@ export const proxmoxApi = {
     await adminApi.delete(`fees/courses/${id}`);
   },
 
-  async enrol(e: EnrolmentTerms & { userid: string; courseId: number }): Promise<void> {
-    await adminApi.post('fees/enrolments', e);
+  async enrol(
+    e: Partial<EnrolmentTerms> & {
+      userid: string;
+      courseId: number;
+      couponCode?: string;
+      discountReason?: string;
+    },
+  ): Promise<{ id: number; fee?: number; couponCode?: string }> {
+    return (await adminApi.post<{ id: number; fee?: number; couponCode?: string }>('fees/enrolments', e)).data;
   },
 
   async changeEnrolment(id: number, e: EnrolmentTerms & { status: EnrolmentStatus }): Promise<void> {
     await adminApi.put(`fees/enrolments/${id}`, e);
   },
 
+  async applyEnrolmentCoupon(
+    id: number,
+    body: { couponCode: string; discountReason?: string },
+  ): Promise<{ userid: string; fee: number; discount: number; couponCode: string }> {
+    return (
+      await adminApi.post<{ userid: string; fee: number; discount: number; couponCode: string }>(
+        `fees/enrolments/${id}/coupon`,
+        body,
+      )
+    ).data;
+  },
+
   /** `key` makes a repeated send harmless: the server answers with the first receipt. */
   async recordPayment(id: number, p: { key: string; amount: number; method: PaymentMethod; reference: string; paidOn: string }): Promise<number> {
     return (await adminApi.post<{ receipt: number }>(`fees/enrolments/${id}/payments`, p)).data.receipt;
+  },
+
+  async recordFeeRefund(
+    id: number,
+    body: {
+      amount: number;
+      reason: string;
+      method?: PaymentMethod;
+      reference?: string;
+      adjustedOn?: string;
+    },
+  ): Promise<{ id: number; userid: string; creditNoteNo: string; amount: number; netPaidAfter: number }> {
+    return (
+      await adminApi.post<{ id: number; userid: string; creditNoteNo: string; amount: number; netPaidAfter: number }>(
+        `fees/enrolments/${id}/refunds`,
+        body,
+      )
+    ).data;
+  },
+
+  async recordFeeWriteOff(
+    id: number,
+    body: {
+      kind: 'write_off' | 'scholarship';
+      amount: number;
+      reason: string;
+      adjustedOn?: string;
+    },
+  ): Promise<{ id: number; userid: string; kind: string; amount: number; balanceAfter: number }> {
+    return (
+      await adminApi.post<{ id: number; userid: string; kind: string; amount: number; balanceAfter: number }>(
+        `fees/enrolments/${id}/write-offs`,
+        body,
+      )
+    ).data;
+  },
+
+  async createStaffPaymentLink(
+    id: number,
+    amount?: number,
+  ): Promise<{ orderId: number; shortUrl: string; amount: number }> {
+    return (
+      await adminApi.post<{ orderId: number; shortUrl: string; amount: number }>(
+        `fees/enrolments/${id}/payment-link`,
+        amount !== undefined ? { amount } : {},
+      )
+    ).data;
+  },
+
+  async paymentOrders(status?: string): Promise<PaymentOrder[]> {
+    return (
+      await adminApi.get<PaymentOrder[]>('fees/orders', {
+        params: status ? { status } : undefined,
+      })
+    ).data;
+  },
+
+  async approvePaymentOrder(
+    id: number,
+    note?: string,
+  ): Promise<{
+    orderId: number;
+    enrolmentId: number;
+    userid: string;
+    amount: number;
+    utr: string;
+    receipt: number;
+    invoiceNo: string;
+  }> {
+    return (
+      await adminApi.post<{
+        orderId: number;
+        enrolmentId: number;
+        userid: string;
+        amount: number;
+        utr: string;
+        receipt: number;
+        invoiceNo: string;
+      }>(`fees/orders/${id}/approve`, note ? { note } : {})
+    ).data;
+  },
+
+  async rejectPaymentOrder(id: number, note: string): Promise<{ orderId: number; status: 'cancelled' }> {
+    return (await adminApi.post<{ orderId: number; status: 'cancelled' }>(`fees/orders/${id}/reject`, { note })).data;
+  },
+
+  async feeReports(range?: { from?: string; to?: string }): Promise<FinancialReports> {
+    return (await adminApi.get<FinancialReports>('fees/reports', { params: range })).data;
+  },
+
+  async downloadFeesCsv(range: { from: string; to: string }): Promise<void> {
+    try {
+      const res = await adminApi.get<Blob>('fees/export.csv', {
+        params: range,
+        responseType: 'blob',
+      });
+      triggerBlobDownload(res.data, `skynet-fees-${range.from}-to-${range.to}.csv`);
+    } catch (err) {
+      await rethrowBlobError(err);
+    }
+  },
+
+  async downloadFeesTallyXml(range: { from: string; to: string }): Promise<void> {
+    try {
+      const res = await adminApi.get<Blob>('fees/export-tally.xml', {
+        params: range,
+        responseType: 'blob',
+      });
+      triggerBlobDownload(res.data, `skynet-tally-${range.from}-to-${range.to}.xml`);
+    } catch (err) {
+      await rethrowBlobError(err);
+    }
+  },
+
+  async sendOwnerDigestNow(): Promise<{ sent: number; digest?: OwnerDigestData }> {
+    return (await adminApi.post<{ sent: number; digest?: OwnerDigestData }>('fees/digest/send-now')).data;
+  },
+
+  async createMyPaymentLink(
+    enrolmentId: number,
+    amount?: number,
+  ): Promise<{ orderId: number; shortUrl: string; amount: number }> {
+    return (
+      await meApi.post<{ orderId: number; shortUrl: string; amount: number }>(
+        `enrolments/${enrolmentId}/payment-link`,
+        amount !== undefined ? { amount } : {},
+      )
+    ).data;
+  },
+
+  async submitMyUpiClaim(
+    enrolmentId: number,
+    body: { amount: number; utr: string; note?: string },
+  ): Promise<{ orderId: number; status: 'submitted'; amount: number; utr: string }> {
+    return (
+      await meApi.post<{ orderId: number; status: 'submitted'; amount: number; utr: string }>(
+        `enrolments/${enrolmentId}/upi-claim`,
+        body,
+      )
+    ).data;
   },
 
   async remindFees(r: { enrolments: number[]; numberId: string; text: string }): Promise<number> {
@@ -1078,6 +1320,9 @@ export const proxmoxApi = {
       isPrimary?: boolean;
       powerDriver?: PowerDriver;
       powerConfig?: Record<string, unknown> | null;
+      monthlyCostInr?: number;
+      watts?: number;
+      kwhRateInr?: number;
     },
   ): Promise<ProxmoxNodeItem> {
     return (await adminApi.patch<ProxmoxNodeItem>(`nodes/${id}`, patch)).data;

@@ -1,12 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Award, Copy, ExternalLink, Loader2, Search } from 'lucide-react';
+import { Award, CheckCircle2, Copy, ExternalLink, Loader2, Search, Settings2, ShieldAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import { plainDay } from '@/lib/academy';
+import { rupees } from '@/lib/fees';
+import { useHasPveAdmin, useHasRole } from '@/lib/lab';
 import { pushToast } from '@/lib/ui-store';
 import { cn, copyText } from '@/lib/utils';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
+import { useAuthStore } from '@/stores/auth-store';
 import type { Certificate } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -18,8 +21,13 @@ const verifyUrl = (code: string) => `${location.origin}/verify/${code}`;
 
 /** Course certificates: issued here, checked by anyone at /verify, revoked (never deleted) when wrong. */
 export default function AdminCertificates() {
+  const hasPveAdmin = useHasPveAdmin();
+  const ownerClaimed = useAuthStore((s) => s.ownerClaimed);
+  const isOwner = useHasRole('owner') || (hasPveAdmin && !ownerClaimed);
+
   const certs = useQuery({ queryKey: ['certificates'], queryFn: () => proxmoxApi.certificates() });
   const [issuing, setIssuing] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const [revoking, setRevoking] = useState<Certificate | null>(null);
   const [find, setFind] = useState('');
   const shown = useMemo(() => {
@@ -34,9 +42,16 @@ export default function AdminCertificates() {
           Each certificate has a code that anyone, such as an employer, can check at <span className="data">/verify</span>. Students find theirs on their course page and print it from there.
           The institute name and signatory come from Settings › Institute.
         </p>
-        <Button variant="primary" onClick={() => setIssuing(true)}>
-          <Award aria-hidden /> Issue a certificate
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isOwner && (
+            <Button variant="secondary" onClick={() => setRulesOpen(true)}>
+              <Settings2 aria-hidden /> Certificate rules
+            </Button>
+          )}
+          <Button variant="primary" onClick={() => setIssuing(true)}>
+            <Award aria-hidden /> Issue a certificate
+          </Button>
+        </div>
       </div>
       {certs.isLoadingError ? (
         <Alert>{explain(certs.error)}</Alert>
@@ -106,7 +121,10 @@ export default function AdminCertificates() {
         </>
       )}
       <Modal open={issuing} onOpenChange={setIssuing} title="Issue a certificate">
-        {issuing && <IssueForm onDone={() => setIssuing(false)} />}
+        {issuing && <IssueForm isOwner={isOwner} onDone={() => setIssuing(false)} />}
+      </Modal>
+      <Modal open={rulesOpen} onOpenChange={setRulesOpen} title="Certificate eligibility rules">
+        {rulesOpen && <CertificateRulesForm onDone={() => setRulesOpen(false)} />}
       </Modal>
       <Modal open={revoking !== null} onOpenChange={(o) => !o && setRevoking(null)} title={`Revoke ${revoking?.student ?? ''}’s certificate?`}>
         {revoking && <RevokeForm c={revoking} onDone={() => setRevoking(null)} />}
@@ -115,19 +133,143 @@ export default function AdminCertificates() {
   );
 }
 
-function IssueForm({ onDone }: { onDone: () => void }) {
+function CertificateRulesForm({ onDone }: { onDone: () => void }) {
+  const qc = useQueryClient();
+  const gates = useQuery({ queryKey: ['certificate-gates'], queryFn: () => proxmoxApi.certificateGates() });
+  const [requireFeesCleared, setRequireFeesCleared] = useState(false);
+  const [minAttendancePct, setMinAttendancePct] = useState('0');
+  const [minExamScorePct, setMinExamScorePct] = useState('0');
+
+  useEffect(() => {
+    if (!gates.data) return;
+    setRequireFeesCleared(gates.data.requireFeesCleared);
+    setMinAttendancePct(String(gates.data.minAttendancePct));
+    setMinExamScorePct(String(gates.data.minExamScorePct));
+  }, [gates.data]);
+
+  const save = useMutation({
+    mutationFn: () =>
+      proxmoxApi.saveCertificateGates({
+        requireFeesCleared,
+        minAttendancePct: Number(minAttendancePct || 0),
+        minExamScorePct: Number(minExamScorePct || 0),
+      }),
+    onSuccess: () => {
+      pushToast({ title: 'Certificate rules saved', tone: 'ok' });
+      qc.invalidateQueries({ queryKey: ['certificate-gates'] });
+      qc.invalidateQueries({ queryKey: ['certificate-eligibility'] });
+      onDone();
+    },
+  });
+
+  if (gates.isError) return <Alert>{explain(gates.error)}</Alert>;
+  if (!gates.data) return <Loading>Loading certificate rules…</Loading>;
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(ev) => {
+        ev.preventDefault();
+        save.mutate();
+      }}
+    >
+      <p className="text-sm text-ink-2">
+        Block certificate issuance until a student clears these requirements. As the owner, you can still override them per student with an audited reason.
+      </p>
+
+      <label className="flex items-start gap-2.5 rounded-md border border-line bg-surface-2 p-3 text-sm">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={requireFeesCleared}
+          onChange={(e) => setRequireFeesCleared(e.target.checked)}
+        />
+        <span>
+          <strong className="font-medium text-ink">Require all course fees to be cleared</strong>
+          <span className="block text-xs text-ink-2">Blocks issuance while any active enrolment has an unpaid rupee balance.</span>
+        </span>
+      </label>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="gate-att" className="field-label">
+            Minimum attendance % (0 = off)
+          </label>
+          <input
+            id="gate-att"
+            type="number"
+            min={0}
+            max={100}
+            className="field data"
+            value={minAttendancePct}
+            onChange={(e) => setMinAttendancePct(e.target.value)}
+            required
+          />
+        </div>
+        <div>
+          <label htmlFor="gate-exam" className="field-label">
+            Minimum exam score % (0 = off)
+          </label>
+          <input
+            id="gate-exam"
+            type="number"
+            min={0}
+            max={100}
+            className="field data"
+            value={minExamScorePct}
+            onChange={(e) => setMinExamScorePct(e.target.value)}
+            required
+          />
+        </div>
+      </div>
+
+      {save.isError && <Alert>{explain(save.error)}</Alert>}
+      <div className="flex gap-2">
+        <Button type="submit" variant="primary" disabled={save.isPending}>
+          {save.isPending && <Loader2 className="animate-spin" />}
+          Save rules
+        </Button>
+        <Button type="button" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function IssueForm({ isOwner, onDone }: { isOwner: boolean; onDone: () => void }) {
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students() });
   const names = useQuery({ queryKey: ['course-names'], queryFn: () => proxmoxApi.courseNames() });
   const [f, setF] = useState({ userid: '', course: '', issuedOn: todayIST(), remark: '' });
+  const [overrideGates, setOverrideGates] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+
+  const eligibility = useQuery({
+    queryKey: ['certificate-eligibility', f.userid],
+    queryFn: () => proxmoxApi.certificateEligibility(f.userid),
+    enabled: Boolean(f.userid),
+  });
+
   const qc = useQueryClient();
   const issue = useMutation({
-    mutationFn: () => proxmoxApi.issueCertificate(f),
+    mutationFn: () =>
+      proxmoxApi.issueCertificate({
+        ...f,
+        ...(overrideGates ? { overrideGates: true, overrideReason: overrideReason.trim() } : {}),
+      }),
     onSuccess: (r) => {
       pushToast({ title: 'Certificate issued', detail: `Code ${r.code}. The student sees it on their course page.` });
       onDone();
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ['certificates'] }),
   });
+
+  const blockers = eligibility.data?.blockers ?? [];
+  const hasBlockers = blockers.length > 0;
+  const blockedFromSubmit =
+    eligibility.isLoading ||
+    (hasBlockers && (!isOwner || !overrideGates || !overrideReason.trim()));
+
   const sorted = [...(students.data ?? [])].sort((a, b) => a.cohort.localeCompare(b.cohort) || a.username.localeCompare(b.username));
   return (
     <form
@@ -141,7 +283,17 @@ function IssueForm({ onDone }: { onDone: () => void }) {
         <label htmlFor="cert-student" className="field-label">
           Student
         </label>
-        <select id="cert-student" className="field" value={f.userid} onChange={(e) => setF({ ...f, userid: e.target.value })} required>
+        <select
+          id="cert-student"
+          className="field"
+          value={f.userid}
+          onChange={(e) => {
+            setF({ ...f, userid: e.target.value });
+            setOverrideGates(false);
+            setOverrideReason('');
+          }}
+          required
+        >
           <option value="">{students.data ? 'Pick a student' : 'Loading students…'}</option>
           {sorted.map((s) => (
             <option key={s.userid} value={s.userid}>
@@ -152,6 +304,95 @@ function IssueForm({ onDone }: { onDone: () => void }) {
         {students.isError && <p className="mt-1 text-xs text-warn-ink">{explain(students.error)}</p>}
         <p className="mt-1 text-xs text-ink-2">The name printed is the one on their account. Fix it on the Students page first if needed.</p>
       </div>
+
+      {f.userid && (
+        <div className="space-y-2.5 rounded-md border border-line bg-surface-2 p-3 text-xs">
+          {eligibility.isLoading ? (
+            <p className="flex items-center gap-2 text-ink-2">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> Checking fees, attendance & exam standing…
+            </p>
+          ) : eligibility.isError ? (
+            <p className="text-danger">{explain(eligibility.error)}</p>
+          ) : eligibility.data ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={cn(
+                    'inline-flex items-center rounded-control border px-2 py-0.5 font-medium',
+                    eligibility.data.unpaidBalance === 0
+                      ? 'border-ok/40 bg-surface text-ok'
+                      : 'border-warn/40 bg-warn-soft text-warn-ink',
+                  )}
+                >
+                  Fees: {eligibility.data.unpaidBalance === 0 ? 'Cleared (₹0)' : `${rupees(eligibility.data.unpaidBalance)} due`}
+                </span>
+                <span className="inline-flex items-center rounded-control border border-line bg-surface px-2 py-0.5 font-medium text-ink">
+                  Attendance:{' '}
+                  <span className="data ml-1">
+                    {eligibility.data.attendancePct !== null ? `${eligibility.data.attendancePct}%` : 'No register'}
+                  </span>
+                </span>
+                <span className="inline-flex items-center rounded-control border border-line bg-surface px-2 py-0.5 font-medium text-ink">
+                  Best exam:{' '}
+                  <span className="data ml-1">
+                    {eligibility.data.bestExamPct !== null ? `${eligibility.data.bestExamPct}%` : 'None graded'}
+                  </span>
+                </span>
+              </div>
+
+              {eligibility.data.eligible ? (
+                <p className="flex items-center gap-1.5 font-medium text-ok">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden /> Eligible for certificate issuance.
+                </p>
+              ) : (
+                <div className="space-y-2 rounded-md border border-warn/40 bg-warn-soft p-2.5 text-warn-ink">
+                  <p className="flex items-center gap-1.5 font-semibold">
+                    <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden /> Eligibility rules not met:
+                  </p>
+                  <ul className="list-disc space-y-0.5 pl-5">
+                    {blockers.map((b, idx) => (
+                      <li key={idx}>{b}</li>
+                    ))}
+                  </ul>
+                  {isOwner ? (
+                    <div className="space-y-2 border-t border-warn/30 pt-2 text-ink">
+                      <label className="flex items-center gap-2 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={overrideGates}
+                          onChange={(e) => setOverrideGates(e.target.checked)}
+                        />
+                        Override rules (audited)
+                      </label>
+                      {overrideGates && (
+                        <div>
+                          <label htmlFor="cert-override-reason" className="field-label">
+                            Override reason (recorded in audit log)
+                          </label>
+                          <input
+                            id="cert-override-reason"
+                            className="field bg-surface"
+                            maxLength={300}
+                            placeholder="Approved corporate sponsorship / offline exam verified"
+                            value={overrideReason}
+                            onChange={(e) => setOverrideReason(e.target.value)}
+                            required
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-ink-2">
+                      Clear the blockers above or ask the institute owner to override them.
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+      )}
+
       <div>
         <label htmlFor="cert-course" className="field-label">
           Course
@@ -175,7 +416,7 @@ function IssueForm({ onDone }: { onDone: () => void }) {
       </div>
       {issue.isError && <Alert>{explain(issue.error)}</Alert>}
       <div className="flex gap-2">
-        <Button type="submit" variant="primary" disabled={issue.isPending || !f.userid || !f.course.trim()}>
+        <Button type="submit" variant="primary" disabled={issue.isPending || !f.userid || !f.course.trim() || blockedFromSubmit}>
           {issue.isPending && <Loader2 className="animate-spin" />}
           Issue certificate
         </Button>

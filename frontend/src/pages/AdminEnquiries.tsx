@@ -1024,6 +1024,15 @@ function AdmitLeadModal({
     selectedCourse?.instalments != null ? String(selectedCourse.instalments) : '1',
   );
   const [feeNote, setFeeNote] = useState('');
+  const [couponCode, setCouponCode] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
+
+  const coupons = useQuery({
+    queryKey: ['fee-coupons'],
+    queryFn: () => proxmoxApi.feeCoupons(),
+    enabled: canCustomTerms && courseId !== null,
+    staleTime: 60_000,
+  });
 
   useEffect(() => {
     if (!selectedCourse) {
@@ -1071,6 +1080,12 @@ function AdmitLeadModal({
         cohort: effectiveCohort,
         courseId,
       };
+      if (courseId !== null) {
+        if (couponCode.trim()) payload.couponCode = couponCode.trim().toUpperCase();
+        if (discountReason.trim() && (canCustomTerms || couponCode.trim())) {
+          payload.discountReason = discountReason.trim();
+        }
+      }
       if (courseId !== null && canCustomTerms) {
         if (customFee !== '') payload.fee = Number(customFee);
         if (customInstalments !== '') payload.instalments = Number(customInstalments);
@@ -1219,6 +1234,48 @@ function AdmitLeadModal({
           ))}
         </select>
       </Field>
+
+      {courseId !== null && (
+        <div className="grid gap-3 rounded-md border border-line bg-surface-2 p-3.5 sm:grid-cols-2">
+          <Field id="admit-coupon" label="Coupon code (optional)">
+            <input
+              id="admit-coupon"
+              list="admit-coupons-list"
+              className="field data bg-surface uppercase"
+              autoCapitalize="characters"
+              spellCheck={false}
+              maxLength={32}
+              placeholder="EARLYBIRD10"
+              value={couponCode}
+              onChange={(e) => setCouponCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))}
+            />
+            {coupons.data && coupons.data.length > 0 && (
+              <datalist id="admit-coupons-list">
+                {coupons.data
+                  .filter((c) => c.active)
+                  .map((c) => (
+                    <option
+                      key={c.id}
+                      value={c.code}
+                      label={c.kind === 'percent' ? `${c.value}% off` : `${rupees(c.value)} off`}
+                    />
+                  ))}
+              </datalist>
+            )}
+          </Field>
+          <Field id="admit-discount-reason" label="Discount reason (optional)">
+            <input
+              id="admit-discount-reason"
+              className="field bg-surface"
+              maxLength={240}
+              placeholder="Early bird, alumni referral, or merit scholarship"
+              value={discountReason}
+              onChange={(e) => setDiscountReason(e.target.value)}
+              disabled={!canCustomTerms && !couponCode.trim()}
+            />
+          </Field>
+        </div>
+      )}
 
       {courseId !== null && canCustomTerms && (
         <div className="space-y-3 rounded-md border border-line bg-surface-2 p-3.5">

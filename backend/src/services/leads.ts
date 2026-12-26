@@ -16,6 +16,7 @@ import {
   type Mode,
 } from './academy.js';
 import { COURSE_SLUG_RE, enrol, isDay, readTerms, today, type Instalment } from './fees.js';
+import { COUPON_CODE_RE, computeCouponDiscount, enrolWithCoupon } from './billing.js';
 import { recordInAppNotification } from './notify.js';
 import { createWalkInStudent, getPerson, listRosterCohorts, listRosterStudents, type RosterStudent } from './people.js';
 import type { Pve } from './proxmox.js';
@@ -387,6 +388,8 @@ export async function admitLead(
   // Validate optional course and terms before creating the student record so a validation error leaves no partial writes.
   let courseRow: { id: number; name: string; fee: number; instalments: number } | null = null;
   let agreedTerms: { fee: number; plan: Instalment[]; note: string } | null = null;
+  const rawCouponCode = text(raw?.couponCode ?? raw?.coupon_code, 32).toUpperCase();
+  const rawDiscountReason = text(raw?.discountReason ?? raw?.discount_reason, 240);
 
   if (raw?.courseId !== undefined && raw?.courseId !== null && raw?.courseId !== '') {
     const cid = Number(raw.courseId);
@@ -397,17 +400,46 @@ export async function admitLead(
     if (!found || !found.active) return { error: 'That course isn’t active for new admissions.', status: 400 };
     courseRow = found;
 
+    let defaultTargetFee = Number(found.fee);
+    if (rawCouponCode) {
+      if (!COUPON_CODE_RE.test(rawCouponCode)) {
+        return { error: 'Enter a valid coupon code.', status: 400 };
+      }
+      const coupon = (
+        await query(
+          `SELECT kind, value, max_uses, used_count, expires_on::text AS expires_on, active
+           FROM fee_coupons
+           WHERE code = $1`,
+          [rawCouponCode],
+        )
+      ).rows[0];
+      if (!coupon || !coupon.active) {
+        return { error: `Coupon “${rawCouponCode}” is not active or doesn’t exist.`, status: 400 };
+      }
+      if (coupon.expires_on && String(coupon.expires_on) < nowDay) {
+        return { error: `Coupon “${rawCouponCode}” expired on ${String(coupon.expires_on)}.`, status: 400 };
+      }
+      if (Number(coupon.max_uses) > 0 && Number(coupon.used_count) >= Number(coupon.max_uses)) {
+        return { error: `Coupon “${rawCouponCode}” has reached its usage limit.`, status: 400 };
+      }
+      defaultTargetFee = computeCouponDiscount(Number(found.fee), {
+        kind: coupon.kind as 'flat' | 'percent',
+        value: Number(coupon.value),
+      }).finalFee;
+    }
+
     const customFeePassed = raw?.fee !== undefined && raw?.fee !== null && raw?.fee !== '';
     const customInstPassed = raw?.instalments !== undefined && raw?.instalments !== null && raw?.instalments !== '';
     const customPlanPassed = Array.isArray(raw?.plan);
 
-    const fee = customFeePassed ? Number(raw.fee) : Number(found.fee);
+    const fee = customFeePassed ? Number(raw.fee) : defaultTargetFee;
     const instalments = customInstPassed ? Number(raw.instalments) : Number(found.instalments);
 
     const isCustom =
-      (customFeePassed && fee !== Number(found.fee)) ||
+      (customFeePassed && fee !== defaultTargetFee && fee !== Number(found.fee)) ||
       (customInstPassed && instalments !== Number(found.instalments)) ||
-      customPlanPassed;
+      customPlanPassed ||
+      (Boolean(rawDiscountReason) && !rawCouponCode);
 
     if (isCustom && !caller.canCustomTerms) {
       return { error: 'Only an owner or accountant can set custom fee terms during admission.', status: 403 };
@@ -419,8 +451,12 @@ export async function admitLead(
       return { error: 'Choose 1 to 24 instalments.' };
     }
 
-    const plan = customPlanPassed ? (raw.plan as Instalment[]) : buildDefaultPlan(fee, instalments, nowDay);
-    const validated = readTerms({ fee, plan, note: text(raw?.note, 500) });
+    const effectiveFee = rawCouponCode && customFeePassed && fee === Number(found.fee) ? defaultTargetFee : fee;
+    const plan =
+      customPlanPassed && (!rawCouponCode || effectiveFee === fee)
+        ? (raw.plan as Instalment[])
+        : buildDefaultPlan(effectiveFee, instalments, nowDay);
+    const validated = readTerms({ fee: effectiveFee, plan, note: text(raw?.note, 500) });
     if ('error' in validated) return validated;
     agreedTerms = validated;
   }
@@ -451,12 +487,31 @@ export async function admitLead(
   if (courseRow && agreedTerms) {
     const displayName = `${student.firstname} ${student.lastname}`.trim() || student.username;
     try {
-      enrolmentId = await enrol(
-        { userid: student.userid, student: displayName, batch: student.cohort },
-        courseRow.id,
-        agreedTerms,
-        caller.actor,
-      );
+      if (rawCouponCode) {
+        const out = await enrolWithCoupon(
+          { userid: student.userid, student: displayName, batch: student.cohort },
+          courseRow.id,
+          {
+            fee: agreedTerms.fee,
+            plan: agreedTerms.plan,
+            note: agreedTerms.note,
+            couponCode: rawCouponCode,
+            discountReason: rawDiscountReason,
+          },
+          caller.actor,
+          nowDay,
+        );
+        if ('error' in out) return { error: out.error, status: out.status ?? 400 };
+        enrolmentId = out.id;
+      } else {
+        enrolmentId = await enrol(
+          { userid: student.userid, student: displayName, batch: student.cohort },
+          courseRow.id,
+          agreedTerms,
+          caller.actor,
+          { discountReason: rawDiscountReason },
+        );
+      }
     } catch (e) {
       if ((e as { code?: string }).code !== '23505') throw e;
       const existingEnrol = (

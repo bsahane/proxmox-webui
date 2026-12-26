@@ -472,6 +472,9 @@ export interface ProxmoxNodeItem {
   last_boot_at: string | null;
   wake_sent_at: string | null;
   idle_since: string | null;
+  monthly_cost_inr?: number;
+  watts?: number;
+  kwh_rate_inr?: number;
   labs: { total: number; ready: number; provisioning: number };
   templates_count: number;
   ready_blueprints: string[];
@@ -917,16 +920,211 @@ export interface Instalment {
 
 export type PaymentMethod = 'cash' | 'upi' | 'bank' | 'card' | 'cheque';
 export type EnrolmentStatus = 'active' | 'completed' | 'left';
+export type BillingTaxMode = 'intra' | 'inter';
+export type CouponKind = 'flat' | 'percent';
+export type FeeAdjustmentKind = 'refund' | 'write_off' | 'scholarship';
+export type PaymentOrderProvider = 'razorpay' | 'upi_qr';
+export type PaymentOrderStatus = 'pending' | 'submitted' | 'paid' | 'expired' | 'cancelled';
+
+export interface BillingSettingsView {
+  invoicePrefix: string;
+  gstEnabled: boolean;
+  gstin: string;
+  sacCode: string;
+  gstRate: number;
+  taxMode: BillingTaxMode;
+  gstInclusive: boolean;
+  upiVpa: string;
+  upiPayeeName: string;
+  razorpayKeyId: string;
+  hasRazorpaySecret: boolean;
+  hasWebhookSecret: boolean;
+  razorpayEnabled: boolean;
+  upiEnabled: boolean;
+  ownerDigestEnabled: boolean;
+  ownerDigestHourIst: number;
+}
+
+export interface BillingSettingsInput {
+  invoicePrefix?: string;
+  gstEnabled?: boolean;
+  gstin?: string;
+  sacCode?: string;
+  gstRate?: number;
+  taxMode?: BillingTaxMode;
+  gstInclusive?: boolean;
+  upiVpa?: string;
+  upiPayeeName?: string;
+  razorpayKeyId?: string;
+  razorpayKeySecret?: string;
+  clearRazorpaySecret?: boolean;
+  razorpayWebhookSecret?: string;
+  clearWebhookSecret?: boolean;
+  ownerDigestEnabled?: boolean;
+  ownerDigestHourIst?: number;
+}
+
+export interface UpiPayView {
+  enabled: boolean;
+  vpa: string;
+  payeeName: string;
+}
+
+export interface FeeCoupon {
+  id: number;
+  code: string;
+  kind: CouponKind;
+  value: number;
+  max_uses: number;
+  used_count: number;
+  expires_on: string | null;
+  active: boolean;
+  note: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface FeeCouponInput {
+  code: string;
+  kind: CouponKind;
+  value: number;
+  maxUses: number;
+  expiresOn: string | null;
+  active: boolean;
+  note: string;
+}
+
+export interface FeeAdjustment {
+  id: number;
+  enrolment_id: number;
+  kind: FeeAdjustmentKind;
+  amount: number;
+  reason: string;
+  credit_note_no?: string | null;
+  method?: PaymentMethod | '' | null;
+  reference?: string | null;
+  adjusted_on: string;
+  created_by?: string;
+  created_at?: string;
+}
+
+export interface PaymentOrder {
+  id: number;
+  enrolment_id: number;
+  userid?: string;
+  student?: string;
+  batch?: string;
+  course?: string;
+  provider: PaymentOrderProvider;
+  amount: number;
+  status: PaymentOrderStatus;
+  razorpay_link_id?: string | null;
+  short_url?: string | null;
+  utr_reference?: string | null;
+  note?: string | null;
+  payment_id?: number | null;
+  invoice_no?: string | null;
+  created_by?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface FinancialReports {
+  range: { from: string; to: string };
+  monthlyTrend: {
+    month: string;
+    grossCollected: number;
+    refunded: number;
+    netCollected: number;
+    writeOffs: number;
+  }[];
+  byCourse: {
+    courseId: number;
+    course: string;
+    enrolments: number;
+    agreed: number;
+    collected: number;
+    overdue: number;
+    refunded: number;
+    writeOffs: number;
+    labHours: number;
+    estInfraCost: number;
+    estNetMargin: number;
+  }[];
+  byMethod: {
+    method: string;
+    count: number;
+    amount: number;
+  }[];
+  forecast: {
+    next30: number;
+    next60: number;
+    next90: number;
+  };
+  ageing: {
+    bucket_1_30: { amount: number; students: number };
+    bucket_31_60: { amount: number; students: number };
+    bucket_61_plus: { amount: number; students: number };
+  };
+  unitEconomics: {
+    monthlyNodeFixedInr: number;
+    monthlyPowerEstInr: number;
+    totalMonthlyInfraInr: number;
+    monthlyLabHours: number;
+    costPerLabHourInr: number;
+  };
+}
+
+export interface OwnerDigestData {
+  todayIst: string;
+  tomorrowIst: string;
+  collectionsToday: { count: number; amount: number };
+  pendingUpiClaims: { count: number; amount: number };
+  enquiries: { newToday: number; unattended: number };
+  demosTomorrow: number;
+  absenteesToday: number;
+  overdue: { students: number; amount: number };
+  backup: { lastAt: string | null; ageHours: number | null; warning: boolean };
+  offlineNodes: { slug: string; name: string; powerState: string }[];
+  text: string;
+}
+
+export interface CertificateGates {
+  requireFeesCleared: boolean;
+  minAttendancePct: number;
+  minExamScorePct: number;
+}
+
+export interface CertificateEligibility {
+  eligible: boolean;
+  unpaidBalance: number;
+  attendancePct: number | null;
+  bestExamPct: number | null;
+  blockers: string[];
+}
 
 export interface Payment {
   id: number;
+  enrolment_id?: number;
+  invoice_no?: string | null;
   amount: number;
   method: PaymentMethod;
   reference: string;
   paid_on: string;
-  created_by: string;
-  voided_at: string | null;
-  void_reason: string | null;
+  gst_enabled?: boolean;
+  gstin?: string;
+  sac_code?: string;
+  gst_rate?: number;
+  tax_mode?: 'none' | 'intra' | 'inter';
+  taxable_paise?: number;
+  cgst_paise?: number;
+  sgst_paise?: number;
+  igst_paise?: number;
+  gateway?: string;
+  gateway_payment_id?: string | null;
+  created_by?: string;
+  voided_at?: string | null;
+  void_reason?: string | null;
 }
 
 export interface Enrolment {
@@ -941,14 +1139,22 @@ export interface Enrolment {
   plan: Instalment[];
   status: EnrolmentStatus;
   note: string;
+  coupon_code?: string;
+  discount_reason?: string;
   created_at: string;
   paid: number;
   balance: number;
   overdue: number;
   next: Instalment | null;
+  refunded?: number;
+  netPaid?: number;
+  writeOffs?: number;
+  upiUri?: string | null;
   /** When a reminder was last sent or queued. */
   reminded: string | null;
   payments: Payment[];
+  adjustments?: FeeAdjustment[];
+  orders?: PaymentOrder[];
 }
 
 export interface FeeBook {
@@ -959,6 +1165,9 @@ export interface FeeBook {
   /** The owner's reminder wording from last time, '' before the first. */
   reminder: string;
   courses: Course[];
+  coupons?: FeeCoupon[];
+  billing?: BillingSettingsView;
+  upiPay?: UpiPayView;
   enrolments: Enrolment[];
 }
 
@@ -1233,6 +1442,8 @@ export interface AdmitLeadInput {
   instalments?: number;
   plan?: Instalment[];
   note?: string;
+  couponCode?: string;
+  discountReason?: string;
 }
 
 export interface AdmitLeadResult {
@@ -1802,26 +2013,39 @@ export interface StudentTodayView {
   openPlacementsCount: number;
 }
 
+export interface MyCourseFeeEnrolment {
+  id: number;
+  course: string;
+  batch: string;
+  list_fee?: number;
+  fee: number;
+  status: EnrolmentStatus;
+  coupon_code?: string;
+  discount_reason?: string;
+  plan: Instalment[];
+  paid: number;
+  balance: number;
+  overdue: number;
+  next: Instalment | null;
+  refunded?: number;
+  netPaid?: number;
+  writeOffs?: number;
+  upiUri?: string | null;
+  payments: Payment[];
+  adjustments?: FeeAdjustment[];
+  orders?: PaymentOrder[];
+}
+
 export interface MyCourse {
   cohorts: string[];
   institute: Institute;
+  upiPay?: UpiPayView;
+  razorpayEnabled?: boolean;
   today: string;
   upcoming: Pick<ClassSession, 'id' | 'cohort' | 'topic' | 'starts_at' | 'minutes' | 'mode' | 'link' | 'recording_url' | 'cancelled'>[];
   history: { id: number; cohort: string; topic: string; starts_at: string; mode: 'online' | 'offline'; recording_url?: string; status: AttendanceMark | null }[];
   attendance: AttendanceSummary;
-  fees: {
-    id: number;
-    course: string;
-    batch: string;
-    fee: number;
-    status: EnrolmentStatus;
-    plan: Instalment[];
-    paid: number;
-    balance: number;
-    overdue: number;
-    next: Instalment | null;
-    payments: { id: number; amount: number; method: PaymentMethod; paid_on: string }[];
-  }[];
+  fees: MyCourseFeeEnrolment[];
   certificates: { code: string; course: string; cohort: string; issued_on: string; remark: string }[];
   syllabi: BatchSyllabus[];
   lessons?: StudentLessonView[];

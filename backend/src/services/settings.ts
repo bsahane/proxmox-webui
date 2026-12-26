@@ -98,6 +98,95 @@ export const EMPTY_WHATSAPP_CLOUD: WhatsAppCloudSettings = {
   businessAccountId: '',
 };
 
+export type BillingTaxMode = 'intra' | 'inter';
+
+/** Institute billing, GST, online gateway (Razorpay + static UPI QR) and 9 PM owner digest settings. */
+export interface BillingSettings {
+  invoicePrefix: string; // e.g. 'SKY' -> SKY/26-27/0001
+  gstEnabled: boolean;
+  gstin: string; // 15-char Indian GSTIN when registered
+  sacCode: string; // default '999293' (Commercial training & coaching services)
+  gstRate: number; // default 18 (%)
+  taxMode: BillingTaxMode; // 'intra' = CGST+SGST, 'inter' = IGST
+  gstInclusive: boolean; // default true
+  upiVpa: string; // e.g. 'skynet@upi'
+  upiPayeeName: string; // e.g. 'Skynet Linux Training Institute'
+  razorpayKeyId: string;
+  razorpayKeySecretEnc: string; // encryptSecret(); never sent to browser
+  razorpayWebhookSecretEnc: string; // encryptSecret(); never sent to browser
+  ownerDigestEnabled: boolean;
+  ownerDigestHourIst: number; // 0..23 IST, default 21 (9 PM)
+}
+
+export const DEFAULT_BILLING: BillingSettings = {
+  invoicePrefix: 'SKY',
+  gstEnabled: false,
+  gstin: '',
+  sacCode: '999293',
+  gstRate: 18,
+  taxMode: 'intra',
+  gstInclusive: true,
+  upiVpa: '',
+  upiPayeeName: '',
+  razorpayKeyId: '',
+  razorpayKeySecretEnc: '',
+  razorpayWebhookSecretEnc: '',
+  ownerDigestEnabled: false,
+  ownerDigestHourIst: 21,
+};
+
+export function normalizeBilling(raw: Partial<BillingSettings> | undefined | null): BillingSettings {
+  const r = raw ?? {};
+  const rate = Number(r.gstRate);
+  const hour = intOr(r.ownerDigestHourIst, DEFAULT_BILLING.ownerDigestHourIst);
+  return {
+    invoicePrefix:
+      typeof r.invoicePrefix === 'string' && r.invoicePrefix.trim()
+        ? r.invoicePrefix.trim().toUpperCase().slice(0, 12)
+        : DEFAULT_BILLING.invoicePrefix,
+    gstEnabled: Boolean(r.gstEnabled ?? DEFAULT_BILLING.gstEnabled),
+    gstin: typeof r.gstin === 'string' ? r.gstin.trim().toUpperCase().slice(0, 15) : '',
+    sacCode:
+      typeof r.sacCode === 'string' && r.sacCode.trim()
+        ? r.sacCode.trim().slice(0, 8)
+        : DEFAULT_BILLING.sacCode,
+    gstRate: Number.isFinite(rate) && rate >= 0 && rate <= 50 ? rate : DEFAULT_BILLING.gstRate,
+    taxMode: r.taxMode === 'inter' ? 'inter' : 'intra',
+    gstInclusive: r.gstInclusive !== undefined ? Boolean(r.gstInclusive) : DEFAULT_BILLING.gstInclusive,
+    upiVpa: typeof r.upiVpa === 'string' ? r.upiVpa.trim().slice(0, 120) : '',
+    upiPayeeName: typeof r.upiPayeeName === 'string' ? r.upiPayeeName.trim().slice(0, 120) : '',
+    razorpayKeyId: typeof r.razorpayKeyId === 'string' ? r.razorpayKeyId.trim().slice(0, 80) : '',
+    razorpayKeySecretEnc: typeof r.razorpayKeySecretEnc === 'string' ? r.razorpayKeySecretEnc : '',
+    razorpayWebhookSecretEnc: typeof r.razorpayWebhookSecretEnc === 'string' ? r.razorpayWebhookSecretEnc : '',
+    ownerDigestEnabled: Boolean(r.ownerDigestEnabled ?? DEFAULT_BILLING.ownerDigestEnabled),
+    ownerDigestHourIst: hour >= 0 && hour <= 23 ? hour : DEFAULT_BILLING.ownerDigestHourIst,
+  };
+}
+
+/** Optional eligibility gates checked before issuing a course certificate (with audited owner override). */
+export interface CertificateGates {
+  requireFeesCleared: boolean;
+  minAttendancePct: number; // 0..100 (0 = disabled)
+  minExamScorePct: number; // 0..100 (0 = disabled)
+}
+
+export const DEFAULT_CERTIFICATE_GATES: CertificateGates = {
+  requireFeesCleared: false,
+  minAttendancePct: 0,
+  minExamScorePct: 0,
+};
+
+export function normalizeCertificateGates(raw: Partial<CertificateGates> | undefined | null): CertificateGates {
+  const r = raw ?? {};
+  const att = intOr(r.minAttendancePct, DEFAULT_CERTIFICATE_GATES.minAttendancePct);
+  const exam = intOr(r.minExamScorePct, DEFAULT_CERTIFICATE_GATES.minExamScorePct);
+  return {
+    requireFeesCleared: Boolean(r.requireFeesCleared ?? DEFAULT_CERTIFICATE_GATES.requireFeesCleared),
+    minAttendancePct: att >= 0 && att <= 100 ? att : DEFAULT_CERTIFICATE_GATES.minAttendancePct,
+    minExamScorePct: exam >= 0 && exam <= 100 ? exam : DEFAULT_CERTIFICATE_GATES.minExamScorePct,
+  };
+}
+
 export interface Settings {
   host: string; // empty until first-run setup (or PROXMOX_HOST) sets it
   port: number;
@@ -119,6 +208,8 @@ export interface Settings {
   notifications: Record<string, Partial<NotificationChannelRule>>; // per-event channel overrides
   whatsappDriver: WhatsAppDriverName; // outgoing WhatsApp transport ('openwa' default, or 'cloud_api')
   whatsappCloud: WhatsAppCloudSettings; // Meta Graph API v20.0 credentials
+  billing: BillingSettings; // FY invoices, GST, Razorpay, static UPI QR & 9 PM owner digest
+  certificateGates: CertificateGates; // certificate eligibility thresholds
 }
 
 /** Automatic WhatsApp alerts for scheduled classes and absences, sent through the existing outbox. */
@@ -195,6 +286,8 @@ let current: Settings = {
   notifications: {},
   whatsappDriver: 'openwa',
   whatsappCloud: { ...EMPTY_WHATSAPP_CLOUD },
+  billing: { ...DEFAULT_BILLING },
+  certificateGates: { ...DEFAULT_CERTIFICATE_GATES },
 };
 
 export const settings = (): Settings => current;
@@ -225,6 +318,8 @@ export async function loadSettings(): Promise<void> {
       notifications: val.notifications && typeof val.notifications === 'object' && !Array.isArray(val.notifications) ? val.notifications : {},
       whatsappDriver: val.whatsappDriver === 'cloud_api' ? 'cloud_api' : 'openwa',
       whatsappCloud: { ...EMPTY_WHATSAPP_CLOUD, ...val.whatsappCloud },
+      billing: normalizeBilling(val.billing),
+      certificateGates: normalizeCertificateGates(val.certificateGates),
     };
   }
 }
@@ -236,6 +331,10 @@ export async function saveSettings(patch: Partial<Settings>): Promise<Settings> 
     ...patch,
     defaultHoursPerVm: hours >= 1 && hours <= 10_000 ? hours : current.defaultHoursPerVm,
     autoscale: patch.autoscale ? normalizeAutoscale(patch.autoscale) : current.autoscale,
+    billing: patch.billing ? normalizeBilling({ ...current.billing, ...patch.billing }) : current.billing,
+    certificateGates: patch.certificateGates
+      ? normalizeCertificateGates({ ...current.certificateGates, ...patch.certificateGates })
+      : current.certificateGates,
   };
   await query(
     `INSERT INTO app_settings (id, value) VALUES (1, $1)

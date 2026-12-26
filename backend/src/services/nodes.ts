@@ -76,6 +76,9 @@ export interface ProxmoxNode {
   last_boot_at: string | null;
   wake_sent_at: string | null;
   idle_since: string | null;
+  monthly_cost_inr?: number;
+  watts?: number;
+  kwh_rate_inr?: number;
   created_at: string;
 }
 
@@ -105,6 +108,9 @@ export interface PublicProxmoxNode {
   last_boot_at: string | null;
   wake_sent_at: string | null;
   idle_since: string | null;
+  monthly_cost_inr: number;
+  watts: number;
+  kwh_rate_inr: number;
 }
 
 export const NODE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -273,6 +279,9 @@ function hydrateRow(r: any): ProxmoxNode {
     cached_maxcpu: Number(r.cached_maxcpu ?? 0),
     cached_cpu: Number(r.cached_cpu ?? 0),
     foreign_guests: Number(r.foreign_guests ?? 0),
+    monthly_cost_inr: Number(r.monthly_cost_inr ?? 0),
+    watts: Number(r.watts ?? 0),
+    kwh_rate_inr: Number(r.kwh_rate_inr ?? 8.5),
     is_primary: Boolean(r.is_primary),
   };
 }
@@ -310,6 +319,9 @@ export function toPublicNode(n: ProxmoxNode): PublicProxmoxNode {
     last_boot_at: n.last_boot_at,
     wake_sent_at: n.wake_sent_at,
     idle_since: n.idle_since,
+    monthly_cost_inr: Number(n.monthly_cost_inr ?? 0),
+    watts: Number(n.watts ?? 0),
+    kwh_rate_inr: Number(n.kwh_rate_inr ?? 8.5),
   };
 }
 
@@ -709,6 +721,11 @@ export interface UpdateNodeInput {
   isPrimary?: boolean;
   powerDriver?: PowerDriver;
   powerConfig?: Record<string, any> | null;
+  monthlyCostInr?: number;
+  monthly_cost_inr?: number;
+  watts?: number;
+  kwhRateInr?: number;
+  kwh_rate_inr?: number;
 }
 
 export async function updateNode(id: number, patch: UpdateNodeInput): Promise<ProxmoxNode> {
@@ -737,6 +754,23 @@ export async function updateNode(id: number, patch: UpdateNodeInput): Promise<Pr
   const schedState: NodeSchedState = patch.schedState ?? existing.sched_state;
   if (!['online', 'draining', 'maintenance'].includes(schedState)) {
     throw new Error('Schedule state must be online, draining or maintenance.');
+  }
+
+  const rawMonthlyCost = patch.monthlyCostInr ?? patch.monthly_cost_inr;
+  const monthlyCostInr = rawMonthlyCost !== undefined ? Number(rawMonthlyCost) : Number(existing.monthly_cost_inr ?? 0);
+  if (!Number.isInteger(monthlyCostInr) || monthlyCostInr < 0 || monthlyCostInr > 10_000_000) {
+    throw new Error('Monthly fixed cost must be a whole number of rupees from 0 to 1,00,00,000.');
+  }
+
+  const watts = patch.watts !== undefined ? Number(patch.watts) : Number(existing.watts ?? 0);
+  if (!Number.isInteger(watts) || watts < 0 || watts > 50_000) {
+    throw new Error('Power draw must be a whole number of watts between 0 and 50,000.');
+  }
+
+  const rawKwhRate = patch.kwhRateInr ?? patch.kwh_rate_inr;
+  const kwhRateInr = rawKwhRate !== undefined ? Number(rawKwhRate) : Number(existing.kwh_rate_inr ?? 8.5);
+  if (!Number.isFinite(kwhRateInr) || kwhRateInr < 0 || kwhRateInr > 200) {
+    throw new Error('Electricity tariff must be between ₹0 and ₹200 per kWh.');
   }
 
   const driver: PowerDriver = patch.powerDriver ?? existing.power_driver;
@@ -784,7 +818,8 @@ export async function updateNode(id: number, patch: UpdateNodeInput): Promise<Pr
       `UPDATE proxmox_nodes
        SET name = $2, host = $3, port = $4, pve_node = $5, api_token_enc = $6, token_id = $7,
            is_primary = $8, priority = $9, sched_state = $10, max_ram_ratio = $11,
-           power_driver = $12, power_config_enc = $13
+           power_driver = $12, power_config_enc = $13,
+           monthly_cost_inr = $14, watts = $15, kwh_rate_inr = $16
        WHERE id = $1
        RETURNING *`,
       [
@@ -801,6 +836,9 @@ export async function updateNode(id: number, patch: UpdateNodeInput): Promise<Pr
         maxRamRatio,
         driver,
         encryptJson(pwr.config),
+        monthlyCostInr,
+        watts,
+        Math.round(kwhRateInr * 100) / 100,
       ],
     );
     await client.query('COMMIT');

@@ -2,6 +2,8 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import rateLimit from 'express-rate-limit';
 import { wrap } from '../middleware/admin.js';
 import { CODE_RE, catalogue, publicCertificate, queueEnquiryAlerts, visitorPhone } from '../services/academy.js';
+import { audit } from '../services/audit.js';
+import { handleRazorpayWebhook } from '../services/billing.js';
 import { publicCorporateReport } from '../services/institute.js';
 import {
   bookDemoSlot,
@@ -135,6 +137,15 @@ publicRouter.get('/corporate/:code', lookupLimit, wrap(async (req, res) => {
   const report = await publicCorporateReport(String(req.params.code));
   if (!report) return bad(res, 'This corporate report link isn’t active. Ask the training coordinator for a fresh link.', 404);
   res.json(report);
+}));
+
+publicRouter.post('/webhooks/razorpay', wrap(async (req, res) => {
+  const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+  const signature = req.get('X-Razorpay-Signature') ?? '';
+  const out = await handleRazorpayWebhook(rawBody, signature, req.body, undefined, {
+    onAudit: (actor, action, target, detail) => audit(actor, action, target, detail),
+  });
+  res.status(out.status).json(out.body);
 }));
 
 publicRouter.get('/sitemap.xml', wrap(async (req, res) => {

@@ -1,5 +1,7 @@
 import { getClient, query } from '../database/index.js';
+import { allocateInvoiceNo, computeGstBreakup } from './billing.js';
 import { recordInAppNotification, resolveChannels } from './notify.js';
+import { settings } from './settings.js';
 import { listContacts } from './whatsapp.js';
 
 /**
@@ -61,6 +63,8 @@ export interface PaymentInput {
   method: Method;
   reference: string;
   paidOn: string;
+  gateway?: string;
+  gatewayPaymentId?: string | null;
 }
 
 const MAX_AMOUNT = 10_000_000;
@@ -160,10 +164,16 @@ export function readPayment(raw: any, now = today()): PaymentInput | { error: st
   return { key: raw.key, amount: raw.amount, method: raw.method, reference: text(raw.reference, 80), paidOn: raw.paidOn };
 }
 
-/** Where an enrolment stands. Payments fill the instalments from the first; what a student who left still owed isn't chased. */
-export function standing(e: { fee: number; plan: Instalment[]; status: EnrolmentStatus }, paid: number, now: string) {
-  const balance = e.status === 'left' ? 0 : e.fee - paid;
-  let covered = paid;
+/** Where an enrolment stands. Payments (and write-offs/scholarships) fill instalments from the first; what a student who left still owed isn't chased. */
+export function standing(
+  e: { fee: number; plan: Instalment[]; status: EnrolmentStatus },
+  paid: number,
+  now: string,
+  writeOffs = 0,
+) {
+  const settled = paid + writeOffs;
+  const balance = e.status === 'left' ? 0 : Math.max(0, e.fee - settled);
+  let covered = settled;
   let overdue = 0;
   let next: Instalment | null = null;
   if (balance > 0) {
@@ -252,50 +262,113 @@ export const deleteCourse = async (id: number): Promise<string | null> => (await
 /** Every enrolment with its payments and standing, newest first, plus what came in this month. */
 // ponytail: sends everything at once and the page filters it; page by year when there are thousands.
 export async function feeBook(now = today()) {
-  const [enrolments, payments, reminders] = await Promise.all([
+  const [enrolments, payments, adjustments, orders, reminders] = await Promise.all([
     query(
-      `SELECT e.id, e.userid, e.student, e.batch, e.course_id, c.name AS course, e.list_fee, e.fee, e.plan, e.status, e.note, e.created_at
+      `SELECT e.id, e.userid, e.student, e.batch, e.course_id, c.name AS course,
+              e.list_fee, e.fee, e.plan, e.status, e.note, e.coupon_code, e.discount_reason, e.created_at
        FROM enrolments e JOIN courses c ON c.id = e.course_id ORDER BY e.id DESC`,
     ),
     query(
-      `SELECT id, enrolment_id, amount, method, reference, paid_on::text AS paid_on, created_by, voided_at, void_reason
+      `SELECT id, enrolment_id, invoice_no, amount, method, reference, paid_on::text AS paid_on,
+              gst_enabled, gstin, sac_code, gst_rate, tax_mode,
+              taxable_paise, cgst_paise, sgst_paise, igst_paise,
+              gateway, gateway_payment_id,
+              created_by, voided_at, void_reason
        FROM payments ORDER BY paid_on DESC, id DESC`,
+    ),
+    query(
+      `SELECT id, enrolment_id, kind, amount, reason, credit_note_no, method, reference,
+              adjusted_on::text AS adjusted_on, created_by, created_at
+       FROM fee_adjustments ORDER BY adjusted_on DESC, id DESC`,
+    ),
+    query(
+      `SELECT id, enrolment_id, provider, amount, status, razorpay_link_id, short_url,
+              utr_reference, note, payment_id, created_by, created_at, updated_at
+       FROM payment_orders ORDER BY created_at DESC, id DESC`,
     ),
     // One that failed or was stopped doesn't count: the student never got it.
     query(`SELECT enrolment_id, MAX(queued_at) AS at FROM wa_messages WHERE enrolment_id IS NOT NULL AND status IN ('queued', 'sent', 'unknown') GROUP BY 1`),
   ]);
   const byEnrolment = new Map<number, any[]>();
+  const adjByEnrolment = new Map<number, any[]>();
+  const ordersByEnrolment = new Map<number, any[]>();
   const reminded = new Map<number, Date>(reminders.rows.map((r) => [r.enrolment_id, r.at]));
   let collected = 0;
   for (const p of payments.rows) {
     byEnrolment.set(p.enrolment_id, [...(byEnrolment.get(p.enrolment_id) ?? []), p]);
     if (!p.voided_at && p.paid_on.slice(0, 7) === now.slice(0, 7)) collected += p.amount;
   }
+  for (const a of adjustments.rows) {
+    adjByEnrolment.set(a.enrolment_id, [...(adjByEnrolment.get(a.enrolment_id) ?? []), a]);
+  }
+  for (const o of orders.rows) {
+    ordersByEnrolment.set(o.enrolment_id, [...(ordersByEnrolment.get(o.enrolment_id) ?? []), o]);
+  }
   return {
     today: now,
     collected,
     enrolments: enrolments.rows.map((e) => {
       const mine = byEnrolment.get(e.id) ?? [];
+      const myAdj = adjByEnrolment.get(e.id) ?? [];
+      const myOrders = ordersByEnrolment.get(e.id) ?? [];
       const paid = mine.reduce((a, p) => a + (p.voided_at ? 0 : p.amount), 0);
-      return { ...e, ...standing(e, paid, now), reminded: reminded.get(e.id) ?? null, payments: mine };
+      const refunded = myAdj.reduce((a, adj) => a + (adj.kind === 'refund' ? adj.amount : 0), 0);
+      const writeOffs = myAdj.reduce(
+        (a, adj) => a + (adj.kind === 'write_off' || adj.kind === 'scholarship' ? adj.amount : 0),
+        0,
+      );
+      return {
+        ...e,
+        ...standing(e, paid, now, writeOffs),
+        refunded,
+        netPaid: Math.max(0, paid - refunded),
+        writeOffs,
+        reminded: reminded.get(e.id) ?? null,
+        payments: mine,
+        adjustments: myAdj,
+        orders: myOrders,
+      };
     }),
   };
 }
 
-export async function enrol(who: { userid: string; student: string; batch: string }, courseId: number, t: EnrolmentTerms, by: string): Promise<number | null> {
+export async function enrol(
+  who: { userid: string; student: string; batch: string },
+  courseId: number,
+  t: EnrolmentTerms,
+  by: string,
+  meta?: { couponCode?: string; discountReason?: string },
+): Promise<number | null> {
   return (
     (
       await query(
-        `INSERT INTO enrolments (userid, student, batch, course_id, list_fee, fee, plan, note, created_by)
-         SELECT $1, $2, $3, id, fee, $5, $6, $7, $8 FROM courses WHERE id = $4 AND active RETURNING id`,
-        [who.userid, who.student, who.batch, courseId, t.fee, JSON.stringify(t.plan), t.note, by],
+        `INSERT INTO enrolments (userid, student, batch, course_id, list_fee, fee, plan, note, coupon_code, discount_reason, created_by)
+         SELECT $1, $2, $3, id, fee, $5, $6, $7, $8, $9, $10 FROM courses WHERE id = $4 AND active RETURNING id`,
+        [
+          who.userid,
+          who.student,
+          who.batch,
+          courseId,
+          t.fee,
+          JSON.stringify(t.plan),
+          t.note,
+          meta?.couponCode ?? '',
+          meta?.discountReason ?? '',
+          by,
+        ],
       )
     ).rows[0]?.id ?? null
   );
 }
 
 /** Run `fn` with the enrolment locked, so two payments (or a payment and a fee change) can't both pass the same check. */
-async function locked<T>(id: number, fn: (e: { userid: string; fee: number; status: EnrolmentStatus; paid: number }, q: (t: string, p: any[]) => Promise<any>) => Promise<T>) {
+async function locked<T>(
+  id: number,
+  fn: (
+    e: { userid: string; fee: number; status: EnrolmentStatus; paid: number; writeOffs: number; refunded: number },
+    q: (t: string, p: any[]) => Promise<any>,
+  ) => Promise<T>,
+) {
   const client = await getClient();
   try {
     await client.query('BEGIN');
@@ -304,8 +377,26 @@ async function locked<T>(id: number, fn: (e: { userid: string; fee: number; stat
       await client.query('ROLLBACK');
       return { error: 'That enrolment doesn’t exist any more.' };
     }
-    const paid = (await client.query('SELECT COALESCE(SUM(amount), 0)::int AS paid FROM payments WHERE enrolment_id = $1 AND voided_at IS NULL', [id])).rows[0].paid;
-    const out = await fn({ ...e, paid }, (t, p) => client.query(t, p));
+    const paid = (
+      await client.query(
+        'SELECT COALESCE(SUM(amount), 0)::int AS paid FROM payments WHERE enrolment_id = $1 AND voided_at IS NULL',
+        [id],
+      )
+    ).rows[0].paid;
+    const adj = (
+      await client.query(
+        `SELECT
+           COALESCE(SUM(amount) FILTER (WHERE kind IN ('write_off', 'scholarship')), 0)::int AS write_offs,
+           COALESCE(SUM(amount) FILTER (WHERE kind = 'refund'), 0)::int AS refunded
+         FROM fee_adjustments
+         WHERE enrolment_id = $1`,
+        [id],
+      )
+    ).rows[0];
+    const out = await fn(
+      { ...e, paid, writeOffs: Number(adj.write_offs ?? 0), refunded: Number(adj.refunded ?? 0) },
+      (t, p) => client.query(t, p),
+    );
     await client.query('COMMIT');
     return out;
   } catch (e) {
@@ -322,31 +413,118 @@ const rupees = (n: number) => `₹${n.toLocaleString('en-IN')}`;
 const dropReminder = (q: (t: string, p: any[]) => Promise<any>, ids: number[], why = 'The fee record changed before this was sent.') =>
   q(`UPDATE wa_messages SET status = 'cancelled', error = $2, done_at = NOW() WHERE enrolment_id = ANY($1) AND status = 'queued'`, [ids, why]);
 
-export const changeEnrolment = (id: number, t: EnrolmentTerms, status: EnrolmentStatus) =>
+export const changeEnrolment = (id: number, t: EnrolmentTerms, status: EnrolmentStatus, actor = 'system') =>
   locked(id, async (e, q) => {
     if (t.fee < e.paid) return { error: `${rupees(e.paid)} is already paid, so the fee can’t be lower than that.` };
-    await q('UPDATE enrolments SET fee = $2, plan = $3, note = $4, status = $5 WHERE id = $1', [id, t.fee, JSON.stringify(t.plan), t.note, status]);
+    let writtenOff = 0;
+    if (e.status !== 'left' && status === 'left') {
+      const unpaid = Math.max(0, t.fee - e.paid - e.writeOffs);
+      if (unpaid > 0) {
+        const reason = t.note || 'Student marked left';
+        await q(
+          `INSERT INTO fee_adjustments (enrolment_id, kind, amount, reason, adjusted_on, created_by)
+           VALUES ($1, 'write_off', $2, $3, $4, $5)`,
+          [id, unpaid, reason, today(), actor],
+        );
+        writtenOff = unpaid;
+      }
+    }
+    await q('UPDATE enrolments SET fee = $2, plan = $3, note = $4, status = $5 WHERE id = $1', [
+      id,
+      t.fee,
+      JSON.stringify(t.plan),
+      t.note,
+      status,
+    ]);
     await dropReminder(q, [id]);
-    return { userid: e.userid };
+    return { userid: e.userid, writtenOff };
   });
 
-/** Records a payment once: sending the same key again returns the first receipt. */
+/** Records a payment once (with gap-free FY invoice_no & GST paise snapshot): sending the same key or gateway_payment_id again returns the first receipt. */
 export const pay = (id: number, p: PaymentInput, by: string) =>
   locked(id, async (e, q) => {
-    const before = (await q('SELECT id, enrolment_id, amount FROM payments WHERE request_key = $1', [p.key])).rows[0];
+    if (p.gateway && p.gatewayPaymentId) {
+      const gwBefore = (
+        await q(
+          'SELECT id, enrolment_id, amount, invoice_no FROM payments WHERE gateway = $1 AND gateway_payment_id = $2',
+          [p.gateway, p.gatewayPaymentId],
+        )
+      ).rows[0];
+      if (gwBefore) {
+        if (gwBefore.enrolment_id !== id) return { error: 'Reload the page and try again.' };
+        return {
+          userid: e.userid,
+          receipt: gwBefore.id as number,
+          invoiceNo: String(gwBefore.invoice_no ?? ''),
+          repeated: true,
+        };
+      }
+    }
+    const before = (
+      await q('SELECT id, enrolment_id, amount, invoice_no FROM payments WHERE request_key = $1', [p.key])
+    ).rows[0];
     if (before) {
       if (before.enrolment_id !== id) return { error: 'Reload the page and try again.' };
       // The first try did get through; a changed amount must not look saved.
       if (before.amount !== p.amount) return { error: `${rupees(before.amount)} was already saved as receipt ${before.id}. Reload the page to see it.` };
-      return { userid: e.userid, receipt: before.id as number, repeated: true };
+      return {
+        userid: e.userid,
+        receipt: before.id as number,
+        invoiceNo: String(before.invoice_no ?? ''),
+        repeated: true,
+      };
     }
-    if (p.amount > e.fee - e.paid) return { error: `Only ${rupees(Math.max(0, e.fee - e.paid))} is left to pay.` };
+    const remaining = Math.max(0, e.fee - e.paid - e.writeOffs);
+    if (p.amount > remaining) return { error: `Only ${rupees(remaining)} is left to pay.` };
+
+    const b = settings().billing;
+    const taxMode = b.gstEnabled ? b.taxMode : 'none';
+    const gstRate = b.gstEnabled ? b.gstRate : 0;
+    const breakup = computeGstBreakup(p.amount, {
+      gstEnabled: b.gstEnabled,
+      gstRate,
+      gstInclusive: b.gstInclusive,
+      taxMode,
+    });
+    const { invoiceNo } = await allocateInvoiceNo(q, p.paidOn, 'receipt', b.invoicePrefix);
+
     const r = await q(
-      'INSERT INTO payments (enrolment_id, request_key, amount, method, reference, paid_on, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
-      [id, p.key, p.amount, p.method, p.reference, p.paidOn, by],
+      `INSERT INTO payments (
+         enrolment_id, request_key, amount, method, reference, paid_on, created_by,
+         invoice_no, gst_enabled, gstin, sac_code, gst_rate, tax_mode,
+         taxable_paise, cgst_paise, sgst_paise, igst_paise, gateway, gateway_payment_id
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+       RETURNING id, invoice_no`,
+      [
+        id,
+        p.key,
+        p.amount,
+        p.method,
+        p.reference,
+        p.paidOn,
+        by,
+        invoiceNo,
+        b.gstEnabled,
+        b.gstEnabled ? b.gstin : '',
+        b.sacCode || '999293',
+        gstRate,
+        taxMode,
+        breakup.taxablePaise,
+        breakup.cgstPaise,
+        breakup.sgstPaise,
+        breakup.igstPaise,
+        p.gateway ?? '',
+        p.gatewayPaymentId ?? null,
+      ],
     );
     await dropReminder(q, [id]);
-    return { userid: e.userid, receipt: r.rows[0].id as number, repeated: false };
+    return {
+      userid: e.userid,
+      receipt: r.rows[0].id as number,
+      invoiceNo: String(r.rows[0].invoice_no),
+      repeated: false,
+    };
   });
 
 export async function voidPayment(id: number, reason: string, by: string): Promise<boolean> {
