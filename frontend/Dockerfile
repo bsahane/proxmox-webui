@@ -5,9 +5,6 @@ FROM node:22-alpine AS builder
 # Set working directory
 WORKDIR /app
 
-# Install dependencies for node-gyp and native modules
-RUN apk add --no-cache python3 make g++
-
 # Copy package files
 COPY package*.json ./
 
