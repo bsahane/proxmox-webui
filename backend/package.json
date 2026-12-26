@@ -9,7 +9,7 @@
     "dev": "nodemon --exec tsx src/index.ts",
     "build": "tsc",
     "lint": "eslint src --ext .ts",
-    "test": "NODE_ENV=test tsx --test src/**/*.test.ts",
+    "test": "NODE_ENV=test tsx --test 'src/**/*.test.ts'",
     "migrate": "node dist/database/migrate.js"
   },
   "dependencies": {

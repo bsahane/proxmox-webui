@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: proxmox_web
+          POSTGRES_USER: proxmox
+          POSTGRES_PASSWORD: change-me
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U proxmox -d proxmox_web"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_PASSWORD: change-me
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # matches backend/Dockerfile
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit -p .
+      - run: npm run lint
+      # A fresh database needs init.sql first (compose mounts it into docker-entrypoint-initdb.d;
+      # initDatabase() ALTERs autostop_schedules), then the schema is created once, because the
+      # test files run in parallel and race on CREATE ... IF NOT EXISTS (seen locally: 2 flaky fails).
+      # ponytail: both steps go away once migrations take an advisory lock and include init.sql.
+      - run: psql -v ON_ERROR_STOP=1 -h localhost -U proxmox -d proxmox_web -f database/init.sql
+        env:
+          PGPASSWORD: change-me
+      - run: npx tsx --eval "import('./src/database/index.ts').then(async (m) => { await m.initDatabase(); await m.closePool(); })"
+      - run: npm test
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # matches frontend/Dockerfile
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run type-check
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build

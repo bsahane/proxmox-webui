@@ -1,6 +1,14 @@
+# Every service rotates its json-file logs so they cannot fill the disk.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # PostgreSQL Database
   postgres:
+    logging: *default-logging
     image: postgres:16-alpine
     container_name: proxmox-postgres
     restart: unless-stopped
@@ -24,6 +32,7 @@ services:
 
   # Nightly database backup, each one proved by a test restore
   backup:
+    logging: *default-logging
     image: postgres:16-alpine
     restart: unless-stopped
     depends_on:
@@ -55,6 +64,7 @@ services:
 
   # Backend API Service
   backend:
+    logging: *default-logging
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -99,6 +109,7 @@ services:
 
   # Frontend Application
   frontend:
+    logging: *default-logging
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -114,6 +125,7 @@ services:
 
   # Nginx Reverse Proxy with SSL
   nginx:
+    logging: *default-logging
     build:
       context: ./nginx
       dockerfile: Dockerfile
@@ -146,6 +158,7 @@ services:
   # WhatsApp gateway (optional): docker compose --profile whatsapp up -d
   # No published port: only the backend reaches it, on a network of its own.
   openwa:
+    logging: *default-logging
     image: ghcr.io/rmyndharis/openwa:0.41.3
     container_name: proxmox-openwa
     restart: unless-stopped
@@ -192,6 +205,7 @@ services:
 
   # SSL Certificate Manager (runs once)
   certbot:
+    logging: *default-logging
     build:
       context: ./certbot
       dockerfile: Dockerfile
@@ -220,6 +234,7 @@ services:
 
   # Containerized mkcert (No local installation needed!)
   mkcert-setup:
+    logging: *default-logging
     build:
       context: ./mkcert
       dockerfile: Dockerfile
