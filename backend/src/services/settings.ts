@@ -77,6 +77,27 @@ export interface StudyHelp {
   rules: string; // the courses it may help with, and how
 }
 
+/** Per-event delivery channel overrides stored in app_settings.value.notifications. */
+export interface NotificationChannelRule {
+  inApp: boolean;
+  whatsapp: boolean;
+}
+
+export type WhatsAppDriverName = 'openwa' | 'cloud_api';
+
+/** Official Meta WhatsApp Business Cloud API credentials (accessTokenEnc encrypted via encryptSecret). */
+export interface WhatsAppCloudSettings {
+  phoneNumberId: string;
+  accessTokenEnc: string; // encryptSecret(); never sent to a browser
+  businessAccountId: string;
+}
+
+export const EMPTY_WHATSAPP_CLOUD: WhatsAppCloudSettings = {
+  phoneNumberId: '',
+  accessTokenEnc: '',
+  businessAccountId: '',
+};
+
 export interface Settings {
   host: string; // empty until first-run setup (or PROXMOX_HOST) sets it
   port: number;
@@ -95,6 +116,9 @@ export interface Settings {
   ai: Partial<Record<ProviderId, { keyEnc: string; model: string; url: string; models?: ModelByType }>>; // keyEnc: encryptSecret()
   institute: Institute; // shown on the public course page and on certificates
   classAlerts: ClassAlerts; // automatic WhatsApp class reminders and absence check-ins
+  notifications: Record<string, Partial<NotificationChannelRule>>; // per-event channel overrides
+  whatsappDriver: WhatsAppDriverName; // outgoing WhatsApp transport ('openwa' default, or 'cloud_api')
+  whatsappCloud: WhatsAppCloudSettings; // Meta Graph API v20.0 credentials
 }
 
 /** Automatic WhatsApp alerts for scheduled classes and absences, sent through the existing outbox. */
@@ -147,6 +171,9 @@ let current: Settings = {
   ai: {},
   institute: { ...EMPTY_INSTITUTE },
   classAlerts: { ...DEFAULT_CLASS_ALERTS },
+  notifications: {},
+  whatsappDriver: 'openwa',
+  whatsappCloud: { ...EMPTY_WHATSAPP_CLOUD },
 };
 
 export const settings = (): Settings => current;
@@ -174,6 +201,9 @@ export async function loadSettings(): Promise<void> {
       autoscale: normalizeAutoscale(val.autoscale),
       institute: { ...EMPTY_INSTITUTE, ...val.institute },
       classAlerts: { ...DEFAULT_CLASS_ALERTS, ...val.classAlerts },
+      notifications: val.notifications && typeof val.notifications === 'object' && !Array.isArray(val.notifications) ? val.notifications : {},
+      whatsappDriver: val.whatsappDriver === 'cloud_api' ? 'cloud_api' : 'openwa',
+      whatsappCloud: { ...EMPTY_WHATSAPP_CLOUD, ...val.whatsappCloud },
     };
   }
 }

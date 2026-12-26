@@ -6,8 +6,9 @@ import { attendanceSummary } from './academy.js';
 import { activeAi, askAi, explainAi } from './ai.js';
 import { isDay, today } from './fees.js';
 import { asNodeToken, getPrimaryNode, nodeDecryptedToken } from './nodes.js';
-import { NUMBER_ID_RE } from './openwa.js';
+import { NUMBER_ID_RE, activeWhatsAppDriver, type WaNumber } from './openwa.js';
 import { visibleNoteBody } from './notes.js';
+import { notify, recordInAppNotification, resolveChannels } from './notify.js';
 import { publicInstitute, settings, type ClassAlerts } from './settings.js';
 import { COHORT_RE, USERID_RE, listStudents } from './students.js';
 import { createBroadcast, listContacts, personalise, readySender, type Recipient } from './whatsapp.js';
@@ -253,29 +254,59 @@ export async function replyToDoubt(
   const body = text(rawBody, 8000);
   if (!body) return { error: 'Write a reply before sending.' };
   const client = await getClient();
+  let studentUserid = '';
+  let studentName = '';
+  let subject = '';
+  let messageId = 0;
   try {
     await client.query('BEGIN');
     const d = (
-      await client.query('SELECT userid, student FROM doubts WHERE id = $1 AND ($2::text IS NULL OR userid = $2) FOR UPDATE', [id, who.userid])
+      await client.query('SELECT userid, student, subject FROM doubts WHERE id = $1 AND ($2::text IS NULL OR userid = $2) FOR UPDATE', [id, who.userid])
     ).rows[0];
     if (!d) {
       await client.query('ROLLBACK');
       return { error: 'That doubt wasn’t found.', status: 404 };
     }
-    await client.query('INSERT INTO doubt_messages (doubt_id, author, from_staff, body) VALUES ($1, $2, $3, $4)', [id, who.author, who.fromStaff, body]);
+    studentUserid = String(d.userid);
+    studentName = String(d.student);
+    subject = String(d.subject);
+    messageId = Number(
+      (
+        await client.query(
+          'INSERT INTO doubt_messages (doubt_id, author, from_staff, body) VALUES ($1, $2, $3, $4) RETURNING id',
+          [id, who.author, who.fromStaff, body],
+        )
+      ).rows[0].id,
+    );
     await client.query(
       `UPDATE doubts SET status = $2, draft = CASE WHEN $3 THEN NULL ELSE draft END, draft_error = CASE WHEN $3 THEN NULL ELSE draft_error END, updated_at = NOW()
        WHERE id = $1`,
       [id, who.fromStaff ? 'answered' : 'open', who.fromStaff],
     );
     await client.query('COMMIT');
-    return { ok: true, student: d.student as string };
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
     throw e;
   } finally {
     client.release();
   }
+
+  if (who.fromStaff && USERID_RE.test(studentUserid)) {
+    const snippet = body.length > 220 ? `${body.slice(0, 217)}…` : body;
+    const first = studentName.split(' ')[0] || studentName;
+    await notify({
+      event: 'doubt.reply',
+      userid: studentUserid,
+      name: studentName,
+      title: `Reply on “${subject}”`,
+      body: snippet,
+      whatsappBody: `Hi ${first}, your instructor replied to your doubt “${subject}”:\n${snippet}`,
+      link: '/course?tab=doubts',
+      dedupeKey: `doubt.reply:${id}:${messageId}`,
+      actor: who.author,
+    }).catch((e) => logger.warn(`Doubt ${id} reply notification failed: ${(e as Error).message}`));
+  }
+  return { ok: true, student: studentName };
 }
 
 export async function setDoubtStatus(id: number, userid: string | null, status: unknown): Promise<boolean> {
@@ -470,10 +501,17 @@ export async function sendDueClassReminders(
   deps: { loadRoster?: () => Promise<RosterMember[]>; resolveSender?: typeof readySender } = {},
 ): Promise<number> {
   const cfg = settings().classAlerts;
-  if (!cfg.enabled || cfg.remindMinutesBefore <= 0 || !cfg.numberId) return 0;
+  if (!cfg.enabled || cfg.remindMinutesBefore <= 0) return 0;
+  const channels = resolveChannels('class.reminder');
+  if (!channels.inApp && !channels.whatsapp) return 0;
 
-  const sender = await (deps.resolveSender ?? readySender)(cfg.numberId);
-  if ('error' in sender) return 0;
+  let sender: WaNumber | null = null;
+  if (channels.whatsapp) {
+    if (!cfg.numberId && activeWhatsAppDriver().name === 'openwa') return 0;
+    const resolved = await (deps.resolveSender ?? readySender)(cfg.numberId);
+    if ('error' in resolved) return 0;
+    sender = resolved;
+  }
 
   const due = (
     await query(
@@ -494,15 +532,32 @@ export async function sendDueClassReminders(
   let queued = 0;
 
   for (const s of due) {
-    const recipients: Recipient[] = roster
-      .filter((r) => r.cohort === s.cohort && contacts[r.userid]?.phone && !contacts[r.userid]?.opted_out)
-      .map((r) => ({ userid: r.userid, name: r.name.split(' ')[0] || r.name, phone: contacts[r.userid].phone! }));
-    if (!recipients.length) continue;
+    const batchRoster = roster.filter((r) => r.cohort === s.cohort);
     const when = IST_TIME.format(new Date(s.starts_at));
     const where = s.mode === 'online' ? (s.link ? `Online: ${s.link}` : 'Online class') : 'Classroom session';
-    const body = `Hi {name}, reminder: your ${s.cohort} class “${s.topic}” starts at ${when}. ${where}`;
-    await createBroadcast(sender, body, recipients, 'Exam Lab (class reminder)');
-    queued += recipients.length;
+
+    if (channels.inApp) {
+      for (const r of batchRoster) {
+        await recordInAppNotification({
+          event: 'class.reminder',
+          userid: r.userid,
+          title: `Class starting soon: ${s.topic}`,
+          body: `Your ${s.cohort} class “${s.topic}” starts at ${when}. ${where}`,
+          link: '/course',
+          dedupeKey: `class.reminder:${s.id}:${r.userid}`,
+        }).catch(() => {});
+      }
+    }
+
+    if (channels.whatsapp && sender) {
+      const recipients: Recipient[] = batchRoster
+        .filter((r) => contacts[r.userid]?.phone && !contacts[r.userid]?.opted_out)
+        .map((r) => ({ userid: r.userid, name: r.name.split(' ')[0] || r.name, phone: contacts[r.userid].phone! }));
+      if (!recipients.length) continue;
+      const body = `Hi {name}, reminder: your ${s.cohort} class “${s.topic}” starts at ${when}. ${where}`;
+      await createBroadcast(sender, body, recipients, 'Exam Lab (class reminder)');
+      queued += recipients.length;
+    }
   }
   return queued;
 }
@@ -518,10 +573,17 @@ export async function sendAbsenceAlertsForSession(
   resolveSender: typeof readySender = readySender,
 ): Promise<number> {
   const cfg = settings().classAlerts;
-  if (!cfg.enabled || !cfg.absenceAlert || !cfg.numberId) return 0;
+  if (!cfg.enabled || !cfg.absenceAlert) return 0;
+  const channels = resolveChannels('class.absent');
+  if (!channels.inApp && !channels.whatsapp) return 0;
 
-  const sender = await resolveSender(cfg.numberId);
-  if ('error' in sender) return 0;
+  let sender: WaNumber | null = null;
+  if (channels.whatsapp) {
+    if (!cfg.numberId && activeWhatsAppDriver().name === 'openwa') return 0;
+    const resolved = await resolveSender(cfg.numberId);
+    if ('error' in resolved) return 0;
+    sender = resolved;
+  }
 
   const session = (await query('SELECT cohort, topic, cancelled FROM class_sessions WHERE id = $1', [sessionId])).rows[0];
   if (!session || session.cancelled) return 0;
@@ -535,6 +597,21 @@ export async function sendAbsenceAlertsForSession(
       [sessionId],
     )
   ).rows as { userid: string }[];
+
+  if (channels.inApp) {
+    for (const r of newlyAbsent) {
+      await recordInAppNotification({
+        event: 'class.absent',
+        userid: r.userid,
+        title: `Missed class: ${session.topic}`,
+        body: `We missed you in today’s ${session.cohort} class on “${session.topic}”. Check the course notes and your lab, and let your instructor know if you need help catching up.`,
+        link: '/course',
+        dedupeKey: `class.absent:${sessionId}:${r.userid}`,
+      }).catch(() => {});
+    }
+  }
+
+  if (!channels.whatsapp || !sender) return 0;
 
   const recipients: Recipient[] = newlyAbsent
     .filter((r) => contacts[r.userid]?.phone && !contacts[r.userid]?.opted_out)
@@ -745,6 +822,15 @@ export async function applyToPlacement(
   }
 }
 
+const STAGE_LABEL: Record<ApplicationStatus, string> = {
+  applied: 'Applied',
+  shortlisted: 'Shortlisted',
+  interview: 'Interview scheduled',
+  offered: 'Offer made',
+  placed: 'Placed',
+  rejected: 'Not selected',
+};
+
 export async function updatePlacementApplication(
   id: number,
   raw: any,
@@ -753,11 +839,37 @@ export async function updatePlacementApplication(
   if (!oneOf(APP_STATUSES, st)) return { error: 'Choose a valid application stage.' };
   const adminNote = text(raw?.adminNote, 1000);
   const r = await query(
-    'UPDATE placement_applications SET status = $2, admin_note = $3, updated_at = NOW() WHERE id = $1 RETURNING student',
+    `UPDATE placement_applications a
+     SET status = $2, admin_note = $3, updated_at = NOW()
+     FROM placement_jobs j
+     WHERE a.id = $1 AND j.id = a.job_id
+     RETURNING a.userid, a.student, j.title, j.company`,
     [id, st, adminNote],
   );
-  if (!r.rows[0]) return { error: 'That application wasn’t found.', status: 404 };
-  return { student: r.rows[0].student as string, status: st };
+  const row = r.rows[0];
+  if (!row) return { error: 'That application wasn’t found.', status: 404 };
+
+  const studentUserid = String(row.userid);
+  const studentName = String(row.student);
+  if (USERID_RE.test(studentUserid)) {
+    const stageText = STAGE_LABEL[st];
+    const first = studentName.split(' ')[0] || studentName;
+    const body = adminNote
+      ? `${row.title} — ${adminNote}`
+      : `Your application for ${row.title} at ${row.company} is now marked “${stageText}”.`;
+    await notify({
+      event: 'placement.stage',
+      userid: studentUserid,
+      name: studentName,
+      title: `${row.company}: ${stageText}`,
+      body,
+      whatsappBody: `Hi ${first}, placement update for ${row.title} at ${row.company}: ${stageText}.${adminNote ? ` Note: ${adminNote}` : ''}`,
+      link: '/course?tab=placements',
+      actor: 'Exam Lab (placements)',
+    }).catch((e) => logger.warn(`Placement application ${id} notification failed: ${(e as Error).message}`));
+  }
+
+  return { student: studentName, status: st };
 }
 
 /* ── 6. Red Hat certification exam centre bookings ────────────────────── */
@@ -1135,6 +1247,7 @@ export async function publicCorporateReport(code: string) {
 /** Erase personal drafts/profiles/pending bookings when a student account is deleted; keep completed records anonymized. */
 export async function forgetStudentInstituteData(userid: string): Promise<void> {
   const archived = `${userid} (deleted ${new Date().toISOString().slice(0, 19).replace('T', ' ')})`;
+  await query('DELETE FROM notifications WHERE userid = $1', [userid]);
   await query('DELETE FROM student_profiles WHERE userid = $1', [userid]);
   await query('DELETE FROM doubts WHERE userid = $1', [userid]);
   await query('DELETE FROM feedback_responses WHERE userid = $1', [userid]);

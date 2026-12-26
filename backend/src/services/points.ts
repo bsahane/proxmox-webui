@@ -6,6 +6,7 @@ import type { BlueprintSpec } from './blueprints.js';
 import { guestsByPool } from './labs.js';
 import { gradingPools } from './grading.js';
 import { asNodeToken, listNodes, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
+import { crossedPointsThreshold, notify, pointsLowDedupeKey, type LowPointsPct, type NotifyDeps } from './notify.js';
 import { pveError, shutdownVmOn } from './proxmox.js';
 import { DEFAULT_HOURS_PER_VM, settings } from './settings.js';
 import { USERID_RE } from './students.js';
@@ -375,6 +376,7 @@ export async function adjustStudentPoints(opts: {
   const amount = Math.max(0, Math.round(opts.seconds));
   const reason = opts.reason.trim().slice(0, 240) || 'Admin point adjustment';
   const results: StudentPointsSummary[] = [];
+  const lowAlerts: { userid: string; prevBalanceSeconds: number; nextBalanceSeconds: number; totalGrantedSeconds: number }[] = [];
 
   const client = await getClient();
   try {
@@ -418,7 +420,16 @@ export async function adjustStudentPoints(opts: {
           [userid, delta, next, reason, opts.actor, opts.labId ?? null],
         );
       }
-      results.push(toPointsSummary(updated));
+      const summary = toPointsSummary(updated);
+      results.push(summary);
+      if (next < cur) {
+        lowAlerts.push({
+          userid,
+          prevBalanceSeconds: cur,
+          nextBalanceSeconds: next,
+          totalGrantedSeconds: summary.total_granted_seconds,
+        });
+      }
     }
     await client.query('COMMIT');
   } catch (e) {
@@ -427,7 +438,43 @@ export async function adjustStudentPoints(opts: {
   } finally {
     client.release();
   }
+
+  for (const a of lowAlerts) {
+    await checkAndNotifyLowPoints(a).catch((e) =>
+      logger.warn(`Low-points notification for ${a.userid} failed: ${(e as Error).message}`),
+    );
+  }
   return results;
+}
+
+/** Notify a student when a balance drop crosses <= 25% or <= 10% of total_granted_seconds. */
+export async function checkAndNotifyLowPoints(
+  input: {
+    userid: string;
+    prevBalanceSeconds: number;
+    nextBalanceSeconds: number;
+    totalGrantedSeconds: number;
+  },
+  deps?: NotifyDeps,
+): Promise<LowPointsPct | null> {
+  const pct = crossedPointsThreshold(input.prevBalanceSeconds, input.nextBalanceSeconds, input.totalGrantedSeconds);
+  if (pct === null) return null;
+  const pts = secondsToPoints(input.nextBalanceSeconds);
+  const hrs = secondsToHours(input.nextBalanceSeconds);
+  const totalHrs = secondsToHours(input.totalGrantedSeconds);
+  await notify(
+    {
+      event: 'points.low',
+      userid: input.userid,
+      title: `Lab time down to ${pct}% (${pts} pts left)`,
+      body: `You have ${hrs} VM-hours (${pts} points) left out of ${totalHrs} hours. Shut down machines when you finish practising so your lab time lasts.`,
+      link: '/dashboard',
+      dedupeKey: pointsLowDedupeKey(input.userid, pct, input.totalGrantedSeconds),
+      actor: POINTS_ACTOR,
+    },
+    deps,
+  );
+  return pct;
 }
 
 export async function setLabsQuota(
@@ -475,6 +522,7 @@ export async function listPointLedger(userid: string, limit = 30): Promise<Point
 }
 
 export async function deleteStudentPoints(userid: string): Promise<void> {
+  await query('DELETE FROM notifications WHERE userid = $1', [userid]);
   await query('DELETE FROM student_points WHERE userid = $1', [userid]);
   await query('DELETE FROM point_ledger WHERE userid = $1', [userid]);
 }
@@ -579,6 +627,7 @@ export async function runPointsMeterTick(): Promise<void> {
 
     const nowMs = Date.now();
     const shutdownQueue: { userid: string; vm: MeteredVm; reason: 'points_exhausted' | 'lab_quota_exhausted' }[] = [];
+    const lowPointsQueue: { userid: string; prevBalanceSeconds: number; nextBalanceSeconds: number; totalGrantedSeconds: number }[] = [];
 
     // Update each student's metered balance atomically
     const client = await getClient();
@@ -586,7 +635,7 @@ export async function runPointsMeterTick(): Promise<void> {
       await client.query('BEGIN');
       const rows = (
         await client.query(
-          `SELECT userid, balance_seconds, running_vms, last_metered_at
+          `SELECT userid, balance_seconds, total_granted_seconds, running_vms, last_metered_at
            FROM student_points FOR UPDATE`,
         )
       ).rows;
@@ -596,6 +645,7 @@ export async function runPointsMeterTick(): Promise<void> {
         const activeVms = activeByStudent.get(userid) ?? [];
         const lastMs = r.last_metered_at ? new Date(r.last_metered_at).getTime() : null;
         const prevBalance = Math.max(0, Number(r.balance_seconds) || 0);
+        const totalGranted = Math.max(0, Number(r.total_granted_seconds) || 0);
 
         const evalRes = evaluateStudentMeterTick({
           balanceSeconds: prevBalance,
@@ -638,6 +688,15 @@ export async function runPointsMeterTick(): Promise<void> {
           );
         }
 
+        if (evalRes.burnedSeconds > 0 && evalRes.nextBalanceSeconds < prevBalance) {
+          lowPointsQueue.push({
+            userid,
+            prevBalanceSeconds: prevBalance,
+            nextBalanceSeconds: evalRes.nextBalanceSeconds,
+            totalGrantedSeconds: totalGranted,
+          });
+        }
+
         for (const item of evalRes.vmsToShutdown) {
           shutdownQueue.push({ userid, ...item });
         }
@@ -648,6 +707,12 @@ export async function runPointsMeterTick(): Promise<void> {
       throw e;
     } finally {
       client.release();
+    }
+
+    for (const a of lowPointsQueue) {
+      await checkAndNotifyLowPoints(a).catch((e) =>
+        logger.warn(`Low-points notification for ${a.userid} failed: ${(e as Error).message}`),
+      );
     }
 
     // Dispatch automatic shutdowns outside the DB transaction. A lab being auto-graded is left alone until grading ends:

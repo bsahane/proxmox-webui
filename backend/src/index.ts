@@ -7,6 +7,7 @@ import { config } from './config/index.js';
 import { logger } from './utils/logger.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { autoStopRouter } from './routes/autoStop.js';
+import { authRouter } from './routes/auth.js';
 import { healthRouter } from './routes/health.js';
 import { settingsRouter, upstream } from './routes/settings.js';
 import { adminRouter } from './routes/admin.js';
@@ -32,11 +33,20 @@ const app = express();
 // Behind nginx: use X-Forwarded-For so rate limiting is per student, not per proxy.
 app.set('trust proxy', 1);
 
-// Security middleware
+// Security middleware (consoleProxy serves Proxmox's inline bootstrap script under /api/console, so CSP skips /api/console)
 app.use(helmet({
-  contentSecurityPolicy: false, // Disable for API
+  contentSecurityPolicy: false,
   crossOriginEmbedderPolicy: false,
 }));
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/console')) {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+    );
+  }
+  next();
+});
 
 // No CORS: the UI is served from the same origin through nginx.
 
@@ -69,6 +79,7 @@ app.use('/api/', limiter);
 
 // Routes
 app.use('/health', healthRouter);
+app.use('/api/auth', authRouter);
 app.use('/api/autostop', autoStopRouter);
 app.use('/api/labs', labsRouter);
 app.use('/api/console', consoleRouter);

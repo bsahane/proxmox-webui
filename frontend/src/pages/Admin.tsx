@@ -6,8 +6,8 @@ import { Check, ChevronRight, ChevronsUpDown, Copy, Eye, EyeOff, ExternalLink, L
 import { Masthead } from '@/components/masthead';
 import { Button } from '@/components/ui/button';
 import { Alert, Loading, Section } from '@/components/ui/feedback';
-import { ADMIN_NAV, useAdminNav } from '@/lib/admin-nav';
-import { useIsAdmin } from '@/lib/lab';
+import { ADMIN_NAV, canAccessAdminPage, useAdminNav, useOwner } from '@/lib/admin-nav';
+import { hasStaffRole, useHasPveAdmin, useHasRole, useIsAdmin } from '@/lib/lab';
 import { pushToast, usePageTitle } from '@/lib/ui-store';
 import { useWhatsApp } from '@/lib/updates';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
@@ -15,9 +15,13 @@ import { useAuthStore } from '@/stores/auth-store';
 import { cn, copyText } from '@/lib/utils';
 import type { AdminSettings as Settings, Institute } from '@/types/proxmox';
 
-/** The admin area: Masthead, grouped sections down the side (a menu on small screens), and the open page. Only Proxmox admins get in. */
+/** The admin area: Masthead, grouped workspaces down the side (a menu on small screens), and the open page. */
 export default function AdminLayout() {
   const admin = useIsAdmin();
+  const roles = useAuthStore((s) => s.roles);
+  const hasPveAdmin = useAuthStore((s) => s.hasPveAdmin);
+  const storeClaimed = useAuthStore((s) => s.ownerClaimed);
+  const owner = useOwner(admin.data === true);
   const location = useLocation();
   const waiting = useWaiting(admin.data === true);
   const nav = useAdminNav(admin.data === true);
@@ -27,6 +31,10 @@ export default function AdminLayout() {
   usePageTitle(current.label);
 
   if (admin.data === false) return <Navigate to="/dashboard" replace />;
+
+  const ownerClaimed = owner.data !== undefined ? owner.data.claimed : storeClaimed;
+  const isOwner = roles.includes('owner') || Boolean(owner.data?.owner);
+  const canOpenCurrent = canAccessAdminPage(current, { roles, hasPveAdmin, ownerClaimed, isOwner });
 
   return (
     <div className="min-h-screen">
@@ -103,12 +111,22 @@ export default function AdminLayout() {
           </Menu.Root>
 
           <h1 className="text-2xl font-semibold tracking-tight">{current.label}</h1>
-          {admin.isError && <Alert>Couldn’t check your account with Proxmox, so this page can’t open. Make sure the Proxmox server is running, then reload.</Alert>}
-          {admin.data && (
-            // Keyed by the query, so a search from quick jump lands even when that page is already open.
-            <Suspense key={location.search} fallback={<Loading>Loading…</Loading>}>
-              <Outlet />
-            </Suspense>
+          {!canOpenCurrent ? (
+            <div className="mt-6 max-w-xl space-y-4">
+              <Alert>
+                Your account doesn’t have permission to open {current.label}. Ask the institute owner if you need access to this workspace.
+              </Alert>
+              <Button asChild>
+                <Link to="/admin">Back to Today</Link>
+              </Button>
+            </div>
+          ) : (
+            admin.data && (
+              // Keyed by the query, so a search from quick jump lands even when that page is already open.
+              <Suspense key={location.search} fallback={<Loading>Loading…</Loading>}>
+                <Outlet />
+              </Suspense>
+            )
           )}
         </div>
       </main>
@@ -116,13 +134,20 @@ export default function AdminLayout() {
   );
 }
 
-/** Things only an admin can move along, by the page that handles them. */
+/** Things waiting on this staff member, by the page that handles them. */
 function useWaiting(enabled: boolean): Record<string, number> {
-  const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => proxmoxApi.jobs(), enabled, refetchInterval: 15_000 });
-  const desk = useQuery({ queryKey: ['desk'], queryFn: () => proxmoxApi.desk(), enabled, refetchInterval: 30_000 });
-  const enquiries = useQuery({ queryKey: ['enquiries'], queryFn: () => proxmoxApi.enquiries(), enabled, refetchInterval: 60_000 });
-  const doubts = useQuery({ queryKey: ['admin-doubts'], queryFn: () => proxmoxApi.adminDoubts(), enabled, refetchInterval: 30_000 });
-  const centre = useQuery({ queryKey: ['admin-exam-centre'], queryFn: () => proxmoxApi.adminExamCentre(), enabled, refetchInterval: 60_000 });
+  const roles = useAuthStore((s) => s.roles);
+  const hasPveAdmin = useAuthStore((s) => s.hasPveAdmin);
+  const canAdmissions = hasStaffRole(roles, 'owner', 'counsellor', 'lab_admin');
+  const canDesk = hasStaffRole(roles, 'owner', 'counsellor');
+  const canTeach = hasStaffRole(roles, 'owner', 'trainer', 'lab_admin');
+  const canExamCentre = hasStaffRole(roles, 'owner', 'placement', 'trainer', 'lab_admin');
+
+  const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => proxmoxApi.jobs(), enabled: enabled && hasPveAdmin, refetchInterval: 15_000 });
+  const desk = useQuery({ queryKey: ['desk'], queryFn: () => proxmoxApi.desk(), enabled: enabled && canDesk, refetchInterval: 30_000 });
+  const enquiries = useQuery({ queryKey: ['enquiries'], queryFn: () => proxmoxApi.enquiries(), enabled: enabled && canAdmissions, refetchInterval: 60_000 });
+  const doubts = useQuery({ queryKey: ['admin-doubts'], queryFn: () => proxmoxApi.adminDoubts(), enabled: enabled && canTeach, refetchInterval: 30_000 });
+  const centre = useQuery({ queryKey: ['admin-exam-centre'], queryFn: () => proxmoxApi.adminExamCentre(), enabled: enabled && canExamCentre, refetchInterval: 60_000 });
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
   const openEnq = (enquiries.data ?? []).filter(
     (e) => e.status === 'new' || (['new', 'contacted', 'demo'].includes(e.status) && e.follow_up !== null && e.follow_up <= today),
@@ -147,20 +172,48 @@ function WaitingCount({ n }: { n: number | undefined }) {
 }
 
 export function AdminSettings() {
+  const hasPveAdmin = useHasPveAdmin();
+  const isOwner = useHasRole('owner');
+  const canEditCore = hasPveAdmin || isOwner;
   const settings = useQuery({ queryKey: ['adminSettings'], queryFn: () => proxmoxApi.adminSettings() });
   return (
     <>
-      <p className="mt-6 text-ink-2">Settings for every student using this lab server. Changes apply immediately.</p>
+      <p className="mt-6 text-ink-2">Settings for every student and staff member using this server. Changes apply immediately.</p>
       {settings.isError && <Alert>{explain(settings.error)}</Alert>}
       {!settings.data ? (
         !settings.isError && <Loading>Loading settings…</Loading>
-      ) : (
+      ) : canEditCore ? (
         <div className="mt-6 space-y-6">
           <HostSection s={settings.data} />
           <TokenSection s={settings.data} />
           <DefaultPointsSection s={settings.data} />
           <SnapshotSection s={settings.data} />
           <InstituteSection />
+        </div>
+      ) : (
+        <div className="mt-6 space-y-4">
+          <Section
+            title="Current lab defaults"
+            current={<span className="data">{settings.data.host}:{settings.data.port}</span>}
+            help="Only the institute owner or a Proxmox cluster administrator can change the Proxmox host, auto-stop API token, default points, snapshot name, or institute details."
+          >
+            <dl className="grid gap-3 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-ink-2">Auto-stop token</dt>
+                <dd className="data mt-0.5 font-medium">{settings.data.tokenId ?? 'Not set'}</dd>
+              </div>
+              <div>
+                <dt className="text-ink-2">Default student points</dt>
+                <dd className="data mt-0.5 font-medium">
+                  {settings.data.defaultHoursPerVm} h / VM ({(settings.data.defaultHoursPerVm * 4).toLocaleString()} pts)
+                </dd>
+              </div>
+              <div>
+                <dt className="text-ink-2">Rebuild snapshot</dt>
+                <dd className="data mt-0.5 font-medium">{settings.data.labSnapshot}</dd>
+              </div>
+            </dl>
+          </Section>
         </div>
       )}
     </>

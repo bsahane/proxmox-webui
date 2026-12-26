@@ -28,15 +28,33 @@ function useFeeChange<V, R>(mutationFn: (v: V) => Promise<R>, onSuccess: (r: R) 
   return useMutation({ mutationFn, onSuccess, onSettled: () => qc.invalidateQueries({ queryKey: ['fees'] }) });
 }
 
-/** Lets owners through with the fee book; everyone else gets the reason they can't see it. */
-export function OwnerOnly({ children }: { children: (book: FeeBook, owner: OwnerState) => ReactNode }) {
+/** Lets owners (and accountants on fee views) through with the fee book; everyone else gets the reason they can't see it. */
+export function OwnerOnly({
+  allowAccountant = true,
+  children,
+}: {
+  allowAccountant?: boolean;
+  children: (book: FeeBook, owner: OwnerState) => ReactNode;
+}) {
   const username = useAuthStore((s) => s.username);
+  const roles = useAuthStore((s) => s.roles);
+  const hasPveAdmin = useAuthStore((s) => s.hasPveAdmin);
   const owner = useOwner();
-  const book = useQuery({ queryKey: ['fees', username], queryFn: () => proxmoxApi.feeBook(), enabled: owner.data?.owner === true });
+  const isAccountant = allowAccountant && roles.includes('accountant');
+  const canReadBook = owner.data?.owner === true || isAccountant;
+  const book = useQuery({ queryKey: ['fees', username], queryFn: () => proxmoxApi.feeBook(), enabled: canReadBook });
   if (owner.isError) return <Alert>{explain(owner.error)}</Alert>;
   if (!owner.data) return <Loading>Loading…</Loading>;
-  if (!owner.data.claimed) return <Claim me={owner.data.me} />;
-  if (!owner.data.owner) return <p className="mt-6 max-w-prose text-ink-2">Only the owner can see courses and fees. Ask them to add your account, {owner.data.me}.</p>;
+  if (!owner.data.claimed && !canReadBook) {
+    return hasPveAdmin ? <Claim me={owner.data.me} /> : <p className="mt-6 max-w-prose text-ink-2">No institute owner has been set up yet.</p>;
+  }
+  if (!canReadBook) {
+    return (
+      <p className="mt-6 max-w-prose text-ink-2">
+        {allowAccountant ? 'Only the owner or accountant can see fees.' : 'Only the owner can manage courses.'} Ask the owner to grant access to {owner.data.me}.
+      </p>
+    );
+  }
   if (!book.data) return book.isError ? <Alert>{explain(book.error)}</Alert> : <Loading>Loading courses and fees…</Loading>;
   return (
     <div className="mt-6">
@@ -204,7 +222,7 @@ function Fees({ book, owner }: { book: FeeBook; owner: OwnerState }) {
       </section>
 
       <Backup at={book.lastBackup} />
-      <Owners owner={owner} />
+      {owner.owner && <Owners owner={owner} />}
 
       <Modal open={enrolling} onOpenChange={setEnrolling} title="Enrol a student">
         <EnrolForm book={book} courses={openCourses} onDone={() => setEnrolling(false)} />
@@ -795,7 +813,7 @@ function Owners({ owner }: { owner: OwnerState }) {
 /* ── Courses ────────────────────────────────────────────────────────────── */
 
 export function AdminCourses() {
-  return <OwnerOnly>{(book) => <Courses courses={book.courses} />}</OwnerOnly>;
+  return <OwnerOnly allowAccountant={false}>{(book) => <Courses courses={book.courses} />}</OwnerOnly>;
 }
 
 function Courses({ courses }: { courses: Course[] }) {

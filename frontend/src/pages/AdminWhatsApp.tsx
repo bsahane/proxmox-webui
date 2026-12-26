@@ -4,11 +4,14 @@ import { Check, ChevronRight, Loader2, MessageCircle, Plus, QrCode, RotateCw, Sq
 import { ConfirmDialog, StatusDot } from '@/components/machine';
 import { ComposeWhatsApp, type ComposeStart } from '@/components/whatsapp-compose';
 import { Button } from '@/components/ui/button';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { plural, useWhatsApp } from '@/lib/updates';
 import { cn } from '@/lib/utils';
 import { Alert, Loading, Modal } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
-import type { NumberUse, WhatsAppBroadcast, WhatsAppNumber, WhatsAppSendStatus, WhatsAppState } from '@/types/proxmox';
+import type {
+  NotificationSettingsPatch, NumberUse, WhatsAppBroadcast, WhatsAppDriverName, WhatsAppNumber, WhatsAppSendStatus, WhatsAppState,
+} from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
@@ -60,6 +63,7 @@ export default function AdminWhatsApp() {
       {wa.data.configured && !wa.data.error && <Numbers state={wa.data} />}
       {wa.data.configured && <Sent state={wa.data} />}
       <GatewayPanel key={wa.data.url} state={wa.data} />
+      <NotificationChannelsPanel />
       <ComposeWhatsApp start={message} onClose={() => setMessage(null)} />
     </div>
   );
@@ -519,6 +523,218 @@ function GatewayPanel({ state }: { state: WhatsAppState }) {
         body="The address and API key are removed here. Messages still waiting are held, and fail after 24 hours. Your numbers stay linked in OpenWA."
         confirmLabel="Turn off"
         onConfirm={() => save.mutate({ url: '', apiKey: '' })}
+      />
+    </details>
+  );
+}
+
+/* ── Notification channels & Meta Cloud API ─────────────────────────────── */
+
+function NotificationChannelsPanel() {
+  const qc = useQueryClient();
+  const cfg = useQuery({
+    queryKey: ['notification-settings'],
+    queryFn: () => proxmoxApi.notificationSettings(),
+  });
+  const [phoneNumberId, setPhoneNumberId] = useState<string | null>(null);
+  const [businessAccountId, setBusinessAccountId] = useState<string | null>(null);
+  const [accessToken, setAccessToken] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const save = useMutation({
+    mutationFn: (patch: NotificationSettingsPatch) => proxmoxApi.saveNotificationSettings(patch),
+    onSuccess: (next) => {
+      qc.setQueryData(['notification-settings'], next);
+      setAccessToken('');
+      setPhoneNumberId(null);
+      setBusinessAccountId(null);
+    },
+  });
+
+  if (cfg.isError) return <Alert>{explain(cfg.error)}</Alert>;
+  if (!cfg.data) return null;
+
+  const { events, whatsappDriver, whatsappCloud } = cfg.data;
+  const shownPhoneId = phoneNumberId ?? whatsappCloud.phoneNumberId;
+  const shownBusinessId = businessAccountId ?? whatsappCloud.businessAccountId;
+  const phoneMoved = shownPhoneId.trim() !== whatsappCloud.phoneNumberId;
+
+  return (
+    <details className={cn(panel, 'group')} open>
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 sm:px-5 [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-ink-2 transition-transform duration-150 group-open:rotate-90" />
+        <h2 className="font-semibold">Notification channels &amp; Cloud API</h2>
+        <span className="data ml-auto text-xs text-ink-2">
+          {whatsappDriver === 'cloud_api' ? 'Meta Cloud API' : 'OpenWA'}
+        </span>
+      </summary>
+
+      <div className="space-y-6 border-t border-line px-4 py-4 text-sm sm:px-5">
+        <div>
+          <p className="max-w-prose text-ink-2">
+            Choose which alerts show under a student’s bell and which also queue a WhatsApp message. Students who stopped WhatsApp messages never receive them there.
+          </p>
+          <div className="mt-3 overflow-x-auto rounded-md border border-line">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-line bg-surface-2 text-xs text-ink-2">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Event</th>
+                  <th className="w-24 px-3 py-2 text-center font-medium">In-app</th>
+                  <th className="w-28 px-3 py-2 text-center font-medium">WhatsApp</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {events.map((ev) => (
+                  <tr key={ev.event}>
+                    <td className="px-3 py-2">
+                      <span className="font-medium">{ev.label}</span>
+                      <span className="data ml-2 text-xs text-ink-2">{ev.event}</span>
+                    </td>
+                    <td className="px-3 py-2 text-center">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 cursor-pointer align-middle"
+                        aria-label={`${ev.label}: In-app`}
+                        checked={ev.inApp}
+                        disabled={save.isPending}
+                        onChange={(e) =>
+                          save.mutate({
+                            notifications: { [ev.event]: { inApp: e.target.checked, whatsapp: ev.whatsapp } },
+                          })
+                        }
+                      />
+                    </td>
+                    <td className="px-3 py-2 text-center">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 cursor-pointer align-middle"
+                        aria-label={`${ev.label}: WhatsApp`}
+                        checked={ev.whatsapp}
+                        disabled={save.isPending}
+                        onChange={(e) =>
+                          save.mutate({
+                            notifications: { [ev.event]: { inApp: ev.inApp, whatsapp: e.target.checked } },
+                          })
+                        }
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="space-y-4 border-t border-line pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-semibold">Outgoing WhatsApp driver</h3>
+              <p className="mt-0.5 max-w-prose text-ink-2">
+                OpenWA sends from the linked numbers above and still runs the two-way Desk. Meta Cloud API sends outgoing alerts through the official Graph API v20.0.
+              </p>
+            </div>
+            <SegmentedControl
+              size="sm"
+              ariaLabel="Outgoing WhatsApp driver"
+              value={whatsappDriver}
+              onChange={(next: WhatsAppDriverName) => save.mutate({ whatsappDriver: next })}
+              options={[
+                { value: 'openwa', label: 'OpenWA' },
+                { value: 'cloud_api', label: 'Meta Cloud API' },
+              ]}
+            />
+          </div>
+
+          <form
+            className="space-y-3 rounded-md border border-line bg-surface-2 p-3.5 sm:p-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate({
+                whatsappCloud: {
+                  phoneNumberId: shownPhoneId.trim(),
+                  accessToken: accessToken.trim(),
+                  businessAccountId: shownBusinessId.trim(),
+                },
+              });
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">Meta Cloud API credentials</span>
+              <span className={cn('text-xs', whatsappCloud.configured ? 'text-ok' : 'text-ink-2')}>
+                {whatsappCloud.configured ? 'Configured' : 'Not configured'}
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label htmlFor="cloud-phone-id" className="field-label">
+                  Phone Number ID
+                </label>
+                <input
+                  id="cloud-phone-id"
+                  className="field data"
+                  placeholder="123456789012345"
+                  pattern="\d{5,25}"
+                  title="5 to 25 digits from Meta App Dashboard"
+                  required
+                  value={shownPhoneId}
+                  onChange={(e) => setPhoneNumberId(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="cloud-token" className="field-label">
+                  Access token
+                </label>
+                <input
+                  id="cloud-token"
+                  type="password"
+                  autoComplete="off"
+                  className="field data"
+                  required={!whatsappCloud.tokenSaved || phoneMoved}
+                  placeholder={whatsappCloud.tokenSaved && !phoneMoved ? 'Leave empty to keep saved token' : 'EAAB…'}
+                  value={accessToken}
+                  onChange={(e) => setAccessToken(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="cloud-waba-id" className="field-label">
+                  Business Account ID (optional)
+                </label>
+                <input
+                  id="cloud-waba-id"
+                  className="field data"
+                  placeholder="987654321098765"
+                  pattern="\d{5,25}"
+                  title="5 to 25 digits"
+                  value={shownBusinessId}
+                  onChange={(e) => setBusinessAccountId(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" size="sm" variant="primary" disabled={save.isPending}>
+                {save.isPending && <Loader2 className="animate-spin" />}
+                Save Cloud API
+              </Button>
+              {whatsappCloud.configured && (
+                <Button type="button" size="sm" variant="ghost" disabled={save.isPending} onClick={() => setConfirmClear(true)}>
+                  Clear credentials
+                </Button>
+              )}
+            </div>
+          </form>
+        </div>
+
+        {save.isError && <Alert>{explain(save.error)}</Alert>}
+      </div>
+
+      <ConfirmDialog
+        tone="day"
+        open={confirmClear}
+        onOpenChange={setConfirmClear}
+        title="Remove Meta Cloud API credentials?"
+        body="The saved Phone Number ID and encrypted access token are deleted, and outgoing WhatsApp messages switch back to OpenWA."
+        confirmLabel="Clear credentials"
+        onConfirm={() => save.mutate({ whatsappCloud: { clear: true } })}
       />
     </details>
   );

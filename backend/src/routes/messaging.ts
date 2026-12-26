@@ -1,5 +1,5 @@
 import { Router, type Response } from 'express';
-import { requireAdmin, wrap } from '../middleware/admin.js';
+import { hasRole, requireAuthenticated, requireRole, requireStaff, wrap, type Caller } from '../middleware/admin.js';
 import { audit } from '../services/audit.js';
 import {
   NUMBER_ID_RE, NUMBER_NAME_RE, createNumber, gateway, cleanUrl, gatewayUrl, getNumber, listNumbers, numberQr, removeNumber, startNumber,
@@ -8,10 +8,10 @@ import {
   MAX_FACTS, chatMessages, clearChat, deskError, deskNumbers, isChatChange, listChats, reply as sendDeskReply, updateChat,
 } from '../services/desk.js';
 import { PROVIDERS, QUESTION_TYPES, activeAi, isProvider, listModels, savedAi, type AiTarget, type ModelByType, type ProviderId, type QuestionType } from '../services/ai.js';
+import { getPerson, listRosterStudents, rosterPve } from '../services/people.js';
 import { deletePost, inAudience, listPosts, openPost, postBody, readAudience, readPost, savePost, visiblePosts, type Reader } from '../services/posts.js';
-import { asAdmin, authCookie, verifyTicketIdentity } from '../services/proxmox.js';
-import { isOwner, saveSettings, settings } from '../services/settings.js';
-import { USERID_RE, isActive, listStudents, ownCohorts } from '../services/students.js';
+import { saveSettings, settings } from '../services/settings.js';
+import { USERID_RE, isActive, ownCohorts } from '../services/students.js';
 import {
   MAX_TEXT, PHONE_HELP, broadcastMessages, cancelBroadcast, createBroadcast, getContact, listBroadcasts, listContacts, normalizePhone,
   pausedNumbers, readySender, retryBroadcast, saveContacts, saveOwnContact, unpause,
@@ -24,17 +24,24 @@ const reply = (res: Response, status: number, message: string) => void res.statu
 /* ── Admin: /api/admin/messaging ─────────────────────────────────────── */
 
 export const adminMessagingRouter = Router();
-adminMessagingRouter.use(requireAdmin);
+adminMessagingRouter.use(requireStaff);
 
-const students = (res: Response) => listStudents(asAdmin({ ticket: res.locals.ticket, csrf: res.locals.csrf }));
+const students = (res: Response) => listRosterStudents(rosterPve(res.locals));
+const callerIsOwner = (res: Response) => hasRole(res.locals.caller as Caller, 'owner');
+
+const canPosts = requireRole('owner', 'trainer');
+const canContactsAndMessages = requireRole('owner', 'counsellor', 'trainer', 'accountant', 'placement');
+const canWaConfig = requireRole('owner', 'lab_admin');
+const canDeskWork = requireRole('owner', 'counsellor');
+const canDeskConfig = requireRole('owner');
 
 const POST_GONE = 'That post doesn’t exist any more.';
 
-adminMessagingRouter.get('/posts', wrap(async (_req, res) => {
+adminMessagingRouter.get('/posts', canPosts, wrap(async (_req, res) => {
   res.json(await listPosts());
 }));
 
-adminMessagingRouter.get('/posts/:id', wrap(async (req, res) => {
+adminMessagingRouter.get('/posts/:id', canPosts, wrap(async (req, res) => {
   const id = rowId(req.params.id);
   const body = id === null ? null : await postBody(id);
   if (body === null) return reply(res, 404, POST_GONE);
@@ -55,10 +62,10 @@ const putPost = wrap(async (req, res) => {
   });
   res.status(id === null ? 201 : 200).json({ id: saved });
 });
-adminMessagingRouter.post('/posts', putPost);
-adminMessagingRouter.put('/posts/:id', putPost);
+adminMessagingRouter.post('/posts', canPosts, putPost);
+adminMessagingRouter.put('/posts/:id', canPosts, putPost);
 
-adminMessagingRouter.delete('/posts/:id', wrap(async (req, res) => {
+adminMessagingRouter.delete('/posts/:id', canPosts, wrap(async (req, res) => {
   const id = rowId(req.params.id);
   const title = id === null ? null : await deletePost(id);
   if (title === null) return reply(res, 404, POST_GONE);
@@ -67,11 +74,11 @@ adminMessagingRouter.delete('/posts/:id', wrap(async (req, res) => {
 }));
 
 /** Students' WhatsApp numbers, by userid. */
-adminMessagingRouter.get('/contacts', wrap(async (_req, res) => {
+adminMessagingRouter.get('/contacts', canContactsAndMessages, wrap(async (_req, res) => {
   res.json(await listContacts());
 }));
 
-adminMessagingRouter.put('/contacts/:userid', wrap(async (req, res) => {
+adminMessagingRouter.put('/contacts/:userid', canContactsAndMessages, wrap(async (req, res) => {
   const { userid } = req.params;
   if (!USERID_RE.test(userid) || !(await students(res)).some((s) => s.userid === userid)) return reply(res, 404, `${userid} isn’t a student here.`);
   const phone = normalizePhone(req.body?.phone);
@@ -87,19 +94,20 @@ const useOf = (id: string) => {
   return { on: !u?.off, desk: Boolean(u?.deskSince), ai: Boolean(u?.ai), auto: Boolean(u?.autoSince) };
 };
 
-/** Gateway and linked numbers. A gateway that is down is a state to show, not a failed request. */
+/** Gateway and linked numbers. Readable by staff so message composers can pick a sender; gateway URL only shown to owner/lab_admin. */
 adminMessagingRouter.get('/whatsapp', wrap(async (_req, res) => {
-  const { openwaUrl } = settings();
-  if (!gateway()) return void res.json({ configured: false, url: openwaUrl, numbers: [], paused: {} });
+  const showUrl = hasRole(res.locals.caller as Caller, 'owner', 'lab_admin');
+  const url = showUrl ? settings().openwaUrl : '';
+  if (!gateway()) return void res.json({ configured: false, url, numbers: [], paused: {} });
   try {
-    res.json({ configured: true, url: openwaUrl, numbers: (await listNumbers()).map((n) => ({ ...n, ...useOf(n.id) })), paused: pausedNumbers() });
+    res.json({ configured: true, url, numbers: (await listNumbers()).map((n) => ({ ...n, ...useOf(n.id) })), paused: pausedNumbers() });
   } catch (e) {
-    res.json({ configured: true, url: openwaUrl, numbers: [], paused: {}, error: (e as Error).message });
+    res.json({ configured: true, url, numbers: [], paused: {}, error: (e as Error).message });
   }
 }));
 
 /** Save the gateway once it answers. An empty key keeps the current one; an empty address turns WhatsApp off. */
-adminMessagingRouter.put('/whatsapp', wrap(async (req, res) => {
+adminMessagingRouter.put('/whatsapp', canWaConfig, wrap(async (req, res) => {
   const { url, apiKey } = req.body ?? {};
   if (url === '') {
     await saveSettings({ openwaUrl: '', openwaKeyEnc: '' });
@@ -119,7 +127,7 @@ adminMessagingRouter.put('/whatsapp', wrap(async (req, res) => {
   res.status(204).end();
 }));
 
-adminMessagingRouter.post('/whatsapp/numbers', wrap(async (req, res) => {
+adminMessagingRouter.post('/whatsapp/numbers', canWaConfig, wrap(async (req, res) => {
   const name = String(req.body?.name ?? '').trim();
   if (!NUMBER_NAME_RE.test(name)) return reply(res, 400, 'Name it with 3–50 letters, digits and hyphens, for example rhcsa-desk.');
   const n = await createNumber(name);
@@ -133,19 +141,19 @@ adminMessagingRouter.param('number', (_req, res, next, id) => {
 });
 
 /** One number while it is being linked: its state, and the QR code when there is one to scan. */
-adminMessagingRouter.get('/whatsapp/numbers/:number', wrap(async (req, res) => {
+adminMessagingRouter.get('/whatsapp/numbers/:number', canWaConfig, wrap(async (req, res) => {
   const n = await getNumber(req.params.number);
   const qr = n.status === 'qr_ready' ? await numberQr(n.id).catch(() => null) : null; // the code may just have been scanned
   if (n.status === 'ready') unpause(n.id);
   res.set('Cache-Control', 'no-store').json({ ...n, qr });
 }));
 
-adminMessagingRouter.post('/whatsapp/numbers/:number/start', wrap(async (req, res) => {
+adminMessagingRouter.post('/whatsapp/numbers/:number/start', canWaConfig, wrap(async (req, res) => {
   res.json(await startNumber(req.params.number));
 }));
 
 /** What this app does with a number: { on, desk, ai, auto }, each optional. The WhatsApp link itself stays as it is. */
-adminMessagingRouter.patch('/whatsapp/numbers/:number', wrap(async (req, res) => {
+adminMessagingRouter.patch('/whatsapp/numbers/:number', canWaConfig, wrap(async (req, res) => {
   const given = Object.entries(req.body ?? {});
   if (!given.length || given.some(([k, v]) => !['on', 'desk', 'ai', 'auto'].includes(k) || typeof v !== 'boolean')) return reply(res, 400, 'Unknown change.');
   const n = await getNumber(req.params.number);
@@ -161,7 +169,7 @@ adminMessagingRouter.patch('/whatsapp/numbers/:number', wrap(async (req, res) =>
   res.status(204).end();
 }));
 
-adminMessagingRouter.delete('/whatsapp/numbers/:number', wrap(async (req, res) => {
+adminMessagingRouter.delete('/whatsapp/numbers/:number', canWaConfig, wrap(async (req, res) => {
   const n = await getNumber(req.params.number);
   await removeNumber(n.id);
   const { [n.id]: _gone, ...rest } = settings().waNumbers;
@@ -170,17 +178,17 @@ adminMessagingRouter.delete('/whatsapp/numbers/:number', wrap(async (req, res) =
   res.status(204).end();
 }));
 
-adminMessagingRouter.get('/whatsapp/messages', wrap(async (_req, res) => {
-  res.json(await listBroadcasts(isOwner(res.locals.admin)));
+adminMessagingRouter.get('/whatsapp/messages', canContactsAndMessages, wrap(async (_req, res) => {
+  res.json(await listBroadcasts(callerIsOwner(res)));
 }));
 
-adminMessagingRouter.get('/whatsapp/messages/:id', wrap(async (req, res) => {
+adminMessagingRouter.get('/whatsapp/messages/:id', canContactsAndMessages, wrap(async (req, res) => {
   const id = rowId(req.params.id);
-  res.json(id === null ? [] : await broadcastMessages(id, isOwner(res.locals.admin)));
+  res.json(id === null ? [] : await broadcastMessages(id, callerIsOwner(res)));
 }));
 
 /** Queue one text for everyone in the audience who has a number and hasn't stopped messages. */
-adminMessagingRouter.post('/whatsapp/messages', wrap(async (req, res) => {
+adminMessagingRouter.post('/whatsapp/messages', canContactsAndMessages, wrap(async (req, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   const audience = readAudience(req.body);
   if (!text || text.length > MAX_TEXT) return reply(res, 400, `Write a message of up to ${MAX_TEXT} characters.`);
@@ -200,14 +208,14 @@ adminMessagingRouter.post('/whatsapp/messages', wrap(async (req, res) => {
   res.status(202).json({ id, queued: to.length });
 }));
 
-adminMessagingRouter.post('/whatsapp/messages/:id/cancel', wrap(async (req, res) => {
+adminMessagingRouter.post('/whatsapp/messages/:id/cancel', canContactsAndMessages, wrap(async (req, res) => {
   const id = rowId(req.params.id);
-  const n = id === null ? 0 : await cancelBroadcast(id, isOwner(res.locals.admin));
+  const n = id === null ? 0 : await cancelBroadcast(id, callerIsOwner(res));
   if (n) await audit(res.locals.admin, 'whatsapp.cancel', null, { messageId: id, students: n });
   res.json({ cancelled: n });
 }));
 
-adminMessagingRouter.post('/whatsapp/messages/:id/retry', wrap(async (req, res) => {
+adminMessagingRouter.post('/whatsapp/messages/:id/retry', canContactsAndMessages, wrap(async (req, res) => {
   const id = rowId(req.params.id);
   const n = id === null ? 0 : await retryBroadcast(id);
   if (!n) return reply(res, 409, 'None of the failed students has a number to try again. Fix the numbers under Students first.');
@@ -217,7 +225,7 @@ adminMessagingRouter.post('/whatsapp/messages/:id/retry', wrap(async (req, res) 
 
 /* ── Enquiry desk ── */
 
-adminMessagingRouter.get('/desk', wrap(async (_req, res) => {
+adminMessagingRouter.get('/desk', canDeskWork, wrap(async (_req, res) => {
   const { deskFacts, study, aiProvider, ai } = settings();
   const providers = (Object.keys(PROVIDERS) as ProviderId[]).map((id) => {
     const { model, url } = savedAi(id);
@@ -227,7 +235,7 @@ adminMessagingRouter.get('/desk', wrap(async (_req, res) => {
   res.json({ study, questionTypes, on: deskNumbers().length > 0, facts: deskFacts, aiReady: activeAi() !== null, provider: aiProvider, providers, error: deskError(), chats: await listChats() });
 }));
 
-adminMessagingRouter.put('/desk', wrap(async (req, res) => {
+adminMessagingRouter.put('/desk', canDeskConfig, wrap(async (req, res) => {
   const facts = req.body?.facts;
   if (typeof facts !== 'string') return reply(res, 400, 'Write the class details.');
   if (facts.length > MAX_FACTS) return reply(res, 400, `Keep the class details under ${MAX_FACTS.toLocaleString('en')} characters.`);
@@ -237,7 +245,7 @@ adminMessagingRouter.put('/desk', wrap(async (req, res) => {
 }));
 
 /** Whether the AI may answer students' questions about the course subject, and within which rules. */
-adminMessagingRouter.put('/desk/study', wrap(async (req, res) => {
+adminMessagingRouter.put('/desk/study', canDeskConfig, wrap(async (req, res) => {
   const { mode, rules } = req.body ?? {};
   if (!['off', 'draft', 'auto'].includes(mode) || typeof rules !== 'string') return reply(res, 400, 'Pick how course questions are answered.');
   if (rules.length > MAX_FACTS) return reply(res, 400, `Keep the rules under ${MAX_FACTS.toLocaleString('en')} characters.`);
@@ -262,14 +270,14 @@ export function aiTarget(body: any): AiTarget | string {
   return { provider: body.provider, url, key, model: typeof body.model === 'string' ? body.model.trim() : '' };
 }
 
-adminMessagingRouter.post('/desk/ai/models', wrap(async (req, res) => {
+adminMessagingRouter.post('/desk/ai/models', canDeskConfig, wrap(async (req, res) => {
   const t = aiTarget(req.body);
   if (typeof t === 'string') return reply(res, 400, t);
   res.json(await listModels(t));
 }));
 
 /** Save a provider with its default model and use it for drafts. Each provider keeps its own key and model. */
-adminMessagingRouter.put('/desk/ai', wrap(async (req, res) => {
+adminMessagingRouter.put('/desk/ai', canDeskConfig, wrap(async (req, res) => {
   const t = aiTarget(req.body);
   if (typeof t === 'string') return reply(res, 400, t);
   if (!t.model || t.model.length > 200) return reply(res, 400, 'Pick a model.');
@@ -287,7 +295,7 @@ adminMessagingRouter.put('/desk/ai', wrap(async (req, res) => {
 }));
 
 /** Forget a provider's key, model and address. */
-adminMessagingRouter.delete('/desk/ai/:provider', wrap(async (req, res) => {
+adminMessagingRouter.delete('/desk/ai/:provider', canDeskConfig, wrap(async (req, res) => {
   const { provider } = req.params;
   if (!isProvider(provider)) return reply(res, 404, 'No such AI provider.');
   const { [provider]: _gone, ...rest } = settings().ai;
@@ -298,13 +306,13 @@ adminMessagingRouter.delete('/desk/ai/:provider', wrap(async (req, res) => {
 
 const CHAT_GONE = 'That chat isn’t on the desk any more.';
 
-adminMessagingRouter.get('/desk/chats/:id', wrap(async (req, res) => {
+adminMessagingRouter.get('/desk/chats/:id', canDeskWork, wrap(async (req, res) => {
   const id = rowId(req.params.id);
   res.json(id === null ? [] : await chatMessages(id));
 }));
 
-/** An admin pressed Send. */
-adminMessagingRouter.post('/desk/chats/:id/reply', wrap(async (req, res) => {
+/** An admin or counsellor pressed Send. */
+adminMessagingRouter.post('/desk/chats/:id/reply', canDeskWork, wrap(async (req, res) => {
   const id = rowId(req.params.id);
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   if (id === null) return reply(res, 404, CHAT_GONE);
@@ -315,7 +323,7 @@ adminMessagingRouter.post('/desk/chats/:id/reply', wrap(async (req, res) => {
   res.status(204).end();
 }));
 
-adminMessagingRouter.patch('/desk/chats/:id', wrap(async (req, res) => {
+adminMessagingRouter.patch('/desk/chats/:id', canDeskWork, wrap(async (req, res) => {
   const id = rowId(req.params.id);
   const change = req.body?.change;
   if (!isChatChange(change)) return reply(res, 400, 'Unknown change.');
@@ -324,7 +332,7 @@ adminMessagingRouter.patch('/desk/chats/:id', wrap(async (req, res) => {
   res.status(204).end();
 }));
 
-adminMessagingRouter.delete('/desk/chats/:id', wrap(async (req, res) => {
+adminMessagingRouter.delete('/desk/chats/:id', canDeskConfig, wrap(async (req, res) => {
   const id = rowId(req.params.id);
   if (id === null || !(await clearChat(id))) return reply(res, 404, CHAT_GONE);
   await audit(res.locals.admin, 'desk.delete', null, { chatId: id });
@@ -334,40 +342,41 @@ adminMessagingRouter.delete('/desk/chats/:id', wrap(async (req, res) => {
 /* ── Everyone signed in: /api/updates ────────────────────────────────── */
 
 export const updatesRouter = Router();
-
-updatesRouter.use(wrap(async (req, res, next) => {
-  const ticket = authCookie(req.headers.cookie);
-  const caller = ticket ? await verifyTicketIdentity(ticket) : null;
-  if (!ticket || !caller) return reply(res, 401, 'Your session has ended. Sign in again.');
-  res.locals.caller = caller;
-  res.locals.ticket = ticket;
-  next();
-}));
+updatesRouter.use(requireAuthenticated);
 
 const reader = async (res: Response): Promise<Reader> => {
-  const { username, isAdmin } = res.locals.caller;
-  return { userid: username, cohorts: isAdmin ? null : await ownCohorts(res.locals.ticket, username) };
+  const caller = res.locals.caller as Caller;
+  if (!caller.isStudent) return { userid: caller.actor, cohorts: null };
+  let cohorts: string[] = [];
+  if (caller.pveTicket) {
+    cohorts = await ownCohorts(caller.pveTicket, caller.actor).catch(() => []);
+  }
+  if (!cohorts.length) {
+    const person = await getPerson(caller.actor);
+    if (person?.cohort) cohorts = [person.cohort];
+  }
+  return { userid: caller.actor, cohorts };
 };
 
 updatesRouter.get('/', wrap(async (_req, res) => {
   res.json(await visiblePosts(await reader(res)));
 }));
 
-/** A student's own WhatsApp choice. `enabled` is false while the school has no gateway, and for admins. */
+/** A student's own WhatsApp choice. `enabled` is false while the school has no gateway, and for staff/admins. */
 updatesRouter.get('/whatsapp', wrap(async (_req, res) => {
-  const { username, isAdmin } = res.locals.caller;
-  res.json({ enabled: !isAdmin && USERID_RE.test(username) && gateway() !== null, ...(await getContact(username)) });
+  const caller = res.locals.caller as Caller;
+  res.json({ enabled: caller.isStudent && USERID_RE.test(caller.actor) && gateway() !== null, ...(await getContact(caller.actor)) });
 }));
 
 updatesRouter.put('/whatsapp', wrap(async (req, res) => {
-  const { username, isAdmin } = res.locals.caller;
-  if (isAdmin || !USERID_RE.test(username)) return reply(res, 403, 'Only student accounts have a WhatsApp number here.');
+  const caller = res.locals.caller as Caller;
+  if (!caller.isStudent || !USERID_RE.test(caller.actor)) return reply(res, 403, 'Only student accounts have a WhatsApp number here.');
   if (req.body?.stop === true) {
-    await saveOwnContact(username, null);
+    await saveOwnContact(caller.actor, null);
   } else {
     const phone = normalizePhone(req.body?.phone);
     if (!phone) return reply(res, 400, `Your number ${PHONE_HELP}.`);
-    await saveOwnContact(username, phone);
+    await saveOwnContact(caller.actor, phone);
   }
   res.status(204).end();
 }));

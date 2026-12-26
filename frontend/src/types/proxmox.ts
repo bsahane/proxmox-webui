@@ -13,6 +13,68 @@ export interface Ticket {
   username: string;
 }
 
+export const STAFF_ROLES = ['owner', 'counsellor', 'trainer', 'accountant', 'placement', 'lab_admin'] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
+
+export interface AuthenticatedSessionView {
+  authenticated: true;
+  username: string;
+  displayName: string;
+  roles: StaffRole[];
+  isStudent: boolean;
+  hasPveAdmin: boolean;
+  ownerClaimed: boolean;
+  csrfToken: string;
+}
+
+export type SessionView =
+  | AuthenticatedSessionView
+  | {
+      authenticated: false;
+      ownerClaimed: boolean;
+      username?: undefined;
+      displayName?: undefined;
+      roles?: undefined;
+      isStudent?: undefined;
+      hasPveAdmin?: undefined;
+      csrfToken?: undefined;
+    };
+
+export interface StaffUser {
+  id: number;
+  username: string;
+  actor: string;
+  display_name: string;
+  phone: string | null;
+  roles: StaffRole[];
+  enabled: boolean;
+  has_password: boolean;
+  has_totp: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StaffUserInput {
+  username?: string;
+  displayName: string;
+  phone?: string | null;
+  roles: StaffRole[];
+  password?: string;
+  enabled?: boolean;
+  totp?: boolean;
+}
+
+export interface WalkInStudentInput {
+  username: string;
+  firstname?: string;
+  lastname?: string;
+  email?: string;
+  phone?: string;
+  cohort: string;
+  expire?: number;
+}
+
 /** One guest machine across any registered Proxmox server. */
 export interface Machine {
   id: string; // "<nodeSlug>/<type>/<vmid>"
@@ -162,10 +224,12 @@ export interface Student {
   firstname: string;
   lastname: string;
   email: string;
+  phone?: string | null;
   enabled: boolean;
   expire: number; // epoch seconds, 0 = never
   cohort: string;
   groups: string[];
+  has_pve_account?: boolean;
   points?: StudentPointsSummary;
 }
 
@@ -708,6 +772,59 @@ export interface WhatsAppRecipient {
   /** This student's own text, when it differs from the message. */
   body: string | null;
   done_at: string | null;
+}
+
+/* ── Notification hub & pluggable WhatsApp driver ─────────────────────── */
+
+export type WhatsAppDriverName = 'openwa' | 'cloud_api';
+
+export interface NotificationItem {
+  id: number;
+  event: string;
+  title: string;
+  body: string;
+  link: string | null;
+  created_at: string;
+  read_at: string | null;
+  read: boolean;
+}
+
+export interface MyNotificationsResponse {
+  items: NotificationItem[];
+  unread: number;
+}
+
+export interface NotificationEventRule {
+  event: string;
+  label: string;
+  inApp: boolean;
+  whatsapp: boolean;
+  defaultInApp: boolean;
+  defaultWhatsapp: boolean;
+}
+
+export interface WhatsAppCloudStatus {
+  configured: boolean;
+  phoneNumberId: string;
+  businessAccountId: string;
+  tokenSaved: boolean;
+}
+
+export interface NotificationSettings {
+  events: NotificationEventRule[];
+  whatsappDriver: WhatsAppDriverName;
+  whatsappCloud: WhatsAppCloudStatus;
+}
+
+export interface NotificationSettingsPatch {
+  notifications?: Record<string, { inApp?: boolean; whatsapp?: boolean }>;
+  whatsappDriver?: WhatsAppDriverName;
+  whatsappCloud?: {
+    phoneNumberId?: string;
+    accessToken?: string;
+    businessAccountId?: string;
+    clear?: boolean;
+  };
 }
 
 /* Courses and fees (owner only). Amounts are whole rupees, dates YYYY-MM-DD. */

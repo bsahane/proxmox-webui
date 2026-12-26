@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { CsrfError, resolveCaller } from '../middleware/admin.js';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
-import { authCookie, NODE_RE } from '../services/proxmox.js';
+import { NODE_RE } from '../services/proxmox.js';
 import { listNodes, nodeDecryptedToken } from '../services/nodes.js';
 import { authorizeGuestAccess, studentFleetView } from '../services/studentAccess.js';
 import { getStudentPoints } from '../services/points.js';
@@ -12,8 +13,8 @@ export const autoStopRouter = Router();
 const MAX_MINUTES = 24 * 60;
 
 // Express 4 does not forward rejected promises to the error handler on its own.
-type Handler = (req: Request, res: Response) => Promise<void>;
-const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
+type Handler = (req: Request, res: Response, next: NextFunction) => Promise<void>;
+const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res, next).catch(next);
 
 async function autoStopEnabled(): Promise<boolean> {
   if (settings().apiToken) return true;
@@ -22,15 +23,29 @@ async function autoStopEnabled(): Promise<boolean> {
 }
 
 // Every route needs a Proxmox login; per-VM rights are checked via Exam Lab ownership or Primary Proxmox ACL.
-autoStopRouter.use((req: Request, res: Response, next: NextFunction) => {
-  const ticket = authCookie(req.headers.cookie);
-  if (!ticket) {
-    res.status(401).json({ message: 'Sign in to Proxmox first.' });
-    return;
+autoStopRouter.use(wrap(async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ message: 'Sign in to Proxmox first.' });
+      return;
+    }
+    if (!caller.pveTicket) {
+      res.status(403).json({ message: 'This account does not have Proxmox lab access.' });
+      return;
+    }
+    res.locals.caller = caller;
+    res.locals.ticket = caller.pveTicket;
+    res.locals.csrf = caller.pveCsrf ?? '';
+    next();
+  } catch (e) {
+    if (e instanceof CsrfError) {
+      res.status(403).json({ message: e.message });
+      return;
+    }
+    throw e;
   }
-  res.locals.ticket = ticket;
-  next();
-});
+}));
 
 // Pending schedules for the caller's visible VMs across all registered nodes.
 autoStopRouter.get('/schedules', wrap(async (req: Request, res: Response) => {

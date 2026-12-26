@@ -97,10 +97,11 @@ export const hm = (minutes: number) => formatClock(minutes * 60).slice(0, -3);
 /** This account's saved attempts, newest first. Polls fast while an exam is being auto-graded. */
 export function useMyExams() {
   const username = useAuthStore((s) => s.username);
+  const canUseLab = useAuthStore((s) => s.isStudent || s.hasPveAdmin);
   return useQuery({
     queryKey: ['exams', username],
     queryFn: () => proxmoxApi.exams(),
-    enabled: username !== null,
+    enabled: username !== null && canUseLab,
     refetchInterval: (q) =>
       q.state.data?.some((a) => a.grade_state === 'queued' || a.grade_state === 'running') ? 4000 : false,
   });

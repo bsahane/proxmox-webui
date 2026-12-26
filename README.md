@@ -204,13 +204,13 @@ Checks: `npm run type-check`, `npm run lint` and `npm run build` in `frontend/`;
 
 ## Security notes
 
-- The app adds no permissions of its own. Students see and act on exactly what their Proxmox ACLs allow.
+- **Proxmox remains the authority over VMs and cluster infrastructure**, while institute business workspaces use app-managed staff roles (`owner`, `counsellor`, `trainer`, `accountant`, `placement`, `lab_admin`) managed under **Admin → Staff & roles** (`/admin/staff`). Lab/node/blueprint/template mutations always require a live Proxmox administrator session (`Sys.Modify` on `/`).
+- **HttpOnly app sessions, CSRF & CSP:** sign-in (`POST /api/auth/login`) issues an opaque `HttpOnly; SameSite=Strict` cookie (`el_session`) and keeps any Proxmox ticket encrypted server-side in PostgreSQL (`app_sessions`), auto-renewing it every 15 minutes. No Proxmox ticket or `PVEAuthCookie` is exposed to browser JavaScript. Every mutating `/api/*` request requires `X-CSRF-Token`, and SPA/API responses enforce `Content-Security-Policy` (`script-src 'self'`).
 - Settings changes require `Sys.Modify` on `/`, checked against Proxmox with the caller's ticket. Before the first setup, anyone who can reach the app can run setup, but only with an admin login on the server they name. Set `PROXMOX_HOST` in `.env` if the app is reachable by others before you finish setup.
 - The auto-stop token is stored in PostgreSQL in plain text, as it was in `.env`.
 - Auto-stop endpoints check `VM.PowerMgmt` (write) or `VM.Audit` (read) against Proxmox for the caller's ticket. Node names are validated before they reach a URL.
-- The OpenWA key stays on the server and is stored encrypted. OpenWA publishes no port. Changes to students' numbers are in the audit log, without the number itself.
+- The OpenWA key and optional Meta WhatsApp Cloud API token stay on the server and are stored encrypted. OpenWA publishes no port. Changes to students' numbers are in the audit log, without the number itself.
 - No CORS: everything is same-origin through nginx. Rate limiting is per client IP (`trust proxy` is set for nginx).
-- The Proxmox ticket lives in `localStorage` and a JS-readable cookie, as the Proxmox UI itself does. See the roadmap item on HttpOnly sessions.
 - nginx talks to Proxmox with `proxy_ssl_verify off` (Proxmox ships a self-signed certificate). Pin the Proxmox CA if it sits on an untrusted network.
 
 ---
@@ -226,6 +226,6 @@ Ordered by how much closer each one gets you to the real Red Hat environment. It
 5. **Server-side exam sessions.** Keep the timer in the backend, optionally rebuild every machine from `initial` when an exam starts, and lock power actions when time is up.
 6. **Auto-destroy (like ROL).** *Done (Phase 5):* labs take an end date (machines stop, deletion offered after a grace week) and an "Idle for 14+ days" filter finds labs to reclaim.
 7. **Console extras.** Send Ctrl+Alt+Del, a keyboard-layout picker, and a "type this text" helper for long commands.
-8. **HttpOnly sessions.** Have the backend proxy `/access/ticket` and keep the ticket in an HttpOnly, SameSite=Strict cookie.
+8. **HttpOnly sessions & staff roles.** *Done (Phase 10 / Improvement Plan Phase 1):* `/api/auth/login` keeps Proxmox tickets encrypted server-side behind an `HttpOnly; SameSite=Strict` `el_session` cookie + CSRF token + strict CSP, and supports non-Proxmox institute staff roles.
 9. **Audit log.** *Admin actions done (Phase 5, Admin → Audit).* Still open: student power actions and rebuilds, which go straight to Proxmox (its task log has them).
 10. **Tests.** Unit tests for the auto-stop permission check, and a Playwright run of sign-in → start → console → exam against a mocked Proxmox API.

@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import axios, { isAxiosError } from 'axios';
 import { decryptSecret } from '../utils/crypto.js';
-import { settings } from './settings.js';
+import { settings, type WhatsAppDriverName } from './settings.js';
 
 /**
  * Client for a self-hosted OpenWA gateway (github.com/rmyndharis/OpenWA). One WhatsApp number = one OpenWA session.
@@ -183,4 +184,112 @@ export async function sendText(numberId: string, to: string, text: string, key: 
     if (timedOut(e)) return SLOW;
     return isAxiosError(e) ? sendOutcome(e.response?.status, e.response?.data) : sendOutcome(undefined);
   }
+}
+
+/* ── Pluggable WhatsApp Drivers (OpenWA & Meta Cloud API v20.0) ──────── */
+
+export interface WhatsAppDriver {
+  readonly name: WhatsAppDriverName;
+  configured(): boolean;
+  sendText(fromNumberId: string, toPhone: string, text: string): Promise<void>;
+  /** Rich outbox delivery outcome so temporary rate-limits or network drops wait instead of failing. */
+  deliver(fromNumberId: string, toPhone: string, text: string, key: string): Promise<SendResult>;
+}
+
+export interface CloudApiCredentials {
+  phoneNumberId: string;
+  accessToken: string;
+}
+
+export const CLOUD_PHONE_ID_RE = /^\d{5,25}$/;
+
+/** Decrypted Meta Cloud API credentials, or null when unconfigured. */
+export function whatsappCloudConfig(): CloudApiCredentials | null {
+  const { phoneNumberId, accessTokenEnc } = settings().whatsappCloud;
+  if (!CLOUD_PHONE_ID_RE.test(phoneNumberId) || !accessTokenEnc) return null;
+  const accessToken = decryptSecret(accessTokenEnc);
+  return accessToken ? { phoneNumberId, accessToken } : null;
+}
+
+export const openwaDriver: WhatsAppDriver = {
+  name: 'openwa',
+  configured: () => gateway() !== null,
+  async sendText(fromNumberId: string, toPhone: string, text: string): Promise<void> {
+    const r = await sendText(fromNumberId, toPhone, text, randomUUID());
+    if (r.kind !== 'sent') {
+      throw new Error(r.kind === 'wait' ? r.reason : r.error);
+    }
+  },
+  deliver: (fromNumberId: string, toPhone: string, text: string, key: string) => sendText(fromNumberId, toPhone, text, key),
+};
+
+const GRAPH_BASE_URL = 'https://graph.facebook.com/v20.0';
+
+function cloudSendOutcome(status: number | undefined, data?: any): SendResult {
+  if (status === undefined) return { kind: 'wait', seconds: 60, reason: 'Meta Cloud API isn’t answering' };
+  if (status >= 200 && status < 300) {
+    const id = data?.messages?.[0]?.id;
+    return { kind: 'sent', messageId: id ? String(id) : undefined };
+  }
+  const why = typeof data?.error?.message === 'string' ? data.error.message.slice(0, 300) : '';
+  if (status === 429) return { kind: 'wait', seconds: 60, reason: why || 'Meta Cloud API rate limit reached' };
+  if (status === 401 || status === 403) return { kind: 'wait', seconds: 300, reason: why || 'Meta Cloud API refused the access token' };
+  if (status >= 500) return { kind: 'wait', seconds: 60, reason: why || `Meta Cloud API error (${status})` };
+  return { kind: 'failed', error: why || `Meta Cloud API refused the message (${status})` };
+}
+
+// ponytail: Meta Cloud API delivers free-form `type: "text"` messages only within an active 24h customer-service window;
+// business-initiated alerts outside a 24h session require pre-approved `type: "template"` messages per event.
+export function createCloudApiDriver(
+  postJson: (url: string, body: object, token: string) => Promise<{ status: number; data: any }> = async (url, body, token) => {
+    const res = await axios.post(url, body, {
+      timeout: 25_000,
+      maxRedirects: 0,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    });
+    return { status: res.status, data: res.data };
+  },
+): WhatsAppDriver {
+  const deliver = async (fromNumberId: string, toPhone: string, text: string, _key: string): Promise<SendResult> => {
+    const cfg = whatsappCloudConfig();
+    if (!cfg) return { kind: 'wait', seconds: 60, reason: 'WhatsApp Cloud API isn’t set up' };
+    const phoneId = CLOUD_PHONE_ID_RE.test(fromNumberId) ? fromNumberId : cfg.phoneNumberId;
+    const to = toPhone.replace(/@.*$/, '').replace(/\D/g, '');
+    if (!/^[1-9]\d{7,14}$/.test(to)) return { kind: 'failed', error: 'Recipient phone number isn’t valid.' };
+    try {
+      const r = await postJson(
+        `${GRAPH_BASE_URL}/${encodeURIComponent(phoneId)}/messages`,
+        {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to,
+          type: 'text',
+          text: { preview_url: false, body: text },
+        },
+        cfg.accessToken,
+      );
+      return cloudSendOutcome(r.status, r.data);
+    } catch (e) {
+      if (timedOut(e)) return { kind: 'wait', seconds: 15, reason: 'Meta Cloud API timed out. Trying again shortly.' };
+      return isAxiosError(e) ? cloudSendOutcome(e.response?.status, e.response?.data) : cloudSendOutcome(undefined);
+    }
+  };
+
+  return {
+    name: 'cloud_api',
+    configured: () => whatsappCloudConfig() !== null,
+    async sendText(fromNumberId: string, toPhone: string, text: string): Promise<void> {
+      const r = await deliver(fromNumberId, toPhone, text, '');
+      if (r.kind !== 'sent') {
+        throw new Error(r.kind === 'wait' ? r.reason : r.error);
+      }
+    },
+    deliver,
+  };
+}
+
+export const cloudApiDriver: WhatsAppDriver = createCloudApiDriver();
+
+export function activeWhatsAppDriver(): WhatsAppDriver {
+  return settings().whatsappDriver === 'cloud_api' ? cloudApiDriver : openwaDriver;
 }

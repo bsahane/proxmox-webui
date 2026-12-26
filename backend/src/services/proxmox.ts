@@ -133,6 +133,144 @@ export async function renewSession(s: AdminSession): Promise<AdminSession> {
   return { username: s.username, ticket: t.ticket, csrf: t.CSRFPreventionToken, renewedAt: Date.now() };
 }
 
+export type PveLoginOutcome =
+  | { kind: 'ok'; username: string; ticket: string; csrf: string }
+  | { kind: 'totp_required' }
+  | { kind: 'error'; status: number; code?: string; message: string };
+
+/**
+ * Authenticate a user against Proxmox `/access/ticket`, including 2-step `PVE:!tfa!` TOTP challenges.
+ * Returns `totp_required` when a second-factor challenge is issued and `otp` was not supplied yet.
+ */
+export async function authenticateProxmox(userid: string, password: string, otp?: string): Promise<PveLoginOutcome> {
+  if (!settings().host) {
+    return { kind: 'error', status: 503, message: 'No Proxmox server is configured yet.' };
+  }
+  const api = pve();
+  let step1: { ticket?: string; CSRFPreventionToken?: string; username?: string };
+  try {
+    step1 = (await api.post('access/ticket', new URLSearchParams({ username: userid, password }))).data?.data ?? {};
+  } catch (err) {
+    const e = err as AxiosError;
+    if (!e.response) return { kind: 'error', status: 502, message: 'Cannot reach the Proxmox server right now.' };
+    if (e.response.status === 401 || e.response.status === 403) {
+      return { kind: 'error', status: 401, message: 'Invalid username or password.' };
+    }
+    return { kind: 'error', status: 502, message: pveError(e) };
+  }
+
+  const rawTicket = String(step1.ticket ?? '');
+  if (!rawTicket) {
+    return { kind: 'error', status: 401, message: 'Invalid username or password.' };
+  }
+
+  if (rawTicket.startsWith('PVE:!tfa!')) {
+    const cleanOtp = String(otp ?? '').trim().replace(/\s+/g, '');
+    if (!cleanOtp) return { kind: 'totp_required' };
+    if (!/^\d{6,8}$/.test(cleanOtp)) {
+      return { kind: 'error', status: 401, code: 'TOTP_INVALID', message: 'Enter a valid 6-digit authenticator code.' };
+    }
+    try {
+      const step2 = (
+        await api.post(
+          'access/ticket',
+          new URLSearchParams({
+            username: step1.username || userid,
+            'tfa-challenge': rawTicket,
+            password: `totp:${cleanOtp}`,
+          }),
+        )
+      ).data?.data ?? {};
+      const finalTicket = String(step2.ticket ?? '');
+      if (!finalTicket || finalTicket.startsWith('PVE:!tfa!')) {
+        return { kind: 'error', status: 401, code: 'TOTP_INVALID', message: 'Invalid 6-digit authenticator code.' };
+      }
+      return {
+        kind: 'ok',
+        username: String(step2.username || step1.username || userid),
+        ticket: finalTicket,
+        csrf: String(step2.CSRFPreventionToken ?? ''),
+      };
+    } catch (err) {
+      const e = err as AxiosError;
+      if (!e.response) return { kind: 'error', status: 502, message: 'Cannot reach the Proxmox server right now.' };
+      return { kind: 'error', status: 401, code: 'TOTP_INVALID', message: 'Invalid 6-digit authenticator code.' };
+    }
+  }
+
+  return {
+    kind: 'ok',
+    username: String(step1.username || userid),
+    ticket: rawTicket,
+    csrf: String(step1.CSRFPreventionToken ?? ''),
+  };
+}
+
+export interface PveRealm {
+  realm: string;
+  type: string;
+  comment?: string;
+  default?: number;
+  tfa?: string;
+}
+
+export const FALLBACK_REALMS: PveRealm[] = [{ realm: 'pve', type: 'pve', comment: 'Lab account' }];
+
+/** Read Proxmox authentication domains from the backend so browsers never call `/api2/json/access/domains`. */
+export async function listProxmoxRealms(): Promise<PveRealm[]> {
+  if (!settings().host) return FALLBACK_REALMS;
+  try {
+    const rows = (await pveClient(settings().host, settings().port, 5000).get('access/domains')).data?.data;
+    return Array.isArray(rows) && rows.length ? (rows as PveRealm[]) : FALLBACK_REALMS;
+  } catch {
+    return FALLBACK_REALMS;
+  }
+}
+
+/**
+ * Verify `currentPassword` against Proxmox `/access/ticket` and set `newPassword` via `PUT access/password`
+ * using the caller's server-held Proxmox ticket.
+ */
+export async function changeOwnProxmoxPassword(
+  userid: string,
+  currentPassword: string,
+  newPassword: string,
+  session: Pick<AdminSession, 'ticket' | 'csrf'>,
+): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  if (!settings().host) {
+    return { ok: false, status: 503, message: 'No Proxmox server is configured yet.' };
+  }
+  try {
+    await pve().post('access/ticket', new URLSearchParams({ username: userid, password: currentPassword }));
+  } catch (err) {
+    const e = err as AxiosError;
+    if (!e.response) return { ok: false, status: 502, message: 'Cannot reach the Proxmox server right now.' };
+    if (e.response.status === 401 || e.response.status === 403) {
+      return { ok: false, status: 401, message: 'Your current password is incorrect.' };
+    }
+    return { ok: false, status: 502, message: pveError(e) };
+  }
+
+  const api = asAdmin(session);
+  try {
+    await api.put('access/password', new URLSearchParams({ userid, password: newPassword }));
+  } catch (e) {
+    if (/confirmation-password/i.test(pveError(e))) {
+      try {
+        await api.put(
+          'access/password',
+          new URLSearchParams({ userid, password: newPassword, 'confirmation-password': currentPassword }),
+        );
+        return { ok: true };
+      } catch (e2) {
+        return { ok: false, status: 400, message: pveError(e2) };
+      }
+    }
+    return { ok: false, status: 400, message: pveError(e) };
+  }
+  return { ok: true };
+}
+
 /** Wait for a Proxmox task (UPID) to finish; throws with Proxmox's exit status if it failed. */
 export async function waitTask(api: Pve, upid: string, timeoutMs = 30 * 60_000): Promise<void> {
   const node = upid.split(':')[1]; // UPID:<node>:...

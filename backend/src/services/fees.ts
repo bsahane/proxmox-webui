@@ -1,4 +1,5 @@
 import { getClient, query } from '../database/index.js';
+import { recordInAppNotification, resolveChannels } from './notify.js';
 import { listContacts } from './whatsapp.js';
 
 /**
@@ -265,8 +266,10 @@ export async function voidPayment(id: number, reason: string, by: string): Promi
  * A deleted student's username can be given to somebody new, who must not inherit the old fees or be reminded of them.
  * The records stay, under a name no account can have.
  */
-export const closeAccount = (userid: string) =>
-  query(`UPDATE enrolments SET userid = userid || to_char(NOW(), '" (deleted "YYYY-MM-DD HH24:MI:SS")"') WHERE userid = $1`, [userid]);
+export async function closeAccount(userid: string) {
+  await query('DELETE FROM notifications WHERE userid = $1', [userid]);
+  return query(`UPDATE enrolments SET userid = userid || to_char(NOW(), '" (deleted "YYYY-MM-DD HH24:MI:SS")"') WHERE userid = $1`, [userid]);
+}
 
 /* ── Reminders ────────────────────────────────────────────────────────── */
 
@@ -293,18 +296,23 @@ export function reminderText(template: string, e: { student: string; course: str
  * Amounts are read now, not taken from the browser. Returns the enrolments it queued.
  */
 export async function remind(ids: number[], from: { id: string; name: string }, template: string, by: string): Promise<number[]> {
+  const channels = resolveChannels('fee.reminder');
   const client = await getClient();
+  let dueList: any[] = [];
+  let nowDay = '';
   try {
     await client.query('BEGIN');
     // Holds off payments (see locked) and a second press of Send until these are queued.
     await client.query('SELECT 1 FROM enrolments WHERE id = ANY($1) ORDER BY id FOR UPDATE', [ids]);
     const now = today();
+    nowDay = now;
     const [book, contacts] = await Promise.all([feeBook(now), listContacts()]);
     const due = book.enrolments.filter((e) => {
       const c = contacts[e.userid];
       return ids.includes(e.id) && e.overdue > 0 && c?.phone && !c.opted_out && !(e.reminded && today(e.reminded) === now);
     });
-    if (due.length) {
+    dueList = due;
+    if (due.length && channels.whatsapp) {
       // One from an earlier day can still be waiting if the number was offline. They get today's instead, not both.
       await dropReminder((t, p) => client.query(t, p), due.map((e) => e.id), 'A newer reminder replaced this one.');
       const broadcast = (
@@ -317,11 +325,24 @@ export async function remind(ids: number[], from: { id: string; name: string }, 
       );
     }
     await client.query('COMMIT');
-    return due.map((e) => e.id);
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
     throw e;
   } finally {
     client.release();
   }
+
+  if (dueList.length && channels.inApp) {
+    for (const e of dueList) {
+      await recordInAppNotification({
+        event: 'fee.reminder',
+        userid: e.userid,
+        title: `Fee reminder: ${e.course}`,
+        body: reminderText(template, e),
+        link: '/course',
+        dedupeKey: `fee.reminder:${e.id}:${nowDay}`,
+      }).catch(() => {});
+    }
+  }
+  return dueList.map((e) => e.id);
 }

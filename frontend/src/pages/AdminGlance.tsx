@@ -5,9 +5,11 @@ import { Search } from 'lucide-react';
 import { Alert, Loading } from '@/components/ui/feedback';
 import { day, rupees } from '@/lib/fees';
 import { glance, type Flag, type GlanceRow } from '@/lib/glance';
+import { hasStaffRole } from '@/lib/lab';
 import { cn } from '@/lib/utils';
 import { OwnerOnly, Stat } from '@/pages/AdminFees';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
+import { useAuthStore } from '@/stores/auth-store';
 import type { FeeBook, Lab } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
@@ -31,8 +33,11 @@ export default function AdminGlance() {
 }
 
 function Glance({ book }: { book: FeeBook }) {
+  const roles = useAuthStore((s) => s.roles);
+  const hasPveAdmin = useAuthStore((s) => s.hasPveAdmin);
+  const canReadLabs = hasPveAdmin || hasStaffRole(roles, 'owner', 'trainer', 'lab_admin');
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students() });
-  const labs = useQuery({ queryKey: ['labs'], queryFn: () => proxmoxApi.labs(), refetchInterval: 15_000 });
+  const labs = useQuery({ queryKey: ['labs'], queryFn: () => proxmoxApi.labs(), enabled: canReadLabs, refetchInterval: 15_000 });
   const [filter, setFilter] = useState(FILTERS[0]);
   const [query, setQuery] = useState('');
   if (students.isLoading || labs.isLoading) return <Loading>Putting it together…</Loading>;

@@ -1,27 +1,101 @@
 import { create } from 'zustand';
-import { proxmoxApi } from '@/services/proxmox-api';
+import { proxmoxApi, type SessionMeta } from '@/services/proxmox-api';
+import type { AuthenticatedSessionView, SessionView, StaffRole } from '@/types/proxmox';
 
-interface AuthState {
+export interface AuthState {
   username: string | null;
-  login: (username: string, password: string, realm: string, otp?: string) => Promise<void>;
+  displayName: string | null;
+  roles: StaffRole[];
+  isStudent: boolean;
+  hasPveAdmin: boolean;
+  ownerClaimed: boolean;
+  isStaff: boolean;
+  login: (username: string, password: string, realm: string, otp?: string) => Promise<AuthenticatedSessionView>;
   logout: () => void;
+  refreshSession: () => Promise<SessionView>;
 }
 
-// Restore synchronously so deep links (/exam, console pop-ups) don't bounce through the sign-in page.
+const EMPTY_AUTH = {
+  username: null,
+  displayName: null,
+  roles: [] as StaffRole[],
+  isStudent: false,
+  hasPveAdmin: false,
+  isStaff: false,
+};
+
+function fromMeta(meta: SessionMeta | null) {
+  if (!meta) return { ...EMPTY_AUTH, ownerClaimed: true };
+  return {
+    username: meta.username,
+    displayName: meta.displayName,
+    roles: meta.roles,
+    isStudent: meta.isStudent,
+    hasPveAdmin: meta.hasPveAdmin,
+    ownerClaimed: meta.ownerClaimed,
+    isStaff: meta.roles.length > 0 || meta.hasPveAdmin,
+  };
+}
+
+// Restore synchronously so deep links (/exam, console pop-ups, /admin/*) don't bounce through the sign-in page.
 const restored = proxmoxApi.loadSession();
 
 export const useAuthStore = create<AuthState>((set) => ({
-  username: restored?.username ?? null,
+  ...fromMeta(restored),
 
   login: async (username, password, realm, otp) => {
-    const t = await proxmoxApi.login(username, password, realm, otp);
-    set({ username: t.username });
+    const view = await proxmoxApi.login(username, password, realm, otp);
+    set({
+      username: view.username,
+      displayName: view.displayName,
+      roles: view.roles,
+      isStudent: view.isStudent,
+      hasPveAdmin: view.hasPveAdmin,
+      ownerClaimed: view.ownerClaimed,
+      isStaff: view.roles.length > 0 || view.hasPveAdmin,
+    });
+    return view;
   },
 
   logout: () => {
-    proxmoxApi.clearSession();
-    set({ username: null });
+    set((s) => ({ ...EMPTY_AUTH, ownerClaimed: s.ownerClaimed }));
+    void proxmoxApi.logout();
+  },
+
+  refreshSession: async () => {
+    const view = await proxmoxApi.session();
+    if (view.authenticated) {
+      set({
+        username: view.username,
+        displayName: view.displayName,
+        roles: view.roles,
+        isStudent: view.isStudent,
+        hasPveAdmin: view.hasPveAdmin,
+        ownerClaimed: view.ownerClaimed,
+        isStaff: view.roles.length > 0 || view.hasPveAdmin,
+      });
+    } else {
+      set({ ...EMPTY_AUTH, ownerClaimed: view.ownerClaimed });
+    }
+    return view;
   },
 }));
 
-proxmoxApi.setUnauthorizedHandler(() => useAuthStore.getState().logout());
+proxmoxApi.setSessionUpdateHandler((meta) => {
+  if (meta) {
+    useAuthStore.setState({
+      username: meta.username,
+      displayName: meta.displayName,
+      roles: meta.roles,
+      isStudent: meta.isStudent,
+      hasPveAdmin: meta.hasPveAdmin,
+      ownerClaimed: meta.ownerClaimed,
+      isStaff: meta.roles.length > 0 || meta.hasPveAdmin,
+    });
+  }
+});
+
+proxmoxApi.setUnauthorizedHandler(() => {
+  proxmoxApi.clearSession();
+  useAuthStore.setState((s) => ({ ...EMPTY_AUTH, ownerClaimed: s.ownerClaimed }));
+});

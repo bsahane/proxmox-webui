@@ -3,6 +3,7 @@ import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { isDay, standing, today, type Instalment } from './fees.js';
 import { NUMBER_ID_RE } from './openwa.js';
+import { recordInAppNotification, resolveChannels } from './notify.js';
 import { COHORT_RE, USERID_RE } from './students.js';
 import { createBroadcast, normalizePhone, readySender, type Recipient } from './whatsapp.js';
 import { settings, type Institute } from './settings.js';
@@ -143,7 +144,9 @@ export function enquiryMessages(cfg: Institute, e: SavedEnquiry, isNew: boolean)
  * Callers don't await it for the visitor; a WhatsApp problem is logged, never shown to them.
  */
 export async function queueEnquiryAlerts(e: SavedEnquiry, isNew: boolean, cfg = settings().institute, resolveSender = readySender): Promise<number> {
-  let to = enquiryMessages(cfg, e, isNew);
+  const ackOn = resolveChannels('enquiry.ack').whatsapp;
+  const staffOn = resolveChannels('enquiry.staff_alert').whatsapp;
+  let to = enquiryMessages(cfg, e, isNew).filter((r) => (r.userid.startsWith('enquiry:') ? ackOn : staffOn));
   if (!to.length) return 0;
   if (!(await query('UPDATE enquiries SET alerted_at = NOW() WHERE id = $1 AND alerted_at IS NULL', [e.id])).rowCount) return 0;
   const sender = await resolveSender(cfg.enquiryNumberId);
@@ -299,13 +302,15 @@ export const sessionMarks = async (id: number) =>
 /** Saves marks for one class; `none` clears a mark. False when the class is gone or cancelled. */
 export async function saveMarks(id: number, marks: MarkInput[], by: string): Promise<boolean> {
   const client = await getClient();
+  let sessionInfo: { cohort: string; topic: string } | null = null;
   try {
     await client.query('BEGIN');
-    const s = (await client.query('SELECT cancelled FROM class_sessions WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    const s = (await client.query('SELECT cohort, topic, cancelled FROM class_sessions WHERE id = $1 FOR UPDATE', [id])).rows[0];
     if (!s || s.cancelled) {
       await client.query('ROLLBACK');
       return false;
     }
+    sessionInfo = { cohort: String(s.cohort), topic: String(s.topic) };
     const set = marks.filter((m) => m.status !== 'none');
     const clear = marks.filter((m) => m.status === 'none').map((m) => m.userid);
     if (clear.length) await client.query('DELETE FROM attendance WHERE session_id = $1 AND userid = ANY($2)', [id, clear]);
@@ -317,13 +322,27 @@ export async function saveMarks(id: number, marks: MarkInput[], by: string): Pro
         [id, set.map((m) => m.userid), set.map((m) => m.status), by],
       );
     await client.query('COMMIT');
-    return true;
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
     throw e;
   } finally {
     client.release();
   }
+
+  if (sessionInfo) {
+    for (const m of marks) {
+      if (m.status !== 'absent') continue;
+      await recordInAppNotification({
+        event: 'class.absent',
+        userid: m.userid,
+        title: `Missed class: ${sessionInfo.topic}`,
+        body: `We missed you in today’s ${sessionInfo.cohort} class on “${sessionInfo.topic}”. Check the course notes and your lab, and let your instructor know if you need help catching up.`,
+        link: '/course',
+        dedupeKey: `class.absent:${id}:${m.userid}`,
+      }).catch(() => {});
+    }
+  }
+  return true;
 }
 
 /** Late still counts as attended. Classes nobody marked yet don't count either way. */

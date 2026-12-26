@@ -7,7 +7,7 @@ import { StatusDot } from '@/components/machine';
 import { ShortcutsSheet } from '@/components/shortcuts';
 import { useAdminNav } from '@/lib/admin-nav';
 import { useExamSession } from '@/lib/exam';
-import { formatPoints, openConsoleWindow, statusOf, useIsAdmin, useLabNetworks, useMyFleet } from '@/lib/lab';
+import { formatPoints, hasStaffRole, openConsoleWindow, statusOf, useIsAdmin, useLabNetworks, useMyFleet } from '@/lib/lab';
 import { THEMES, setTheme, useTheme } from '@/lib/theme';
 import {
   EXAM_SELECT_MACHINE_EVENT,
@@ -41,14 +41,19 @@ interface CommandItem {
  */
 export function CommandPalette() {
   const signedIn = useAuthStore((s) => s.username !== null);
+  const isStudent = useAuthStore((s) => s.isStudent);
+  const hasPveAdmin = useAuthStore((s) => s.hasPveAdmin);
+  const roles = useAuthStore((s) => s.roles);
   const logout = useAuthStore((s) => s.logout);
   const open = useCommandPaletteOpen();
   const navigate = useNavigate();
   const location = useLocation();
   const admin = useIsAdmin();
   const nav = useAdminNav(admin.data === true);
+  const canUseLab = isStudent || hasPveAdmin;
+  const canSeeLabs = hasPveAdmin || hasStaffRole(roles, 'owner', 'trainer', 'lab_admin');
   const fleet = useMyFleet();
-  const machines = useMemo(() => (signedIn ? fleet.data?.machines ?? [] : []), [signedIn, fleet.data?.machines]);
+  const machines = useMemo(() => (signedIn && canUseLab ? fleet.data?.machines ?? [] : []), [signedIn, canUseLab, fleet.data?.machines]);
   const networks = useLabNetworks(signedIn && machines.length ? machines : undefined);
   const theme = useTheme();
 
@@ -83,7 +88,7 @@ export function CommandPalette() {
   const runningExam = location.pathname.startsWith('/exam') && exam ? exam : null;
   const wanted = open && admin.data === true;
   const students = useQuery({ queryKey: ['students'], queryFn: () => proxmoxApi.students(), enabled: wanted, staleTime: 60_000 });
-  const labs = useQuery({ queryKey: ['labs'], queryFn: () => proxmoxApi.labs(), enabled: wanted, staleTime: 60_000 });
+  const labs = useQuery({ queryKey: ['labs'], queryFn: () => proxmoxApi.labs(), enabled: wanted && canSeeLabs, staleTime: 60_000 });
 
   const commands = useMemo<CommandItem[]>(() => {
     if (!signedIn) return [];
@@ -165,40 +170,43 @@ export function CommandPalette() {
       }
     });
 
-    items.push(
-      {
-        id: 'nav-lab',
-        group: 'Navigate',
-        label: 'Lab environment',
-        detail: 'Machines, points, and auto-stop timer',
-        keywords: 'go to lab dashboard home machines',
-        icon: <FlaskConical className="h-4 w-4 text-night-ink-2" aria-hidden />,
-        active: location.pathname === '/dashboard',
-        onSelect: () => navigate('/dashboard'),
-      },
-      {
-        id: 'nav-exam',
-        group: 'Navigate',
-        label: 'Exam mode',
-        detail: 'Timed RHCSA / RHCE practice desk',
-        keywords: 'go to exam mode timer countdown practice',
-        icon: <Timer className="h-4 w-4 text-night-ink-2" aria-hidden />,
-        active: location.pathname.startsWith('/exam'),
-        onSelect: () => navigate('/exam'),
-      },
-      {
-        id: 'nav-updates',
-        group: 'Navigate',
-        label: 'Updates',
-        detail: 'Announcements and articles for you',
-        keywords: 'go to updates news announcements articles blog notifications whatsapp',
-        icon: <Bell className="h-4 w-4 text-night-ink-2" aria-hidden />,
-        active: location.pathname.startsWith('/updates'),
-        onSelect: () => navigate('/updates'),
-      },
-    );
+    if (canUseLab) {
+      items.push(
+        {
+          id: 'nav-lab',
+          group: 'Navigate',
+          label: 'Lab environment',
+          detail: 'Machines, points, and auto-stop timer',
+          keywords: 'go to lab dashboard home machines',
+          icon: <FlaskConical className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          active: location.pathname === '/dashboard',
+          onSelect: () => navigate('/dashboard'),
+        },
+        {
+          id: 'nav-exam',
+          group: 'Navigate',
+          label: 'Exam mode',
+          detail: 'Timed RHCSA / RHCE practice desk',
+          keywords: 'go to exam mode timer countdown practice',
+          icon: <Timer className="h-4 w-4 text-night-ink-2" aria-hidden />,
+          active: location.pathname.startsWith('/exam'),
+          onSelect: () => navigate('/exam'),
+        },
+      );
+    }
 
-    if (!admin.data) {
+    items.push({
+      id: 'nav-updates',
+      group: 'Navigate',
+      label: 'Updates',
+      detail: 'Announcements and articles for you',
+      keywords: 'go to updates news announcements articles blog notifications whatsapp',
+      icon: <Bell className="h-4 w-4 text-night-ink-2" aria-hidden />,
+      active: location.pathname.startsWith('/updates'),
+      onSelect: () => navigate('/updates'),
+    });
+
+    if (isStudent) {
       items.push(
         {
           id: 'nav-course',
@@ -269,17 +277,19 @@ export function CommandPalette() {
           onSelect: () => navigate(`/admin/students?q=${encodeURIComponent(s.username)}`),
         });
       }
-      for (const l of labs.data ?? []) {
-        items.push({
-          id: `lab-${l.id}`,
-          group: 'Labs',
-          searchOnly: true,
-          label: `${l.username.replace(/@pve$/, '')}: ${l.blueprint_name}`,
-          detail: l.pool,
-          keywords: `lab ${l.cohort ?? ''} ${l.slug}`,
-          icon: <FlaskConical className="h-4 w-4 text-night-ink-2" aria-hidden />,
-          onSelect: () => navigate(`/admin/labs?q=${encodeURIComponent(l.pool)}`),
-        });
+      if (hasPveAdmin) {
+        for (const l of labs.data ?? []) {
+          items.push({
+            id: `lab-${l.id}`,
+            group: 'Labs',
+            searchOnly: true,
+            label: `${l.username.replace(/@pve$/, '')}: ${l.blueprint_name}`,
+            detail: l.pool,
+            keywords: `lab ${l.cohort ?? ''} ${l.slug}`,
+            icon: <FlaskConical className="h-4 w-4 text-night-ink-2" aria-hidden />,
+            onSelect: () => navigate(`/admin/labs?q=${encodeURIComponent(l.pool)}`),
+          });
+        }
       }
     }
 
@@ -322,7 +332,7 @@ export function CommandPalette() {
     });
 
     return items;
-  }, [signedIn, machines, networks.data, runningExam, location.pathname, location.search, admin.data, nav, students.data, labs.data, theme, navigate, logout]);
+  }, [signedIn, canUseLab, isStudent, hasPveAdmin, machines, networks.data, runningExam, location.pathname, location.search, admin.data, nav, students.data, labs.data, theme, navigate, logout]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

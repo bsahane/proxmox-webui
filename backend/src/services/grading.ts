@@ -4,6 +4,7 @@ import { logger } from '../utils/logger.js';
 import { resolveLabNetwork, type BlueprintSpec } from './blueprints.js';
 import { guestsByPool, tagged } from './labs.js';
 import { asNodeToken, getNode, getPrimaryNode, nodeDecryptedToken, type ProxmoxNode } from './nodes.js';
+import { notify } from './notify.js';
 import { pveError, waitTask, type Pve } from './proxmox.js';
 
 /**
@@ -372,7 +373,7 @@ export async function regradeAttempt(attemptId: number): Promise<{ ok: true } | 
 async function gradeOneAttempt(attemptId: number): Promise<void> {
   const row = (
     await query(
-      `SELECT a.id, a.userid, a.pool, a.agent_ok, n.checks
+      `SELECT a.id, a.userid, a.pool, a.course, a.paper, a.agent_ok, n.title AS note_title, n.checks
        FROM exam_attempts a JOIN notes n ON n.id = a.note_id
        WHERE a.id = $1`,
       [attemptId],
@@ -490,6 +491,18 @@ async function gradeOneAttempt(attemptId: number): Promise<void> {
     machineNotes,
   };
   await query(`UPDATE exam_attempts SET grade_state = 'done', grade = $2 WHERE id = $1`, [attemptId, grade]);
+
+  const examLabel = [row.course, row.paper || row.note_title].filter(Boolean).join(' — ') || 'Practice exam';
+  const verdict = grade.passed ? 'Passed' : 'Below pass mark';
+  await notify({
+    event: 'exam.graded',
+    userid: String(row.userid),
+    title: `${examLabel}: ${grade.score}/${grade.maxScore} (${verdict})`,
+    body: `You scored ${grade.score} out of ${grade.maxScore} (pass mark ${grade.passScore}). Open Exam mode to review each check.`,
+    link: '/exam',
+    dedupeKey: `exam.graded:${attemptId}`,
+    actor: 'Exam Lab (grader)',
+  }).catch((e) => logger.warn(`Exam ${attemptId} graded notification failed: ${(e as Error).message}`));
 }
 
 const DEADLINE_SQL = `a.started_at + a.minutes * interval '1 minute'`;

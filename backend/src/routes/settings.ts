@@ -1,8 +1,8 @@
 import { Router, Request, Response } from 'express';
-import { authCookie, checkToken, isAdmin, verifyAdminOn, HOST_RE, TOKEN_RE } from '../services/proxmox.js';
+import { checkToken, verifyAdminOn, HOST_RE, TOKEN_RE } from '../services/proxmox.js';
 import { saveSettings, settings, type Settings } from '../services/settings.js';
 import { upsertPrimaryFromSettings } from '../services/nodes.js';
-import { requireAdmin, wrap } from '../middleware/admin.js';
+import { CsrfError, hasRole, requireOwnerOrPveAdmin, requireStaff, resolveCaller, wrap } from '../middleware/admin.js';
 import { audit } from '../services/audit.js';
 import { logger } from '../utils/logger.js';
 
@@ -26,11 +26,11 @@ settingsRouter.get('/public', (_req, res) => {
   res.json({ configured: Boolean(s.host), labSnapshot: s.labSnapshot, defaultHoursPerVm: s.defaultHoursPerVm });
 });
 
-settingsRouter.get('/', requireAdmin, (_req, res) => {
+settingsRouter.get('/', requireStaff, (_req, res) => {
   res.json(adminView(settings()));
 });
 
-settingsRouter.put('/', requireAdmin, wrap(async (req, res) => {
+settingsRouter.put('/', requireOwnerOrPveAdmin, wrap(async (req, res) => {
   const { labSnapshot, apiToken, defaultHoursPerVm } = req.body ?? {};
   const patch: Partial<Settings> = {};
 
@@ -81,13 +81,22 @@ settingsRouter.put('/', requireAdmin, wrap(async (req, res) => {
   res.json(adminView(saved));
 }));
 
-// Point the app at a Proxmox host. Before first setup anyone may do this; afterwards only admins.
+// Point the app at a Proxmox host. Before first setup anyone may do this; afterwards only owners or Proxmox admins.
 // Either way the caller must prove they are an admin on the *new* host, so a typo can't lock everyone out.
 settingsRouter.post('/host', wrap(async (req, res) => {
   if (settings().host) {
-    const ticket = authCookie(req.headers.cookie);
-    if (!ticket || !(await isAdmin(ticket))) {
-      res.status(403).json({ message: 'Only Proxmox administrators can change the host.' });
+    let caller;
+    try {
+      caller = await resolveCaller(req);
+    } catch (e) {
+      if (e instanceof CsrfError) {
+        res.status(403).json({ message: e.message });
+        return;
+      }
+      throw e;
+    }
+    if (!caller || (!hasRole(caller, 'owner') && !(caller.hasPveAdmin && caller.pveTicket))) {
+      res.status(403).json({ message: 'Only the institute owner or a Proxmox administrator can change the host.' });
       return;
     }
   }

@@ -1,20 +1,25 @@
-import type { ReactNode } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Bell, Coins, LogOut, PauseCircle, Search } from 'lucide-react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { useMutation } from '@tanstack/react-query';
+import { Bell, Coins, Eye, EyeOff, KeyRound, Loader2, LogOut, PauseCircle, Search } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth-store';
 import { APP_NAME, cn } from '@/lib/utils';
-import { useUpdates } from '@/lib/updates';
+import { useNotifications, useUpdates } from '@/lib/updates';
 import { hm, useExamSession } from '@/lib/exam';
-import { computeLivePoints, formatDuration, formatPoints, useIsAdmin, useMyFleet, useNow } from '@/lib/lab';
+import { computeLivePoints, formatDuration, formatPoints, useMyFleet, useNow } from '@/lib/lab';
 import { BrandMark } from '@/components/brand-mark';
 import { ThemeMenu } from '@/components/theme-menu';
+import { Button } from '@/components/ui/button';
+import { Alert, Modal } from '@/components/ui/feedback';
 import { RollingDigits } from '@/components/ui/rolling-value';
-import { openCommandPalette } from '@/lib/ui-store';
+import { openCommandPalette, pushToast } from '@/lib/ui-store';
+import { explain, proxmoxApi } from '@/services/proxmox-api';
 
 export function Masthead({ children }: { children?: ReactNode }) {
   const navigate = useNavigate();
-  const { username, logout } = useAuthStore();
-  const admin = useIsAdmin();
+  const { username, displayName, isStudent, hasPveAdmin, isStaff, logout } = useAuthStore();
+  const canUseLab = isStudent || hasPveAdmin;
   const exam = useExamSession(); // on a phone its clock takes the word's place
 
   const tab = ({ isActive }: { isActive: boolean }) =>
@@ -34,21 +39,25 @@ export function Masthead({ children }: { children?: ReactNode }) {
           className="tab-rail night-rail flex min-w-0 items-center [--tab-inset:0.5rem] min-[380px]:[--tab-inset:0.625rem] sm:[--tab-inset:0.75rem]"
           aria-label="Main"
         >
-          <NavLink to="/dashboard" className={tab}>
-            Lab
-          </NavLink>
-          <NavLink to="/exam" className={tab}>
-            <span className={cn(exam && 'max-[440px]:sr-only')}>
-              Exam<span className="hidden lg:inline">&nbsp;mode</span>
-            </span>
-            <ExamClock />
-          </NavLink>
-          {!admin.data && (
+          {canUseLab && (
+            <NavLink to="/dashboard" className={tab}>
+              Lab
+            </NavLink>
+          )}
+          {canUseLab && (
+            <NavLink to="/exam" className={tab}>
+              <span className={cn(exam && 'max-[440px]:sr-only')}>
+                Exam<span className="hidden lg:inline">&nbsp;mode</span>
+              </span>
+              <ExamClock />
+            </NavLink>
+          )}
+          {isStudent && (
             <NavLink to="/course" className={tab}>
               Course
             </NavLink>
           )}
-          {admin.data && (
+          {isStaff && (
             <NavLink to="/admin" className={tab}>
               Admin
             </NavLink>
@@ -56,7 +65,7 @@ export function Masthead({ children }: { children?: ReactNode }) {
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           {children}
-          {!admin.data && username && <StudentPointsChip />}
+          {isStudent && username && <StudentPointsChip />}
           <UpdatesBell />
           <button
             type="button"
@@ -65,7 +74,7 @@ export function Masthead({ children }: { children?: ReactNode }) {
             title="Quick actions (⌘K / Ctrl+K)"
             className={cn(
               'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-transparent px-2 text-xs text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink md:border-night-line md:bg-night-2 md:px-2.5',
-              !admin.data && 'max-sm:hidden', // students' phones need the room for the points chip and the bell
+              !isStaff && 'max-sm:hidden', // students' phones need the room for the points chip and the bell
             )}
           >
             <Search className="h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -75,7 +84,10 @@ export function Masthead({ children }: { children?: ReactNode }) {
             </span>
           </button>
           <ThemeMenu />
-          <span className="data hidden whitespace-nowrap text-xs text-night-ink-2 xl:inline">{username}</span>
+          <ChangePasswordButton />
+          <span className="data hidden whitespace-nowrap text-xs text-night-ink-2 xl:inline" title={username ?? undefined}>
+            {displayName || username}
+          </span>
           <button
             type="button"
             onClick={() => {
@@ -92,6 +104,146 @@ export function Masthead({ children }: { children?: ReactNode }) {
         </div>
       </div>
     </header>
+  );
+}
+
+function ChangePasswordButton() {
+  const [open, setOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNew, setShowNew] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const save = useMutation({
+    mutationFn: () => proxmoxApi.changePassword(currentPassword, newPassword),
+    onSuccess: () => {
+      setOpen(false);
+      pushToast({ title: 'Password updated', tone: 'ok' });
+    },
+  });
+
+  const onOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setShowNew(false);
+      setValidationError(null);
+      save.reset();
+    }
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    setValidationError(null);
+    if (newPassword.length < 8) {
+      setValidationError('Use a new password of at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setValidationError('New passwords do not match.');
+      return;
+    }
+    save.mutate();
+  };
+
+  const errMsg = validationError ?? (save.isError ? explain(save.error) : null);
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      trigger={
+        <button
+          type="button"
+          aria-label="Change password"
+          title="Change password"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control px-2 text-sm text-night-ink-2 transition-colors hover:bg-night-3 hover:text-night-ink"
+        >
+          <KeyRound className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="sr-only">Change password</span>
+        </button>
+      }
+      title="Change password"
+    >
+      <form onSubmit={submit} className="space-y-4">
+        <div>
+          <label htmlFor="pw-current" className="field-label">
+            Current password
+          </label>
+          <input
+            id="pw-current"
+            type="password"
+            className="field"
+            autoComplete="current-password"
+            autoFocus
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            required
+          />
+        </div>
+        <div>
+          <label htmlFor="pw-new" className="field-label">
+            New password
+          </label>
+          <div className="relative">
+            <input
+              id="pw-new"
+              type={showNew ? 'text' : 'password'}
+              className="field pr-10"
+              autoComplete="new-password"
+              minLength={8}
+              maxLength={200}
+              placeholder="At least 8 characters"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowNew((v) => !v)}
+              aria-label={showNew ? 'Hide password' : 'Show password'}
+              title={showNew ? 'Hide password' : 'Show password'}
+              className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+            >
+              {showNew ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
+            </button>
+          </div>
+        </div>
+        <div>
+          <label htmlFor="pw-confirm" className="field-label">
+            Confirm new password
+          </label>
+          <input
+            id="pw-confirm"
+            type={showNew ? 'text' : 'password'}
+            className="field"
+            autoComplete="new-password"
+            minLength={8}
+            maxLength={200}
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            required
+          />
+        </div>
+        {errMsg && <Alert>{errMsg}</Alert>}
+        <div className="flex justify-end gap-2">
+          <Dialog.Close asChild>
+            <Button type="button">Cancel</Button>
+          </Dialog.Close>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={save.isPending || !currentPassword || !newPassword || !confirmPassword}
+          >
+            {save.isPending && <Loader2 className="animate-spin" />}
+            Update password
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -116,8 +268,10 @@ function ExamClock() {
 }
 
 function UpdatesBell() {
-  const unread = useUpdates().data?.filter((u) => !u.read).length ?? 0;
-  const label = unread ? `Updates, ${unread} unread` : 'Updates';
+  const unreadUpdates = useUpdates().data?.filter((u) => !u.read).length ?? 0;
+  const unreadNotifications = useNotifications().data?.unread ?? 0;
+  const unread = unreadUpdates + unreadNotifications;
+  const label = unread ? `Updates and notifications, ${unread} unread` : 'Updates and notifications';
   return (
     <NavLink
       to="/updates"

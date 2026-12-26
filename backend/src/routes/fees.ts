@@ -1,45 +1,53 @@
 import { Router, type Response } from 'express';
-import { requireAdmin, wrap } from '../middleware/admin.js';
+import { hasRole, isOwnerClaimed, requireRole, requireStaff, wrap, type Caller } from '../middleware/admin.js';
 import { query } from '../database/index.js';
 import { audit } from '../services/audit.js';
 import {
   STATUSES, changeEnrolment, deleteCourse, enrol, feeBook, listCourses, pay, readCourse, readPayment, readReminder, readTerms, remind, saveCourse, voidPayment,
 } from '../services/fees.js';
-import { asAdmin } from '../services/proxmox.js';
-import { isOwner as owns, saveSettings, settings } from '../services/settings.js';
-import { listStudents } from '../services/students.js';
+import { listRosterStudents, rosterPve } from '../services/people.js';
+import { saveSettings, settings } from '../services/settings.js';
 import { readySender } from '../services/whatsapp.js';
 
-/** Courses and fees. Every admin can sign in here, but only owners get past the check below. */
+/** Courses and fees. Owners manage courses and ownership; accountants and owners manage the fee book. */
 export const feesRouter = Router();
-feesRouter.use(requireAdmin);
+feesRouter.use(requireStaff);
 
-const isOwner = (res: Response) => owns(res.locals.admin);
+const isCallerOwner = (res: Response) => hasRole(res.locals.caller as Caller, 'owner');
 const bad = (res: Response, message: string, status = 400) => void res.status(status).json({ message });
 const idOf = (raw: string) => (/^[1-9]\d{0,8}$/.test(raw) ? Number(raw) : 0); // 0 matches no row
 const code = (e: unknown) => (e as { code?: string }).code;
 const OWNER_RE = /^[A-Za-z0-9._-]{1,60}@[A-Za-z0-9.-]{1,32}$/;
 
-feesRouter.get('/owner', (_req, res) => {
-  res.json({ me: res.locals.admin, owner: isOwner(res), claimed: settings().owners.length > 0, owners: isOwner(res) ? settings().owners : [] });
-});
+feesRouter.get('/owner', wrap(async (_req, res) => {
+  const owner = isCallerOwner(res);
+  res.json({
+    me: res.locals.admin,
+    owner,
+    claimed: await isOwnerClaimed(),
+    owners: owner ? settings().owners : [],
+  });
+}));
 
 /** The first admin to claim it is the owner. After that only an owner changes the list, and can't drop themselves. */
-feesRouter.put('/owner', wrap(async (req, res) => {
-  const claimed = settings().owners.length > 0;
-  if (claimed && !isOwner(res)) return bad(res, 'Only the owner can change who sees courses and fees.', 403);
+feesRouter.put('/owner', requireRole('owner'), wrap(async (req, res) => {
+  const claimed = await isOwnerClaimed();
+  if (claimed && !isCallerOwner(res)) return bad(res, 'Only the owner can change who sees courses and fees.', 403);
   const owners: unknown = claimed ? req.body?.owners : [res.locals.admin];
   if (!Array.isArray(owners) || owners.length > 10 || !owners.every((o) => typeof o === 'string' && OWNER_RE.test(o)))
     return bad(res, 'List up to 10 admin accounts with their realm, for example root@pam.');
-  if (!owners.includes(res.locals.admin)) return bad(res, 'You can’t remove yourself. Ask another owner to do it.');
+  if (settings().owners.includes(res.locals.admin) && !owners.includes(res.locals.admin))
+    return bad(res, 'You can’t remove yourself. Ask another owner to do it.');
+  if (!claimed && !owners.includes(res.locals.admin))
+    return bad(res, 'Include your own account when claiming ownership.');
   await saveSettings({ owners: [...new Set(owners as string[])] });
   await audit(res.locals.admin, 'owner.change', null, { owners: settings().owners });
   res.status(204).end();
 }));
 
-feesRouter.use((_req, res, next) => (isOwner(res) ? next() : bad(res, 'Only the owner can see courses and fees.', 403)));
+const canMoney = requireRole('owner', 'accountant');
 
-feesRouter.get('/', wrap(async (_req, res) => {
+feesRouter.get('/', canMoney, wrap(async (_req, res) => {
   const [courses, book, backup] = await Promise.all([listCourses(), feeBook(), query('SELECT at FROM last_backup')]);
   res.json({ courses, lastBackup: backup.rows[0]?.at ?? null, reminder: settings().feeReminder, ...book });
 }));
@@ -58,10 +66,10 @@ const putCourse = wrap(async (req, res) => {
     throw e;
   }
 });
-feesRouter.post('/courses', putCourse);
-feesRouter.put('/courses/:id', putCourse);
+feesRouter.post('/courses', requireRole('owner'), putCourse);
+feesRouter.put('/courses/:id', requireRole('owner'), putCourse);
 
-feesRouter.delete('/courses/:id', wrap(async (req, res) => {
+feesRouter.delete('/courses/:id', requireRole('owner'), wrap(async (req, res) => {
   try {
     const name = await deleteCourse(idOf(req.params.id));
     if (name === null) return bad(res, 'That course doesn’t exist any more.', 404);
@@ -73,10 +81,10 @@ feesRouter.delete('/courses/:id', wrap(async (req, res) => {
   }
 }));
 
-feesRouter.post('/enrolments', wrap(async (req, res) => {
+feesRouter.post('/enrolments', canMoney, wrap(async (req, res) => {
   const t = readTerms(req.body);
   if ('error' in t) return bad(res, t.error);
-  const s = (await listStudents(asAdmin(res.locals as { ticket: string; csrf: string }))).find((x) => x.userid === req.body.userid);
+  const s = (await listRosterStudents(rosterPve(res.locals))).find((x) => x.userid === req.body.userid);
   if (!s) return bad(res, 'Pick a student from the list.');
   const student = `${s.firstname} ${s.lastname}`.trim() || s.username;
   try {
@@ -90,7 +98,7 @@ feesRouter.post('/enrolments', wrap(async (req, res) => {
   }
 }));
 
-feesRouter.put('/enrolments/:id', wrap(async (req, res) => {
+feesRouter.put('/enrolments/:id', canMoney, wrap(async (req, res) => {
   const t = readTerms(req.body);
   if ('error' in t) return bad(res, t.error);
   const status = req.body.status;
@@ -106,7 +114,7 @@ feesRouter.put('/enrolments/:id', wrap(async (req, res) => {
   }
 }));
 
-feesRouter.post('/enrolments/:id/payments', wrap(async (req, res) => {
+feesRouter.post('/enrolments/:id/payments', canMoney, wrap(async (req, res) => {
   const p = readPayment(req.body);
   if ('error' in p) return bad(res, p.error);
   const r = await pay(idOf(req.params.id), p, res.locals.admin);
@@ -115,7 +123,7 @@ feesRouter.post('/enrolments/:id/payments', wrap(async (req, res) => {
   res.status(201).json({ receipt: r.receipt });
 }));
 
-feesRouter.post('/payments/:id/void', wrap(async (req, res) => {
+feesRouter.post('/payments/:id/void', canMoney, wrap(async (req, res) => {
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : '';
   if (!reason) return bad(res, 'Say why this payment is being cancelled.');
   if (!(await voidPayment(idOf(req.params.id), reason, res.locals.admin))) return bad(res, 'That payment is already cancelled.', 409);
@@ -123,8 +131,8 @@ feesRouter.post('/payments/:id/void', wrap(async (req, res) => {
   res.status(204).end();
 }));
 
-/** The owner has seen the list and pressed Send. Nothing here ever sends a reminder by itself. */
-feesRouter.post('/reminders', wrap(async (req, res) => {
+/** The owner or accountant has seen the list and pressed Send. Nothing here ever sends a reminder by itself. */
+feesRouter.post('/reminders', canMoney, wrap(async (req, res) => {
   const t = readReminder(req.body?.text);
   if ('error' in t) return bad(res, t.error);
   const ids: unknown = req.body.enrolments;

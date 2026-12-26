@@ -1,19 +1,19 @@
 import { Suspense, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Loader2, Pin } from 'lucide-react';
+import { ArrowLeft, CheckCheck, ChevronRight, Loader2, Pin } from 'lucide-react';
 import { ConfirmDialog } from '@/components/machine';
 import { Masthead } from '@/components/masthead';
 import { MarkdownBody } from '@/components/notes';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { POST_KIND, formatDay, useUpdates } from '@/lib/updates';
+import { POST_KIND, formatDay, useNotifications, useUpdates } from '@/lib/updates';
 import { usePageTitle } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
 import { Alert, Loading } from '@/components/ui/feedback';
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
-import type { PostKind, UpdateItem } from '@/types/proxmox';
+import type { MyNotificationsResponse, NotificationItem, PostKind, UpdateItem } from '@/types/proxmox';
 
 const panel = 'rounded-lg border border-line bg-surface shadow-panel';
 
@@ -55,7 +55,7 @@ function List() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Updates</h1>
-          <p className="mt-1 text-ink-2">News and reading from your instructors.</p>
+          <p className="mt-1 text-ink-2">Personal alerts, class news and reading from your instructors.</p>
         </div>
         {mixed && (
           <SegmentedControl
@@ -72,30 +72,38 @@ function List() {
         )}
       </div>
       <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
-        {updates.isLoadingError ? (
-          <Alert>{explain(updates.error)}</Alert>
-        ) : !updates.data ? (
-          <Loading>Loading updates…</Loading>
-        ) : shown.length === 0 ? (
-          <p className={cn(panel, 'px-5 py-12 text-center text-ink-2')}>Nothing here yet. When your instructor publishes something for you, the bell at the top shows it.</p>
-        ) : (
-          <ul className={cn(panel, 'divide-y divide-line overflow-hidden')}>
-            {shown.map((u) => (
-              <li key={u.id}>
-                <Link to={`/updates/${u.id}`} className="block px-4 py-4 transition-colors hover:bg-surface-2 focus-visible:-outline-offset-2 sm:px-5">
-                  <span className="flex items-baseline gap-2">
-                    <span className={cn('min-w-0 text-lg leading-snug [overflow-wrap:anywhere]', u.read ? 'font-medium text-ink-2' : 'font-semibold')}>{u.title}</span>
-                    {!u.read && <span className="shrink-0 rounded-control bg-accent px-1.5 text-xs font-semibold leading-5 text-on-accent">New</span>}
-                  </span>
-                  {u.excerpt && <span className="mt-1 line-clamp-2 max-w-[72ch] text-ink-2">{u.excerpt}</span>}
-                  <span className="mt-2 block">
-                    <Meta u={u} />
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
+        <div className="space-y-6">
+          <NotificationsSection />
+          {updates.isLoadingError ? (
+            <Alert>{explain(updates.error)}</Alert>
+          ) : !updates.data ? (
+            <Loading>Loading updates…</Loading>
+          ) : shown.length === 0 ? (
+            <p className={cn(panel, 'px-5 py-12 text-center text-ink-2')}>No announcements yet. When your instructor publishes something for you, it appears here.</p>
+          ) : (
+            <section aria-labelledby="updates-posts">
+              <h2 id="updates-posts" className="mb-2 text-sm font-semibold text-ink-2">
+                Announcements &amp; articles
+              </h2>
+              <ul className={cn(panel, 'divide-y divide-line overflow-hidden')}>
+                {shown.map((u) => (
+                  <li key={u.id}>
+                    <Link to={`/updates/${u.id}`} className="block px-4 py-4 transition-colors hover:bg-surface-2 focus-visible:-outline-offset-2 sm:px-5">
+                      <span className="flex items-baseline gap-2">
+                        <span className={cn('min-w-0 text-lg leading-snug [overflow-wrap:anywhere]', u.read ? 'font-medium text-ink-2' : 'font-semibold')}>{u.title}</span>
+                        {!u.read && <span className="shrink-0 rounded-control bg-accent px-1.5 text-xs font-semibold leading-5 text-on-accent">New</span>}
+                      </span>
+                      {u.excerpt && <span className="mt-1 line-clamp-2 max-w-[72ch] text-ink-2">{u.excerpt}</span>}
+                      <span className="mt-2 block">
+                        <Meta u={u} />
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
         <WhatsAppChoice />
       </div>
     </>
@@ -158,6 +166,125 @@ function Reader({ id }: { id: number }) {
         </article>
       )}
     </>
+  );
+}
+
+function formatStamp(iso: string) {
+  return new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function NotificationsSection() {
+  const qc = useQueryClient();
+  const username = useAuthStore((s) => s.username);
+  const queryKey = ['my-notifications', username] as const;
+  const list = useNotifications();
+  const markRead = useMutation({
+    mutationFn: (payload: { ids?: number[]; all?: boolean }) => proxmoxApi.markNotificationsRead(payload),
+    onMutate: async (payload) => {
+      await qc.cancelQueries({ queryKey });
+      const prev = qc.getQueryData<MyNotificationsResponse>(queryKey);
+      if (prev) {
+        const nowIso = new Date().toISOString();
+        const items = prev.items.map((item) => {
+          if (payload.all || payload.ids?.includes(item.id)) {
+            return item.read ? item : { ...item, read: true, read_at: nowIso };
+          }
+          return item;
+        });
+        const unread = items.filter((i) => !i.read).length;
+        qc.setQueryData<MyNotificationsResponse>(queryKey, { items, unread });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(queryKey, ctx.prev);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey }),
+  });
+
+  if (list.isLoadingError) return <Alert>{explain(list.error)}</Alert>;
+  if (!list.data) return null;
+
+  const { items, unread } = list.data;
+
+  const renderRowBody = (n: NotificationItem) => (
+    <>
+      <span className="flex items-baseline justify-between gap-2">
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className={cn('min-w-0 leading-snug [overflow-wrap:anywhere]', n.read ? 'font-medium text-ink-2' : 'font-semibold text-ink')}>
+            {n.title}
+          </span>
+          {!n.read && <span className="shrink-0 rounded-control bg-accent px-1.5 text-xs font-semibold leading-5 text-on-accent">New</span>}
+        </span>
+        {n.link && <ChevronRight className="h-4 w-4 shrink-0 text-ink-2" aria-hidden />}
+      </span>
+      <span className="mt-1 block max-w-[72ch] whitespace-pre-line text-sm text-ink-2 [overflow-wrap:anywhere]">{n.body}</span>
+      <time dateTime={n.created_at} className="mt-1.5 block text-xs text-ink-2">
+        {formatStamp(n.created_at)}
+      </time>
+    </>
+  );
+
+  return (
+    <section className={cn(panel, 'overflow-hidden')} aria-labelledby="my-notifications">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 sm:px-5">
+        <div className="flex items-center gap-2">
+          <h2 id="my-notifications" className="font-semibold">
+            Notifications
+          </h2>
+          {unread > 0 && (
+            <span className="data rounded-control bg-surface-2 px-2 py-0.5 text-xs font-medium text-ink-2">
+              {unread} unread
+            </span>
+          )}
+        </div>
+        {unread > 0 && (
+          <Button size="sm" variant="ghost" disabled={markRead.isPending} onClick={() => markRead.mutate({ all: true })}>
+            <CheckCheck aria-hidden /> Mark all read
+          </Button>
+        )}
+      </header>
+      {items.length === 0 ? (
+        <p className="px-4 py-6 text-sm text-ink-2 sm:px-5">
+          No notifications yet. Exam results, doubt replies, class reminders and low-point warnings show up here.
+        </p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {items.map((n) => (
+            <li key={n.id}>
+              {n.link ? (
+                <Link
+                  to={n.link}
+                  onClick={() => {
+                    if (!n.read) markRead.mutate({ ids: [n.id] });
+                  }}
+                  className="block px-4 py-3.5 transition-colors hover:bg-surface-2 focus-visible:-outline-offset-2 sm:px-5"
+                >
+                  {renderRowBody(n)}
+                </Link>
+              ) : (
+                <div
+                  onClick={() => {
+                    if (!n.read) markRead.mutate({ ids: [n.id] });
+                  }}
+                  role={!n.read ? 'button' : undefined}
+                  tabIndex={!n.read ? 0 : undefined}
+                  onKeyDown={(e) => {
+                    if (!n.read && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      markRead.mutate({ ids: [n.id] });
+                    }
+                  }}
+                  className={cn('px-4 py-3.5 sm:px-5', !n.read && 'cursor-pointer transition-colors hover:bg-surface-2')}
+                >
+                  {renderRowBody(n)}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

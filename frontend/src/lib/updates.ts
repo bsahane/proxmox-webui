@@ -11,6 +11,12 @@ export function useUpdates() {
   return useQuery({ queryKey: ['updates', username], queryFn: () => proxmoxApi.updates(), enabled: username !== null, refetchInterval: 60_000 });
 }
 
+/** Personal alerts for this account (exam grades, doubt replies, class & fee reminders, low points). */
+export function useNotifications() {
+  const username = useAuthStore((s) => s.username);
+  return useQuery({ queryKey: ['my-notifications', username], queryFn: () => proxmoxApi.myNotifications(), enabled: username !== null, refetchInterval: 60_000 });
+}
+
 export const formatDay = (iso: string) => new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 
 export const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;

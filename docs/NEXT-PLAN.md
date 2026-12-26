@@ -185,11 +185,26 @@ Checked with unit and DB tests, both typechecks, lint, the build, and a browser 
 
 Next from the plan: decisions D1–D10 (§10 of IMPROVEMENT-PLAN), then Phase 1 (people, roles, app-owned sessions, notification hub).
 
+### 5.11 Improvement plan, Phase 1: people, staff roles, HttpOnly sessions & notification hub (built 2026-12-26)
+
+With owner decisions D1 (`Yes: app-owned people, staff roles and HttpOnly sessions`), all 6 staff roles (`owner`, `counsellor`, `trainer`, `accountant`, `placement`, `lab_admin`), password + WhatsApp OTP reset for staff, and unchanged Proxmox credentials for students:
+
+- **Migrations `002_notifications.sql` and `003_people_roles_sessions.sql`:** `notifications`, `batches`, `people`, `staff_users`, `app_sessions`, and `staff_password_resets`.
+- **HttpOnly sessions, CSRF & CSP (`services/auth.ts`, `routes/auth.ts`, `middleware/admin.ts`):** `el_session` (`HttpOnly; SameSite=Strict`) holds an opaque token; Proxmox tickets stay encrypted server-side in `app_sessions` and auto-renew every 15 minutes (no `PVEAuthCookie` or ticket in `localStorage`). Mutating `/api/*` requests require `X-CSRF-Token`; SPA and JSON routes set `Content-Security-Policy` (`script-src 'self'`).
+- **People, walk-ins & 6 staff roles (`services/people.ts`, `AdminStaff.tsx`, `AdminStudents.tsx`):** roster syncs Proxmox students into `people` and lets Counsellors/Accountants/Owners admit walk-in students (`has_pve_account = false`) before a lab exists. Regrouped admin navigation into 8 role-filtered workspaces (`Today`, `Admissions`, `Students`, `Teaching`, `Careers`, `Money`, `Lab infrastructure`, `System`), added `/admin/staff`, WhatsApp 6-digit forgot-password reset for staff on `/login`, and self-service password change in the masthead.
+- **Notification hub & WhatsApp Cloud API driver (`services/notify.ts`, `services/openwa.ts`):** unified `notify()` across 11 events (`doubt.reply`, `placement.stage`, `exam.graded`, 25%/10% `points.low`, class/fee/enquiry events), student bell inbox, per-event channel toggles, and a pluggable Meta Cloud API `v20.0` driver alongside OpenWA.
+
+Still owed on the live server:
+- [ ] **Console smoke check under `el_session`:** sign in as a student and as a Proxmox admin and open a VM noVNC / LXC xterm.js console (verifies server-side ticket injection end-to-end against live `pveproxy`).
+- [ ] **Staff account & WhatsApp OTP reset:** create one Counsellor account under **Admin → Staff & roles**, sign in on `/login` (lands on **Today** with Admissions & Students only), and test *"Forgot staff password?"* with a linked WhatsApp number.
+
+Next from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): **Phase 2 (Front door)** — unified `leads` (merging Enquiries + Desk + corporate), `/courses/:slug` pages & upcoming batches with seat caps, demo slot booking, and one-click **Admit** conversion.
+
 ---
 
 ## 6. Not in this plan (don't start without the user)
 
-Server-side exam sessions with power lock, console extras, HttpOnly sessions, an instructor tier narrower than admin, LDAP sync. See README "Roadmap" and ADMIN-PLAN section 9 "Later".
+Server-side exam sessions with power lock, console extras, cohort-scoped instructor permissions, LDAP sync. See README "Roadmap" and ADMIN-PLAN section 9 "Later".
 
 ## 7. Handoff checklist when you stop
 

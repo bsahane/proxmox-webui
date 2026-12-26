@@ -1,5 +1,5 @@
 import { Router, type Response } from 'express';
-import { requireAdmin, wrap } from '../middleware/admin.js';
+import { hasRole, requirePveAdmin, requireRole, requireStaff, wrap, type Caller } from '../middleware/admin.js';
 import { asAdmin, pveError } from '../services/proxmox.js';
 import { cancel, enqueue, getJob, listJobs, resume } from '../services/jobs.js';
 import {
@@ -23,7 +23,18 @@ import { forgetStudentInstituteData } from '../services/institute.js';
 import { deleteContact, normalizePhone, saveContacts } from '../services/whatsapp.js';
 import { deleteNote, listNotes, noteDetail, readNote, saveNote } from '../services/notes.js';
 import { regradeAttempt } from '../services/grading.js';
-import { isOwner, autoscaleErrors, normalizeAutoscale, saveSettings, settings } from '../services/settings.js';
+import { autoscaleErrors, normalizeAutoscale, saveSettings, settings } from '../services/settings.js';
+import {
+  createWalkInStudent,
+  listRosterCohorts,
+  listRosterStudents,
+  markStudentsProvisioned,
+  removeCohortFromDb,
+  removePersonFromDb,
+  rosterPve,
+  syncCohortsToDb,
+  updatePersonInDb,
+} from '../services/people.js';
 import { AutoStopScheduleModel } from '../models/AutoStopSchedule.js';
 import { fixRole, fixZone, fleetInventory, readiness } from '../services/readiness.js';
 import {
@@ -68,20 +79,23 @@ import {
 
 export const adminRouter = Router();
 
-// Everything here runs as the calling admin against Proxmox; Proxmox checks each call.
-adminRouter.use(requireAdmin);
+// All admin routes require a staff role; Proxmox cluster mutations additionally require requirePveAdmin.
+adminRouter.use(requireStaff);
+
+const canTeachingOrLab = requireRole('owner', 'trainer', 'lab_admin');
+const canOwnerOrLab = requireRole('owner', 'lab_admin');
 
 const pve = (res: Response) => asAdmin(res.locals as { ticket: string; csrf: string });
 /** The caller's ticket, handed to a job (memory only). */
 const session = (res: Response) => ({ username: res.locals.admin as string, ticket: res.locals.ticket as string, csrf: res.locals.csrf as string });
 
-adminRouter.get('/readiness', wrap(async (_req, res) => {
+adminRouter.get('/readiness', requirePveAdmin, wrap(async (_req, res) => {
   res.json(await readiness(pve(res), session(res)));
 }));
 
 const fixes = { role: fixRole, 'sdn-zone': fixZone } as const;
 
-adminRouter.post('/readiness/:check/fix', wrap(async (req, res) => {
+adminRouter.post('/readiness/:check/fix', requirePveAdmin, wrap(async (req, res) => {
   const check = req.params.check as keyof typeof fixes;
   if (!Object.hasOwn(fixes, check)) {
     res.status(404).json({ message: 'Nothing to fix automatically for that check.' });
@@ -96,7 +110,7 @@ adminRouter.post('/readiness/:check/fix', wrap(async (req, res) => {
 
 const nodeIdParam = (raw: string) => (/^\d{1,9}$/.test(raw) ? Number(raw) : null);
 
-adminRouter.get('/nodes', wrap(async (_req, res) => {
+adminRouter.get('/nodes', requirePveAdmin, wrap(async (_req, res) => {
   const [nodes, labs, blueprints, inv] = await Promise.all([
     listNodes(),
     listLabs(),
@@ -139,7 +153,7 @@ adminRouter.get('/nodes', wrap(async (_req, res) => {
   });
 }));
 
-adminRouter.post('/nodes', wrap(async (req, res) => {
+adminRouter.post('/nodes', requirePveAdmin, wrap(async (req, res) => {
   try {
     const created = await createNode(req.body ?? {});
     await audit(res.locals.admin, 'node.create', created.slug, { host: created.host, port: created.port, priority: created.priority, isPrimary: created.is_primary });
@@ -149,7 +163,7 @@ adminRouter.post('/nodes', wrap(async (req, res) => {
   }
 }));
 
-adminRouter.patch('/nodes/:id', wrap(async (req, res) => {
+adminRouter.patch('/nodes/:id', requirePveAdmin, wrap(async (req, res) => {
   const id = nodeIdParam(req.params.id);
   if (id === null) {
     res.status(404).json({ message: 'No such Proxmox node.' });
@@ -172,7 +186,7 @@ adminRouter.patch('/nodes/:id', wrap(async (req, res) => {
   }
 }));
 
-adminRouter.post('/nodes/:id/probe', wrap(async (req, res) => {
+adminRouter.post('/nodes/:id/probe', requirePveAdmin, wrap(async (req, res) => {
   const id = nodeIdParam(req.params.id);
   const node = id !== null ? await getNode(id) : null;
   if (!node) {
@@ -192,7 +206,7 @@ adminRouter.post('/nodes/:id/probe', wrap(async (req, res) => {
   res.json(toPublicNode(refreshed));
 }));
 
-adminRouter.post('/nodes/:id/wake', wrap(async (req, res) => {
+adminRouter.post('/nodes/:id/wake', requirePveAdmin, wrap(async (req, res) => {
   const id = nodeIdParam(req.params.id);
   const node = id !== null ? await getNode(id) : null;
   if (!node) {
@@ -208,7 +222,7 @@ adminRouter.post('/nodes/:id/wake', wrap(async (req, res) => {
   }
 }));
 
-adminRouter.post('/nodes/:id/shutdown', wrap(async (req, res) => {
+adminRouter.post('/nodes/:id/shutdown', requirePveAdmin, wrap(async (req, res) => {
   const id = nodeIdParam(req.params.id);
   const node = id !== null ? await getNode(id) : null;
   if (!node) {
@@ -235,7 +249,7 @@ adminRouter.post('/nodes/:id/shutdown', wrap(async (req, res) => {
   }
 }));
 
-adminRouter.delete('/nodes/:id', wrap(async (req, res) => {
+adminRouter.delete('/nodes/:id', requirePveAdmin, wrap(async (req, res) => {
   const id = nodeIdParam(req.params.id);
   if (id === null) {
     res.status(404).json({ message: 'No such Proxmox node.' });
@@ -252,7 +266,7 @@ adminRouter.delete('/nodes/:id', wrap(async (req, res) => {
   }
 }));
 
-adminRouter.put('/autoscale', wrap(async (req, res) => {
+adminRouter.put('/autoscale', requirePveAdmin, wrap(async (req, res) => {
   const autoscale = normalizeAutoscale(req.body);
   const errors = autoscaleErrors(autoscale);
   if (errors.length) {
@@ -264,13 +278,13 @@ adminRouter.put('/autoscale', wrap(async (req, res) => {
   res.json(saved.autoscale);
 }));
 
-/* ── Cohorts (Proxmox groups named cohort-<id>) ───────────────────────── */
+/* ── Cohorts (Proxmox groups named cohort-<id>, mirrored in batches) ──── */
 
 adminRouter.get('/cohorts', wrap(async (_req, res) => {
-  res.json(await listCohorts(pve(res)));
+  res.json(await listRosterCohorts(rosterPve(res.locals)));
 }));
 
-adminRouter.post('/cohorts', wrap(async (req, res) => {
+adminRouter.post('/cohorts', requirePveAdmin, wrap(async (req, res) => {
   const id = String(req.body?.id ?? '').trim();
   const comment = String(req.body?.comment ?? '').trim().slice(0, 200);
   if (!COHORT_RE.test(id)) {
@@ -278,46 +292,70 @@ adminRouter.post('/cohorts', wrap(async (req, res) => {
     return;
   }
   await createCohort(pve(res), id, comment);
+  await syncCohortsToDb([{ id, comment }]);
   await audit(res.locals.admin, 'cohort.create', id);
   res.status(201).json({ id, comment });
 }));
 
-adminRouter.delete('/cohorts/:id', wrap(async (req, res) => {
+adminRouter.delete('/cohorts/:id', requirePveAdmin, wrap(async (req, res) => {
   const id = req.params.id;
   if (!COHORT_RE.test(id)) {
     res.status(400).json({ message: 'Invalid cohort.' });
     return;
   }
-  const members = (await listStudents(pve(res))).filter((s) => s.cohort === id).length;
+  const members = (await listRosterStudents(pve(res))).filter((s) => s.cohort === id).length;
   if (members) {
     res.status(409).json({ message: `Move or delete its ${members} student${members === 1 ? '' : 's'} first.` });
     return;
   }
   await deleteCohort(pve(res), id);
+  await removeCohortFromDb(id);
   await forgetInPosts({ cohort: id });
   await audit(res.locals.admin, 'cohort.delete', id);
   res.status(204).end();
 }));
 
-/* ── Students (@pve users in a cohort) ────────────────────────────────── */
+/* ── Students (@pve users in a cohort, plus walk-in people rows) ──────── */
 
 const MAX_IMPORT = 200;
 const validExpire = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
 
-/** Look up a student by userid; answers 404 itself when it isn't one. */
+/** Look up a Proxmox student by userid; answers 404 itself when it isn't one. */
 async function findStudent(res: Response, userid: string) {
   const s = USERID_RE.test(userid) ? (await listStudents(pve(res))).find((x) => x.userid === userid) : undefined;
   if (!s) res.status(404).json({ message: `${userid} isn’t a student here (an @pve user in a cohort).` });
   return s;
 }
 
+/** Look up any student (including walk-ins) in the merged roster; answers 404 itself when missing. */
+async function findRosterStudent(res: Response, userid: string) {
+  const s = USERID_RE.test(userid) ? (await listRosterStudents(rosterPve(res.locals))).find((x) => x.userid === userid) : undefined;
+  if (!s) res.status(404).json({ message: `${userid} isn’t a student here.` });
+  return s;
+}
+
 adminRouter.get('/students', wrap(async (_req, res) => {
-  const students = await listStudents(pve(res));
+  const students = await listRosterStudents(rosterPve(res.locals));
   const pointsByUser = await ensureStudentPoints(students.map((s) => s.userid));
   res.json(students.map((s) => ({ ...s, points: pointsByUser.get(s.userid)! })));
 }));
 
-adminRouter.post('/students', wrap(async (req, res) => {
+/** Register a walk-in student into `people` (+ optional `student_contacts`) before a Proxmox account or lab exists. */
+adminRouter.post('/students/walk-in', requireRole('owner', 'counsellor', 'accountant'), wrap(async (req, res) => {
+  const out = await createWalkInStudent(req.body ?? {}, res.locals.admin);
+  if ('error' in out) {
+    res.status(out.status ?? 400).json({ message: out.error });
+    return;
+  }
+  const pointsByUser = await ensureStudentPoints([out.student.userid]);
+  await audit(res.locals.admin, 'student.walk_in', out.student.userid, {
+    cohort: out.student.cohort,
+    phone: out.student.phone ? 'set' : 'none',
+  });
+  res.status(201).json({ ...out.student, points: pointsByUser.get(out.student.userid)! });
+}));
+
+adminRouter.post('/students', requirePveAdmin, wrap(async (req, res) => {
   const { cohort, expire = 0, users, initialPoints } = req.body ?? {};
   if (!Array.isArray(users) || !users.length || users.length > MAX_IMPORT) {
     res.status(400).json({ message: `Send between 1 and ${MAX_IMPORT} students at a time.` });
@@ -360,6 +398,7 @@ adminRouter.post('/students', wrap(async (req, res) => {
 
   const result = await createStudents(pve(res), cohort, expire, rows);
   if (result.created.length) {
+    await markStudentsProvisioned(cohort, expire, rows, result.created.map((c) => c.userid));
     const startSec = pointsToSeconds(startPts);
     await ensureStudentPoints(
       result.created.map((c) => c.userid),
@@ -383,14 +422,14 @@ adminRouter.post('/students', wrap(async (req, res) => {
   res.status(201).json(result);
 }));
 
-adminRouter.get('/students/:userid/points', wrap(async (req, res) => {
-  const s = await findStudent(res, req.params.userid);
+adminRouter.get('/students/:userid/points', canOwnerOrLab, wrap(async (req, res) => {
+  const s = await findRosterStudent(res, req.params.userid);
   if (!s) return;
   const [points, ledger] = await Promise.all([getStudentPoints(s.userid), listPointLedger(s.userid, 50)]);
   res.json({ points, ledger });
 }));
 
-adminRouter.post('/students/points', wrap(async (req, res) => {
+adminRouter.post('/students/points', requirePveAdmin, wrap(async (req, res) => {
   const { userids, mode, points: rawPoints, reason } = req.body ?? {};
   if (!Array.isArray(userids) || !userids.length || userids.length > MAX_IMPORT) {
     res.status(400).json({ message: `Pick between 1 and ${MAX_IMPORT} students.` });
@@ -432,7 +471,7 @@ adminRouter.post('/students/points', wrap(async (req, res) => {
   res.json({ updated });
 }));
 
-adminRouter.patch('/students', wrap(async (req, res) => {
+adminRouter.patch('/students', requirePveAdmin, wrap(async (req, res) => {
   const { userids, enable, expire, cohort } = req.body ?? {};
   const change: { enable?: boolean; expire?: number; cohort?: string } = {};
   if (enable !== undefined) change.enable = enable === true;
@@ -462,6 +501,7 @@ adminRouter.patch('/students', wrap(async (req, res) => {
     }
     try {
       await updateStudent(pve(res), s, change);
+      await updatePersonInDb(id, change);
       updated.push(id);
     } catch (e) {
       failed.push({ userid: id, error: pveError(e) });
@@ -471,7 +511,7 @@ adminRouter.patch('/students', wrap(async (req, res) => {
   res.json({ updated, failed });
 }));
 
-adminRouter.post('/students/:userid/password', wrap(async (req, res) => {
+adminRouter.post('/students/:userid/password', requirePveAdmin, wrap(async (req, res) => {
   const s = await findStudent(res, req.params.userid);
   if (!s) return;
   const confirmation = typeof req.body?.confirmationPassword === 'string' ? req.body.confirmationPassword : undefined;
@@ -484,15 +524,18 @@ adminRouter.post('/students/:userid/password', wrap(async (req, res) => {
   res.json({ userid: s.userid, password });
 }));
 
-adminRouter.delete('/students/:userid', wrap(async (req, res) => {
-  const s = await findStudent(res, req.params.userid);
+adminRouter.delete('/students/:userid', requirePveAdmin, wrap(async (req, res) => {
+  const s = await findRosterStudent(res, req.params.userid);
   if (!s) return;
   const labs = await labCount(s.userid);
   if (labs) {
     res.status(409).json({ message: `${s.userid} still has ${plural(labs, 'lab')}. Delete ${labs === 1 ? 'it' : 'them'} under Labs first.` });
     return;
   }
-  await deleteStudent(pve(res), s.userid);
+  if (s.has_pve_account) {
+    await deleteStudent(pve(res), s.userid);
+  }
+  await removePersonFromDb(s.userid);
   await deleteStudentPoints(s.userid);
   await forgetInPosts({ userid: s.userid });
   await deleteContact(s.userid);
@@ -522,12 +565,12 @@ function readBlueprint(res: Response, body: any) {
 
 const blueprintId = (raw: string) => (/^\d{1,9}$/.test(raw) ? Number(raw) : null);
 
-adminRouter.get('/blueprints', wrap(async (_req, res) => {
+adminRouter.get('/blueprints', canTeachingOrLab, wrap(async (_req, res) => {
   res.json(await listBlueprints());
 }));
 
 /** Dry run for the editor: structural errors, live template warnings and per-node capacity. Saves nothing. */
-adminRouter.post('/blueprints/check', wrap(async (req, res) => {
+adminRouter.post('/blueprints/check', requirePveAdmin, wrap(async (req, res) => {
   const spec = normalizeSpec(req.body?.spec);
   const { templates, nodes } = await fleetInventory(session(res));
   res.json({
@@ -539,7 +582,7 @@ adminRouter.post('/blueprints/check', wrap(async (req, res) => {
 }));
 
 /** Build small Rocky 9 VM stand-ins for the layout's missing templates, so it can be provisioned before real RHEL templates exist. */
-adminRouter.post('/blueprints/placeholder-templates', wrap(async (req, res) => {
+adminRouter.post('/blueprints/placeholder-templates', requirePveAdmin, wrap(async (req, res) => {
   const spec = normalizeSpec(req.body?.spec);
   let plan;
   try {
@@ -563,7 +606,7 @@ adminRouter.post('/blueprints/placeholder-templates', wrap(async (req, res) => {
   });
 }));
 
-adminRouter.post('/blueprints', wrap(async (req, res) => {
+adminRouter.post('/blueprints', requirePveAdmin, wrap(async (req, res) => {
   const slug = String(req.body?.slug ?? '').trim();
   if (!SLUG_RE.test(slug)) {
     res.status(400).json({ message: 'Short name must be 2–24 lowercase letters, digits or -, starting with a letter (it becomes part of pool names).' });
@@ -581,7 +624,7 @@ adminRouter.post('/blueprints', wrap(async (req, res) => {
   }
 }));
 
-adminRouter.put('/blueprints/:id', wrap(async (req, res) => {
+adminRouter.put('/blueprints/:id', requirePveAdmin, wrap(async (req, res) => {
   const id = blueprintId(req.params.id);
   if (id === null) {
     res.status(404).json({ message: 'No such blueprint.' });
@@ -599,7 +642,7 @@ adminRouter.put('/blueprints/:id', wrap(async (req, res) => {
 }));
 
 // ponytail: refuses while labs use the blueprint (foreign key); add an archived flag if old layouts must stay listed.
-adminRouter.delete('/blueprints/:id', wrap(async (req, res) => {
+adminRouter.delete('/blueprints/:id', requirePveAdmin, wrap(async (req, res) => {
   const id = blueprintId(req.params.id);
   let slug: string | null;
   try {
@@ -620,7 +663,7 @@ adminRouter.delete('/blueprints/:id', wrap(async (req, res) => {
 /* ── Templates made from prepared machines or whole labs ─────────────── */
 
 /** Machines a template can be made from, across online nodes. */
-adminRouter.get('/templates/sources', wrap(async (_req, res) => {
+adminRouter.get('/templates/sources', requirePveAdmin, wrap(async (_req, res) => {
   const { guests, unreachable } = await fleetGuests(session(res));
   res.json({ guests: guests.filter((g) => !g.template), unreachable });
 }));
@@ -641,7 +684,7 @@ async function startCapture(res: Response, payload: CapturePayload): Promise<str
   return jobId;
 }
 
-adminRouter.post('/templates', wrap(async (req, res) => {
+adminRouter.post('/templates', requirePveAdmin, wrap(async (req, res) => {
   const vmid = Number(req.body?.vmid);
   const name = String(req.body?.name ?? '').trim().toLowerCase();
   if (!TEMPLATE_NAME_RE.test(name)) {
@@ -672,7 +715,7 @@ adminRouter.post('/templates', wrap(async (req, res) => {
 }));
 
 /** Save a prepared lab as a reusable blueprint: one template per machine, plus the same layout pointing at them. */
-adminRouter.post('/labs/:id/template', wrap(async (req, res) => {
+adminRouter.post('/labs/:id/template', requirePveAdmin, wrap(async (req, res) => {
   const slug = String(req.body?.slug ?? '').trim();
   const name = String(req.body?.name ?? '').trim();
   if (!SLUG_RE.test(slug)) {
@@ -726,11 +769,11 @@ adminRouter.post('/labs/:id/template', wrap(async (req, res) => {
 
 /* ── Notes and question papers (Markdown, shared per student and course) ─ */
 
-adminRouter.get('/notes', wrap(async (_req, res) => {
+adminRouter.get('/notes', canTeachingOrLab, wrap(async (_req, res) => {
   res.json(await listNotes());
 }));
 
-adminRouter.get('/notes/:id', wrap(async (req, res) => {
+adminRouter.get('/notes/:id', canTeachingOrLab, wrap(async (req, res) => {
   const id = blueprintId(req.params.id);
   const detail = id === null ? null : await noteDetail(id);
   if (detail === null) {
@@ -767,10 +810,10 @@ const putNote = wrap(async (req, res) => {
   });
   res.status(id === null ? 201 : 200).json({ id: saved });
 });
-adminRouter.post('/notes', putNote);
-adminRouter.put('/notes/:id', putNote);
+adminRouter.post('/notes', canTeachingOrLab, putNote);
+adminRouter.put('/notes/:id', canTeachingOrLab, putNote);
 
-adminRouter.delete('/notes/:id', wrap(async (req, res) => {
+adminRouter.delete('/notes/:id', canTeachingOrLab, wrap(async (req, res) => {
   const id = blueprintId(req.params.id);
   const title = id === null ? null : await deleteNote(id);
   if (title === null) {
@@ -817,25 +860,35 @@ async function fleetGuestsByNodeAndPool(res: Response) {
   const nodes = await listNodes();
   const byNodeId = new Map<number, Map<string, any[]>>();
   if (!nodes.length) {
-    byNodeId.set(0, await guestsByPool(pve(res)));
+    if (res.locals.ticket) {
+      try {
+        byNodeId.set(0, await guestsByPool(pve(res)));
+      } catch {
+        /* caller has no direct Proxmox ticket */
+      }
+    }
     return { nodes, byNodeId };
   }
   await Promise.all(
     nodes.map(async (n) => {
       if (n.power_state !== 'online') return;
       try {
-        const api = asNodeClient(n, session(res), 10_000);
+        const api = asNodeClient(n, res.locals.ticket ? session(res) : undefined, 10_000);
         byNodeId.set(n.id, await guestsByPool(api));
       } catch {
-        /* node temporarily unreachable */
+        /* node temporarily unreachable or caller has no direct Proxmox ticket */
       }
     }),
   );
   return { nodes, byNodeId };
 }
 
-adminRouter.get('/labs', wrap(async (_req, res) => {
-  const [labs, { nodes, byNodeId }, students] = await Promise.all([listLabs(), fleetGuestsByNodeAndPool(res), listStudents(pve(res))]);
+adminRouter.get('/labs', canTeachingOrLab, wrap(async (_req, res) => {
+  const [labs, { nodes, byNodeId }, students] = await Promise.all([
+    listLabs(),
+    fleetGuestsByNodeAndPool(res),
+    listRosterStudents(rosterPve(res.locals)),
+  ]);
   const pointsByUser = await ensureStudentPoints(labs.map((l) => l.username));
   const primary = nodes.find((n) => n.is_primary);
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
@@ -892,7 +945,7 @@ adminRouter.get('/labs', wrap(async (_req, res) => {
 }));
 
 /** Ready labs nobody has started for `days` days (or ever) across all online nodes, for reclaiming. */
-adminRouter.get('/labs/idle', wrap(async (req, res) => {
+adminRouter.get('/labs/idle', requirePveAdmin, wrap(async (req, res) => {
   const days = Number(req.query.days ?? 14);
   if (!Number.isInteger(days) || days < 1 || days > 365) {
     res.status(400).json({ message: 'Idle days must be a whole number from 1 to 365.' });
@@ -931,7 +984,7 @@ adminRouter.get('/labs/idle', wrap(async (req, res) => {
  * machines materialize onto any online node when the student clicks Launch Lab).
  * Pass `onDemand = false` to pre-provision immediately onto online nodes in a background job.
  */
-adminRouter.post('/labs', wrap(async (req, res) => {
+adminRouter.post('/labs', requirePveAdmin, wrap(async (req, res) => {
   const {
     blueprintId: rawId,
     users,
@@ -1067,7 +1120,7 @@ adminRouter.post('/labs', wrap(async (req, res) => {
 
 const MAX_AUTOSTOP_MINUTES = 24 * 60;
 
-adminRouter.post('/labs/actions', wrap(async (req, res) => {
+adminRouter.post('/labs/actions', requirePveAdmin, wrap(async (req, res) => {
   const { ids, action, minutes, endsAt: rawEnd } = req.body ?? {};
   if (!Object.hasOwn(LAB_ACTIONS, action)) {
     res.status(400).json({ message: 'Unknown action.' });
@@ -1280,11 +1333,11 @@ adminRouter.post('/labs/actions', wrap(async (req, res) => {
 /* ── Practice exams ───────────────────────────────────────────────────── */
 
 /** Everyone's timed exams, newest first: who is sitting one now, and how earlier ones went. */
-adminRouter.get('/exams', wrap(async (_req, res) => {
+adminRouter.get('/exams', canTeachingOrLab, wrap(async (_req, res) => {
   res.json(await listExams(null, 200));
 }));
 
-adminRouter.post('/exams/:id/grade', wrap(async (req, res) => {
+adminRouter.post('/exams/:id/grade', canTeachingOrLab, wrap(async (req, res) => {
   const id = blueprintId(req.params.id);
   if (id === null) {
     res.status(404).json({ message: 'That exam attempt wasn’t found.' });
@@ -1303,7 +1356,7 @@ adminRouter.post('/exams/:id/grade', wrap(async (req, res) => {
 
 const AUDIT_FILTER_RE = /^[A-Za-z0-9@._!-]{1,64}$/;
 
-adminRouter.get('/audit', wrap(async (req, res) => {
+adminRouter.get('/audit', canOwnerOrLab, wrap(async (req, res) => {
   const limit = Number(req.query.limit ?? 100);
   const actor = typeof req.query.actor === 'string' ? req.query.actor.trim() : '';
   const action = typeof req.query.action === 'string' ? req.query.action.trim() : '';
@@ -1315,18 +1368,18 @@ adminRouter.get('/audit', wrap(async (req, res) => {
     res.status(400).json({ message: 'Filters are short names like root@pam or lab. (letters, digits, @ . _ ! -).' });
     return;
   }
-  res.json(await listAudit({ limit, actor, action, fees: isOwner(res.locals.admin) }));
+  res.json(await listAudit({ limit, actor, action, fees: hasRole(res.locals.caller as Caller, 'owner') }));
 }));
 
 /* ── Jobs ─────────────────────────────────────────────────────────────── */
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-adminRouter.get('/jobs', wrap(async (_req, res) => {
+adminRouter.get('/jobs', canOwnerOrLab, wrap(async (_req, res) => {
   res.json(await listJobs());
 }));
 
-adminRouter.get('/jobs/:id', wrap(async (req, res) => {
+adminRouter.get('/jobs/:id', canOwnerOrLab, wrap(async (req, res) => {
   const job = UUID_RE.test(req.params.id) ? await getJob(req.params.id) : null;
   if (!job) {
     res.status(404).json({ message: 'No such job.' });
@@ -1336,7 +1389,7 @@ adminRouter.get('/jobs/:id', wrap(async (req, res) => {
 }));
 
 /** Resume a paused or failed job with the caller's fresh ticket; finished steps are skipped. */
-adminRouter.post('/jobs/:id/resume', wrap(async (req, res) => {
+adminRouter.post('/jobs/:id/resume', requirePveAdmin, wrap(async (req, res) => {
   if (!UUID_RE.test(req.params.id) || !(await resume(req.params.id, session(res)))) {
     res.status(409).json({ message: 'Only paused or failed jobs can be resumed.' });
     return;
@@ -1345,7 +1398,7 @@ adminRouter.post('/jobs/:id/resume', wrap(async (req, res) => {
   res.status(202).end();
 }));
 
-adminRouter.post('/jobs/:id/cancel', wrap(async (req, res) => {
+adminRouter.post('/jobs/:id/cancel', requirePveAdmin, wrap(async (req, res) => {
   if (!UUID_RE.test(req.params.id) || !(await cancel(req.params.id))) {
     res.status(409).json({ message: 'That job has already finished.' });
     return;

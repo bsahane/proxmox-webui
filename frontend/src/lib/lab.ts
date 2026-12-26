@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { explain, proxmoxApi } from '@/services/proxmox-api';
 import { useAuthStore } from '@/stores/auth-store';
 import type { MeterTone } from '@/components/ui/meter';
-import type { Machine, PowerAction, Schedules, StudentFleetResponse, StudentPointsSummary } from '@/types/proxmox';
+import type { Machine, PowerAction, Schedules, StaffRole, StudentFleetResponse, StudentPointsSummary } from '@/types/proxmox';
 
 export type LabAction = PowerAction | 'rebuild';
 
@@ -37,9 +37,10 @@ export function statusOf(m: Machine, pending: LabAction | null) {
 
 export function useMyFleet() {
   const username = useAuthStore((s) => s.username);
+  const canUseLab = useAuthStore((s) => s.isStudent || s.hasPveAdmin);
   return useQuery({
     queryKey: ['machines', username],
-    enabled: username !== null,
+    enabled: username !== null && canUseLab,
     queryFn: () => proxmoxApi.myFleet(),
     refetchInterval: (q) => {
       const busy = q.state.data?.labs.some((l) =>
@@ -70,10 +71,27 @@ export function usePublicCourses() {
 /** '' until loaded or when not set; callers fall back to APP_NAME or leave it out. */
 export const useInstituteName = () => usePublicCourses().data?.institute.name ?? '';
 
-/** Keyed by user so signing out and in as a student never shows a cached "admin". */
-export function useIsAdmin() {
-  const username = useAuthStore((s) => s.username);
-  return useQuery({ queryKey: ['isAdmin', username], enabled: username !== null, queryFn: () => proxmoxApi.isAdmin(), staleTime: Infinity, retry: false });
+/** Role check across staff workspaces; 'owner' satisfies every workspace role check. */
+export function hasStaffRole(roles: readonly StaffRole[], ...allowed: StaffRole[]): boolean {
+  if (!roles.length) return false;
+  if (roles.includes('owner')) return true;
+  if (!allowed.length) return roles.length > 0;
+  return allowed.some((r) => roles.includes(r));
+}
+
+export function useHasPveAdmin(): boolean {
+  return useAuthStore((s) => s.hasPveAdmin);
+}
+
+export function useHasRole(...allowed: StaffRole[]): boolean {
+  const roles = useAuthStore((s) => s.roles);
+  return hasStaffRole(roles, ...allowed);
+}
+
+/** Synchronous staff/admin check backed by the app session store (never hits /api2/json/access/permissions). */
+export function useIsAdmin(): { data: boolean; isLoading: false; isError: false } {
+  const isStaff = useAuthStore((s) => s.isStaff);
+  return { data: isStaff, isLoading: false, isError: false };
 }
 
 export function useSchedules(machines: Machine[] | undefined) {

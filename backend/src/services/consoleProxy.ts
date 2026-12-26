@@ -4,7 +4,8 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import net from 'node:net';
 import tls from 'node:tls';
 import type { Duplex } from 'node:stream';
-import { authCookie, NODE_RE, verifyTicketIdentity } from './proxmox.js';
+import { NODE_RE, verifyTicketIdentity } from './proxmox.js';
+import { requestPveTicket } from '../middleware/admin.js';
 import { nodeDecryptedToken } from './nodes.js';
 import { authorizeGuestAccess, resolveRegisteredNode, type ResolvedGuestAccess } from './studentAccess.js';
 import { logger } from '../utils/logger.js';
@@ -418,11 +419,12 @@ export const consoleRouter = Router();
 // Entry HTML iframe: GET /api/console/:nodeSlug/:type/:vmid?name=servera
 consoleRouter.get('/:nodeSlug/:type/:vmid', async (req: Request, res: Response) => {
   try {
-    const ticket = authCookie(req.headers.cookie);
-    if (!ticket) {
+    const pveAuth = await requestPveTicket(req, { skipCsrf: true });
+    if (!pveAuth) {
       res.status(401).send('Sign in to Exam Lab first.');
       return;
     }
+    const { ticket } = pveAuth;
     const { nodeSlug, type } = req.params;
     const vmid = Number(req.params.vmid);
     if (!NODE_RE.test(nodeSlug) || (type !== 'qemu' && type !== 'lxc') || !Number.isInteger(vmid) || vmid < 1) {
@@ -488,11 +490,12 @@ consoleRouter.get('/:nodeSlug/:type/:vmid', async (req: Request, res: Response) 
 // Scoped static assets & vncproxy/termproxy calls inside the iframe
 consoleRouter.all('/:nodeSlug/:type/:vmid/pve/*', async (req: Request, res: Response) => {
   try {
-    const ticket = authCookie(req.headers.cookie);
-    if (!ticket) {
+    const pveAuth = await requestPveTicket(req, { skipCsrf: true });
+    if (!pveAuth) {
       res.status(401).json({ message: 'Sign in first.' });
       return;
     }
+    const { ticket } = pveAuth;
     const { nodeSlug, type } = req.params;
     const vmid = Number(req.params.vmid);
     if (!NODE_RE.test(nodeSlug) || (type !== 'qemu' && type !== 'lxc') || !Number.isInteger(vmid) || vmid < 1) {
@@ -536,7 +539,7 @@ consoleRouter.all('/:nodeSlug/:type/:vmid/pve/*', async (req: Request, res: Resp
     }
 
     // API calls (vncproxy / termproxy / status/current): full guest ownership check + strict allowlist
-    const csrf = req.get('CSRFPreventionToken') ?? '';
+    const csrf = pveAuth.csrf || req.get('CSRFPreventionToken') || '';
     const access = await authorizeGuestAccess(ticket, nodeSlug, vmid, 'VM.Console', csrf);
     if (!access || access.guest.type !== type) {
       res.status(403).json({ message: 'Console access denied.' });
@@ -606,7 +609,8 @@ export function attachConsoleWebSocketUpgrade(server: HttpServer): void {
       const vmid = Number(m[3]);
       const subpath = m[4];
 
-      const ticket = authCookie(req.headers.cookie);
+      const pveAuth = await requestPveTicket(req, { skipCsrf: true });
+      const ticket = pveAuth?.ticket ?? null;
       if (!ticket || !NODE_RE.test(nodeSlug) || !Number.isInteger(vmid) || vmid < 1) {
         deny(401, 'Unauthorized');
         return;

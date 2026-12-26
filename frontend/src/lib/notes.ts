@@ -8,10 +8,11 @@ export const NOTE_KIND: Record<NoteKind, string> = { paper: 'Question paper', no
 /** Documents an instructor shared with this account; polled so a paper released mid-class shows up by itself. */
 export function useNotes(): CourseNote[] {
   const username = useAuthStore((s) => s.username);
+  const canUseLab = useAuthStore((s) => s.isStudent || s.hasPveAdmin);
   const notes = useQuery({
     queryKey: ['notes', username],
     queryFn: () => proxmoxApi.notes(),
-    enabled: username !== null,
+    enabled: username !== null && canUseLab,
     refetchInterval: 60_000,
   });
   return notes.data ?? [];

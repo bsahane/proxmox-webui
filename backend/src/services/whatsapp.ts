@@ -1,6 +1,6 @@
 import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
-import { NUMBER_ID_RE, gateway, getNumber, sendText, type WaNumber } from './openwa.js';
+import { NUMBER_ID_RE, activeWhatsAppDriver, gateway, getNumber, listNumbers, sendText, whatsappCloudConfig, type SendResult, type WaNumber } from './openwa.js';
 import { settings } from './settings.js';
 
 /**
@@ -83,11 +83,33 @@ export const personalise = (body: string, name: string) => body.replaceAll('{nam
 
 /** The number to send from, or why it can't send right now. */
 export async function readySender(numberId: unknown): Promise<WaNumber | { error: string }> {
+  if (activeWhatsAppDriver().name === 'cloud_api') {
+    const cfg = whatsappCloudConfig();
+    if (!cfg) return { error: 'WhatsApp Cloud API isn’t set up yet. Add your Phone Number ID and access token first.' };
+    return { id: cfg.phoneNumberId, name: 'Cloud API', status: 'ready', phone: null, lastError: null };
+  }
   if (!NUMBER_ID_RE.test(String(numberId ?? ''))) return { error: 'Pick the number to send from.' };
   const from = await getNumber(String(numberId));
   if (settings().waNumbers[from.id]?.off) return { error: `“${from.name}” is switched off. Switch it on or pick another number.` };
   if (from.status !== 'ready') return { error: `“${from.name}” isn’t connected. Connect it first or pick another number.` };
   return from;
+}
+
+/** Pick an explicit sender when given, otherwise the active Cloud API number or first connected & enabled OpenWA number. */
+export async function defaultReadySender(preferredNumberId?: string): Promise<WaNumber | { error: string }> {
+  if (activeWhatsAppDriver().name === 'cloud_api') return readySender(preferredNumberId);
+  if (preferredNumberId) return readySender(preferredNumberId);
+  if (!gateway()) return { error: 'WhatsApp isn’t set up yet.' };
+
+  for (const hint of [settings().classAlerts.numberId, settings().institute.enquiryNumberId]) {
+    if (hint && NUMBER_ID_RE.test(hint)) {
+      const candidate = await readySender(hint).catch(() => null);
+      if (candidate && !('error' in candidate)) return candidate;
+    }
+  }
+  const all = await listNumbers();
+  const hit = all.find((n) => n.status === 'ready' && !settings().waNumbers[n.id]?.off);
+  return hit ?? { error: 'No connected WhatsApp number is switched on.' };
 }
 
 export async function createBroadcast(from: Pick<WaNumber, 'id' | 'name'>, body: string, to: Recipient[], actor: string): Promise<number> {
@@ -172,9 +194,13 @@ const finish = (id: string, status: string, error: string | null = null) =>
 
 let busy = false;
 
+function dispatchViaActiveDriver(numberId: string, to: string, text: string, key: string): Promise<SendResult> {
+  return activeWhatsAppDriver().deliver(numberId, to, text, key);
+}
+
 /** Send the next message of every number that isn't paused. Exported for tests. */
 // ponytail: numbers share one tick, so a slow answer on one holds the others up to 45 s; give each its own loop if that shows.
-export async function sendNext(send: typeof sendText = sendText): Promise<void> {
+export async function sendNext(send: typeof sendText = dispatchViaActiveDriver): Promise<void> {
   if (busy) return;
   busy = true;
   try {
@@ -209,7 +235,7 @@ export async function sendNext(send: typeof sendText = sendText): Promise<void> 
 let timer: NodeJS.Timeout | null = null;
 
 export function startOutbox(): void {
-  timer ??= setInterval(() => void (gateway() && sendNext()), EVERY_MS);
+  timer ??= setInterval(() => void (activeWhatsAppDriver().configured() && sendNext()), EVERY_MS);
 }
 
 export function stopOutbox(): void {

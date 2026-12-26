@@ -1,4 +1,4 @@
-import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import Cookies from 'js-cookie';
 import type { StartedExam } from '@/types/proxmox';
 import type { CourseInput, EnrolmentStatus, EnrolmentTerms, FeeBook, OwnerState, PaymentMethod } from '@/types/proxmox';
@@ -8,83 +8,170 @@ import type {
   EnquiryStatus, ExamSlot, ExamSlotInput, Institute, MyCourse, PlacementJob, PlacementJobInput, PublicCertificate, PublicCourse,
   SessionInput, StudentProfile, StudentProfileInput, SurveyPace,
 } from '@/types/proxmox';
-import type { AdminPost, Audience, AiProviderInput, DeskMessage, NumberUse, DeskState, StudyHelp, PostInput, UpdateItem, WhatsAppBroadcast, WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState } from '@/types/proxmox';
-import type { AdminNote, AdminSettings, AuditEntry, AutoscaleSettings, IdleLab, Blueprint, BlueprintCheck, BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, ExamAttempt, ExamProgress, HostChange, Job, Lab, LabAction, LabNetwork, NewStudent, NodesFleetResponse, NoteInput, PointLedgerEntry, PowerDriver, ProxmoxNodeItem, Student, StudentFleetResponse, StudentPointsSummary, TemplateSource, Machine, PowerAction, PublicSettings, Readiness, ReadinessCheck, Realm, Schedules, Ticket } from '@/types/proxmox';
+import type {
+  AdminPost, Audience, AiProviderInput, DeskMessage, MyNotificationsResponse, NotificationSettings,
+  NotificationSettingsPatch, NumberUse, DeskState, StudyHelp, PostInput, UpdateItem, WhatsAppBroadcast,
+  WhatsAppContact, WhatsAppNumber, WhatsAppRecipient, WhatsAppState,
+} from '@/types/proxmox';
+import type {
+  AdminNote, AdminSettings, AuditEntry, AuthenticatedSessionView, AutoscaleSettings, Blueprint, BlueprintCheck,
+  BlueprintSpec, BulkResult, Cohort, CourseNote, CreateStudentsResult, Credential, ExamAttempt, ExamProgress,
+  HostChange, IdleLab, Job, Lab, LabAction, LabNetwork, Machine, NewStudent, NodesFleetResponse, NoteInput,
+  PointLedgerEntry, PowerAction, PowerDriver, ProxmoxNodeItem, PublicSettings, Readiness, ReadinessCheck,
+  Realm, Schedules, SessionView, StaffRole, StaffUser, StaffUserInput, Student, StudentFleetResponse,
+  StudentPointsSummary, TemplateSource, WalkInStudentInput,
+} from '@/types/proxmox';
 
-// Everything goes through the same-origin nginx proxy (Vite proxy in dev), never straight to Proxmox.
-const pve = axios.create({ baseURL: '/api2/json/', timeout: 30000 });
+export interface SessionMeta {
+  username: string;
+  displayName: string;
+  roles: StaffRole[];
+  isStudent: boolean;
+  hasPveAdmin: boolean;
+  ownerClaimed: boolean;
+  csrfToken: string;
+  timestamp: number;
+}
+
+// Everything goes through the same-origin backend API proxy; Proxmox tickets stay encrypted in Postgres behind HttpOnly el_session.
+const authApi = axios.create({ baseURL: '/api/auth/', timeout: 25000 });
 const backend = axios.create({ baseURL: '/api/autostop/', timeout: 15000 });
 const labsApi = axios.create({ baseURL: '/api/labs/', timeout: 185000 });
 const settingsApi = axios.create({ baseURL: '/api/settings/', timeout: 20000 });
-// Admin work runs as the admin against Proxmox, so it needs their CSRF token too. Applying SDN can take minutes.
+// Applying SDN can take minutes.
 const adminApi = axios.create({ baseURL: '/api/admin/', timeout: 6 * 60_000 });
 const updatesApi = axios.create({ baseURL: '/api/updates/', timeout: 20000 });
 const messagingApi = axios.create({ baseURL: '/api/admin/messaging/', timeout: 130_000 }); // starting a WhatsApp number is slow
 const academyApi = axios.create({ baseURL: '/api/admin/academy/', timeout: 30_000 });
 const publicApi = axios.create({ baseURL: '/api/public/', timeout: 15_000 }); // no session: anyone may use it
-const meApi = axios.create({ baseURL: '/api/me/', timeout: 20_000 });
-const SESSION_KEY = 'proxmox_session';
-const TICKET_LIFETIME = 2 * 60 * 60 * 1000; // Proxmox tickets expire after 2 h
+const meApi = axios.create({ baseURL: '/api/me/', timeout: 20000 });
 
-let ticket: Ticket | null = null;
+const SESSION_META_KEY = 'skynet_session_meta';
+const LEGACY_SESSION_KEY = 'proxmox_session';
+const SESSION_LIFETIME = 12 * 60 * 60 * 1000; // 12 h app session lifetime
+
+let sessionMeta: SessionMeta | null = null;
 let renewedAt = 0;
-let renewing: Promise<void> | null = null;
+let renewing: Promise<AuthenticatedSessionView | null> | null = null;
 let onUnauthorized: () => void = () => {};
+let onSessionUpdate: (meta: SessionMeta | null) => void = () => {};
+
+function clearLegacyArtifacts() {
+  try {
+    localStorage.removeItem(LEGACY_SESSION_KEY);
+  } catch {
+    /* ignore storage errors */
+  }
+  Cookies.remove('PVEAuthCookie', { path: '/' });
+}
+
+clearLegacyArtifacts();
 
 const withCsrf = (config: InternalAxiosRequestConfig) => {
-  if (ticket && config.method !== 'get') config.headers.CSRFPreventionToken = ticket.CSRFPreventionToken;
+  if (sessionMeta?.csrfToken && (config.method ?? 'get').toLowerCase() !== 'get') {
+    config.headers['X-CSRF-Token'] = sessionMeta.csrfToken;
+  }
   return config;
 };
-pve.interceptors.request.use(withCsrf);
-labsApi.interceptors.request.use(withCsrf);
-adminApi.interceptors.request.use(withCsrf);
-updatesApi.interceptors.request.use(withCsrf);
-messagingApi.interceptors.request.use(withCsrf);
-academyApi.interceptors.request.use(withCsrf);
-meApi.interceptors.request.use(withCsrf);
-// A 401 after a laptop sleep or a dropped connection is often only a stale ticket: renew once and retry before signing out.
-pve.interceptors.response.use(undefined, async (err: AxiosError) => {
-  const config = err.config as (InternalAxiosRequestConfig & { _renewed?: boolean }) | undefined;
-  if (err.response?.status !== 401 || !ticket || !config || config.url?.startsWith('access/ticket')) return Promise.reject(err);
-  if (!config._renewed) {
-    config._renewed = true;
-    try {
-      await proxmoxApi.renew();
-      return await pve.request(config);
-    } catch (retryErr) {
-      if (!(retryErr instanceof AxiosError) || retryErr.response?.status !== 401) return Promise.reject(retryErr);
-    }
-  }
-  onUnauthorized();
-  return Promise.reject(err);
-});
 
-/** Turn axios failures into sentences a student can act on. */
+const SKIP_RENEW_AUTH_PATHS = /^(?:\/?)(?:login|forgot-password|reset-password|session|renew|logout|password)(?:[/?]|$)/;
+
+function attachAuthInterceptors(client: AxiosInstance, isAuthClient = false) {
+  client.interceptors.request.use(withCsrf);
+  // A 401 after a laptop sleep or a dropped connection can sometimes be renewed; renew once and retry before signing out.
+  client.interceptors.response.use(undefined, async (err: AxiosError) => {
+    const config = err.config as (InternalAxiosRequestConfig & { _renewed?: boolean }) | undefined;
+    if (
+      err.response?.status !== 401 ||
+      !sessionMeta ||
+      !config ||
+      (isAuthClient && SKIP_RENEW_AUTH_PATHS.test(config.url ?? ''))
+    ) {
+      return Promise.reject(err);
+    }
+    if (!config._renewed) {
+      config._renewed = true;
+      try {
+        const refreshed = await proxmoxApi.renew();
+        if (refreshed) return await client.request(config);
+      } catch (retryErr) {
+        if (!(retryErr instanceof AxiosError) || retryErr.response?.status !== 401) {
+          return Promise.reject(retryErr);
+        }
+      }
+    }
+    onUnauthorized();
+    return Promise.reject(err);
+  });
+}
+
+attachAuthInterceptors(authApi, true);
+attachAuthInterceptors(backend);
+attachAuthInterceptors(labsApi);
+attachAuthInterceptors(settingsApi);
+attachAuthInterceptors(adminApi);
+attachAuthInterceptors(updatesApi);
+attachAuthInterceptors(messagingApi);
+attachAuthInterceptors(academyApi);
+attachAuthInterceptors(meApi);
+
+/** Turn axios failures into sentences a student or staff member can act on. */
 export function explain(err: unknown, fallback = 'Something went wrong.'): string {
   if (err instanceof AxiosError) {
-    if (!err.response) return 'Can’t reach the lab server. Check your connection and try again.';
+    if (!err.response) return 'Can’t reach the server. Check your connection and try again.';
     const s = err.response.status;
     const data = err.response.data as { message?: string; error?: { message?: string } } | undefined;
-    if (s === 401) return 'Your session has ended. Sign in again.';
-    if (s === 403) return data?.message ?? 'Your account isn’t allowed to do that on this machine.';
+    if (s === 401) return data?.message || 'Your session has ended. Sign in again.';
+    if (s === 403) return data?.message ?? 'Your account isn’t allowed to do that.';
     if (data?.message) return data.message;
     if (data?.error?.message) return data.error.message;
-    // Proxmox puts the reason in the status text, e.g. "VM 101 not running"
     if (err.response.statusText) return err.response.statusText;
   }
   if (err instanceof Error && err.message) return err.message;
   return fallback;
 }
 
-function store(t: Ticket, at = Date.now()) {
-  ticket = t;
-  renewedAt = at; // a restored session keeps its real age, so renewIfStale and the 2 h check stay honest
-  localStorage.setItem(SESSION_KEY, JSON.stringify({ ticket: t, timestamp: renewedAt }));
-  // The console iframe and the auto-stop backend both authenticate with this cookie.
-  Cookies.set('PVEAuthCookie', t.ticket, { path: '/', sameSite: 'Strict', secure: location.protocol === 'https:' });
+function storeSession(view: AuthenticatedSessionView, at = Date.now()): SessionMeta {
+  const meta: SessionMeta = {
+    username: view.username,
+    displayName: view.displayName,
+    roles: view.roles,
+    isStudent: view.isStudent,
+    hasPveAdmin: view.hasPveAdmin,
+    ownerClaimed: view.ownerClaimed,
+    csrfToken: view.csrfToken,
+    timestamp: at,
+  };
+  sessionMeta = meta;
+  renewedAt = at;
+  clearLegacyArtifacts();
+  try {
+    localStorage.setItem(SESSION_META_KEY, JSON.stringify(meta));
+  } catch {
+    /* ignore quota/private-mode errors */
+  }
+  return meta;
 }
 
 export const proxmoxApi = {
+  /* ── Notification hub & WhatsApp driver settings ── */
+
+  async myNotifications(): Promise<MyNotificationsResponse> {
+    return (await meApi.get<MyNotificationsResponse>('notifications')).data;
+  },
+
+  async markNotificationsRead(body: { ids?: number[]; all?: boolean }): Promise<{ marked: number }> {
+    return (await meApi.post<{ marked: number }>('notifications/read', body)).data;
+  },
+
+  async notificationSettings(): Promise<NotificationSettings> {
+    return (await academyApi.get<NotificationSettings>('notification-settings')).data;
+  },
+
+  async saveNotificationSettings(patch: NotificationSettingsPatch): Promise<NotificationSettings> {
+    return (await academyApi.put<NotificationSettings>('notification-settings', patch)).data;
+  },
+
   /* ── Institute: public course page, enquiries, timetable, attendance, certificates ── */
 
   async publicCourses(): Promise<{ institute: Institute; courses: PublicCourse[] }> {
@@ -311,15 +398,30 @@ export const proxmoxApi = {
     onUnauthorized = fn;
   },
 
-  /** Restore a saved session if its ticket is still valid. */
-  loadSession(): Ticket | null {
+  setSessionUpdateHandler(fn: (meta: SessionMeta | null) => void) {
+    onSessionUpdate = fn;
+  },
+
+  /** Restore cached non-sensitive session metadata if under 12 h old so deep links mount synchronously. */
+  loadSession(): SessionMeta | null {
+    clearLegacyArtifacts();
     try {
-      const raw = localStorage.getItem(SESSION_KEY);
+      const raw = localStorage.getItem(SESSION_META_KEY);
       if (!raw) return null;
-      const s = JSON.parse(raw) as { ticket: Ticket; timestamp: number };
-      if (Date.now() - s.timestamp < TICKET_LIFETIME) {
-        store(s.ticket, s.timestamp);
-        return s.ticket;
+      const s = JSON.parse(raw) as SessionMeta;
+      if (s && typeof s.username === 'string' && Date.now() - s.timestamp < SESSION_LIFETIME) {
+        sessionMeta = {
+          username: s.username,
+          displayName: s.displayName || s.username,
+          roles: Array.isArray(s.roles) ? s.roles : [],
+          isStudent: Boolean(s.isStudent),
+          hasPveAdmin: Boolean(s.hasPveAdmin),
+          ownerClaimed: s.ownerClaimed ?? true,
+          csrfToken: s.csrfToken ?? '',
+          timestamp: s.timestamp,
+        };
+        renewedAt = s.timestamp;
+        return sessionMeta;
       }
     } catch {
       /* corrupt entry: fall through and clear it */
@@ -329,55 +431,63 @@ export const proxmoxApi = {
   },
 
   clearSession() {
-    ticket = null;
-    localStorage.removeItem(SESSION_KEY);
-    Cookies.remove('PVEAuthCookie', { path: '/' });
+    sessionMeta = null;
+    renewedAt = 0;
+    clearLegacyArtifacts();
+    try {
+      localStorage.removeItem(SESSION_META_KEY);
+    } catch {
+      /* ignore storage errors */
+    }
   },
 
   async realms(): Promise<Realm[]> {
-    const res = await pve.get<{ data: Realm[] }>('access/domains');
-    return res.data.data;
+    return (await authApi.get<Realm[]>('realms')).data;
   },
 
   /** Throws Error('TOTP_REQUIRED') when the account has two-factor auth and no code was given. */
-  async login(username: string, password: string, realm: string, otp?: string): Promise<Ticket> {
-    // "student1@pve" already names its realm
-    const body = username.includes('@') ? { username, password } : { username, password, realm };
-    let t: Ticket;
+  async login(username: string, password: string, realm: string, otp?: string): Promise<AuthenticatedSessionView> {
     try {
-      t = (await pve.post<{ data: Ticket }>('access/ticket', body)).data.data;
+      const res = await authApi.post<AuthenticatedSessionView>('login', {
+        username,
+        password,
+        realm,
+        ...(otp ? { otp } : {}),
+      });
+      const meta = storeSession(res.data);
+      onSessionUpdate(meta);
+      return res.data;
     } catch (err) {
-      if (err instanceof AxiosError && err.response?.status === 401) {
-        throw new Error('Wrong username or password.');
+      if (err instanceof AxiosError) {
+        const data = err.response?.data as { code?: string; message?: string } | undefined;
+        if (data?.code === 'TOTP_REQUIRED') throw new Error('TOTP_REQUIRED');
       }
       throw new Error(explain(err));
     }
-
-    if (t.ticket.startsWith('PVE:!tfa!')) {
-      if (!otp) throw new Error('TOTP_REQUIRED');
-      try {
-        t = (
-          await pve.post<{ data: Ticket }>('access/ticket', {
-            username: t.username,
-            'tfa-challenge': t.ticket,
-            password: `totp:${otp}`,
-          })
-        ).data.data;
-      } catch {
-        throw new Error('That code didn’t work. Use the current 6-digit code from your authenticator.');
-      }
-    }
-    store(t);
-    return t;
   },
 
-  /** Swap the current ticket for a fresh one so long exam sessions don't expire. Calls at the same moment share one renewal. */
-  async renew(): Promise<void> {
-    if (!ticket) return;
-    const current = ticket;
-    renewing ??= pve
-      .post<{ data: Ticket }>('access/ticket', { username: current.username, password: current.ticket })
-      .then((res) => store(res.data.data))
+  async session(): Promise<SessionView> {
+    const view = (await authApi.get<SessionView>('session')).data;
+    if (view.authenticated) {
+      const meta = storeSession(view);
+      onSessionUpdate(meta);
+    } else {
+      this.clearSession();
+      onSessionUpdate(null);
+    }
+    return view;
+  },
+
+  /** Refresh the server-held Proxmox ticket and session view so long exam sessions don't expire. */
+  async renew(): Promise<AuthenticatedSessionView | null> {
+    if (!sessionMeta) return null;
+    renewing ??= authApi
+      .post<AuthenticatedSessionView>('renew')
+      .then((res) => {
+        const meta = storeSession(res.data);
+        onSessionUpdate(meta);
+        return res.data;
+      })
       .finally(() => {
         renewing = null;
       });
@@ -385,8 +495,53 @@ export const proxmoxApi = {
   },
 
   /** Renew when the last renewal is older than `maxAgeMs` (after the laptop wakes up or the network comes back). */
-  renewIfStale(maxAgeMs: number): Promise<void> {
-    return ticket && Date.now() - renewedAt > maxAgeMs ? proxmoxApi.renew() : Promise.resolve();
+  async renewIfStale(maxAgeMs: number): Promise<void> {
+    if (sessionMeta && Date.now() - renewedAt > maxAgeMs) {
+      await proxmoxApi.renew();
+    }
+  },
+
+  async logout(): Promise<void> {
+    const csrf = sessionMeta?.csrfToken;
+    this.clearSession();
+    onSessionUpdate(null);
+    await authApi
+      .post('logout', {}, csrf ? { headers: { 'X-CSRF-Token': csrf } } : undefined)
+      .catch(() => {});
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    await authApi.post('password', { currentPassword, newPassword });
+  },
+
+  async forgotPassword(username: string): Promise<{ message: string }> {
+    return (await authApi.post<{ message: string }>('forgot-password', { username })).data;
+  },
+
+  async resetPasswordWithOtp(username: string, code: string, newPassword: string): Promise<void> {
+    await authApi.post('reset-password', { username, code, newPassword });
+  },
+
+  async staffUsers(): Promise<StaffUser[]> {
+    return (await authApi.get<StaffUser[]>('staff')).data;
+  },
+
+  async createStaffUser(input: StaffUserInput): Promise<{ staff: StaffUser; totpSecret?: string }> {
+    const data = (await authApi.post<StaffUser | { staff: StaffUser; totpSecret?: string }>('staff', input)).data;
+    return 'staff' in data ? data : { staff: data };
+  },
+
+  async updateStaffUser(id: number, patch: Partial<StaffUserInput>): Promise<{ staff: StaffUser; totpSecret?: string }> {
+    const data = (await authApi.patch<StaffUser | { staff: StaffUser; totpSecret?: string }>(`staff/${id}`, patch)).data;
+    return 'staff' in data ? data : { staff: data };
+  },
+
+  async setStaffPassword(id: number, password: string): Promise<void> {
+    await authApi.post(`staff/${id}/password`, { password });
+  },
+
+  async deleteStaffUser(id: number): Promise<void> {
+    await authApi.delete(`staff/${id}`);
   },
 
   /** Unified student/admin labs and machines across all registered standalone Proxmox servers. */
@@ -528,12 +683,6 @@ export const proxmoxApi = {
     return (await settingsApi.get<PublicSettings>('public')).data;
   },
 
-  /** Same rule the backend enforces: Sys.Modify on / in Proxmox. */
-  async isAdmin(): Promise<boolean> {
-    const res = await pve.get<{ data: Record<string, Record<string, number>> }>('access/permissions', { params: { path: '/' } });
-    return res.data.data['/']?.['Sys.Modify'] !== undefined; // value is the propagate flag; 0 still means held
-  },
-
   async adminSettings(): Promise<AdminSettings> {
     return (await settingsApi.get<AdminSettings>('')).data;
   },
@@ -570,6 +719,10 @@ export const proxmoxApi = {
 
   async students(): Promise<Student[]> {
     return (await adminApi.get<Student[]>('students')).data;
+  },
+
+  async createWalkInStudent(input: WalkInStudentInput): Promise<Student> {
+    return (await adminApi.post<Student>('students/walk-in', input)).data;
   },
 
   /** expire: epoch seconds, 0 = never. Passwords come back once and are never stored. */

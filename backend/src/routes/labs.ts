@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { query } from '../database/index.js';
-import { authCookie, NODE_RE, pveError, userCan, verifyTicketIdentity, waitTask } from '../services/proxmox.js';
+import { CsrfError, resolveCaller } from '../middleware/admin.js';
+import { NODE_RE, pveError, userCan, verifyTicketIdentity, waitTask } from '../services/proxmox.js';
 import { labsByPools, launchLabOnDemand } from '../services/labs.js';
 import { resolveLabNetwork } from '../services/blueprints.js';
 import { authorizeGuestAccess, studentFleetView } from '../services/studentAccess.js';
@@ -14,19 +15,32 @@ export const labsRouter = Router();
 
 const POOL_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const POWER_ACTIONS = new Set(['start', 'shutdown', 'reboot', 'stop', 'reset']);
-type Handler = (req: Request, res: Response) => Promise<void>;
-const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
+type Handler = (req: Request, res: Response, next: NextFunction) => Promise<void>;
+const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res, next).catch(next);
 
-labsRouter.use((req: Request, res: Response, next: NextFunction) => {
-  const ticket = authCookie(req.headers.cookie);
-  if (!ticket) {
-    res.status(401).json({ message: 'Sign in to Proxmox first.' });
-    return;
+labsRouter.use(wrap(async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ message: 'Sign in to Proxmox first.' });
+      return;
+    }
+    if (!caller.pveTicket) {
+      res.status(403).json({ message: 'This account does not have Proxmox lab access.' });
+      return;
+    }
+    res.locals.caller = caller;
+    res.locals.ticket = caller.pveTicket;
+    res.locals.csrf = caller.pveCsrf ?? '';
+    next();
+  } catch (e) {
+    if (e instanceof CsrfError) {
+      res.status(403).json({ message: e.message });
+      return;
+    }
+    throw e;
   }
-  res.locals.ticket = ticket;
-  res.locals.csrf = req.get('CSRFPreventionToken') ?? '';
-  next();
-});
+}));
 
 /** Unified student/admin lab & machine view across all registered standalone Proxmox servers. */
 labsRouter.get('/mine', wrap(async (_req: Request, res: Response) => {

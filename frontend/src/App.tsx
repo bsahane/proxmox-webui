@@ -42,6 +42,7 @@ const AdminWhatsApp = lazy(() => import('@/pages/AdminWhatsApp'));
 const AdminDesk = lazy(() => import('@/pages/AdminDesk'));
 const AdminJobs = lazy(() => import('@/pages/AdminJobs'));
 const AdminAudit = lazy(() => import('@/pages/AdminAudit'));
+const AdminStaff = lazy(() => import('@/pages/AdminStaff'));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } },
@@ -54,25 +55,45 @@ function RequireAuth({ children }: { children: ReactElement }) {
   return children;
 }
 
-/** "/": first-run setup and signed-in students go through Login (which redirects them); visitors get the course page. */
+/** "/": first-run setup and signed-in accounts route to their home; visitors get the course page. */
 function Home() {
   const signedIn = useAuthStore((s) => s.username !== null);
+  const appOnlyStaff = useAuthStore((s) => s.isStaff && !s.isStudent && !s.hasPveAdmin);
   const setup = usePublicSettings();
+  if (signedIn && appOnlyStaff) return <Navigate to="/admin" replace />;
   if (signedIn || setup.data?.configured === false) return <Login />;
   if (setup.isLoading) return <div className="min-h-screen" aria-busy="true" />;
   return <Courses />;
 }
 
+function DashboardRoute() {
+  const appOnlyStaff = useAuthStore((s) => s.isStaff && !s.isStudent && !s.hasPveAdmin);
+  if (appOnlyStaff) return <Navigate to="/admin" replace />;
+  return <Dashboard />;
+}
+
 export default function App() {
   const signedIn = useAuthStore((s) => s.username !== null);
+  const refreshSession = useAuthStore((s) => s.refreshSession);
 
-  // Proxmox tickets expire after 2 h; exams run longer. Renew every 15 min while signed in, and as soon as the tab is
-  // back or the network returns (timers don't run while a laptop sleeps), if the last renewal is over 5 min old.
+  // Verify the HttpOnly el_session cookie on startup so stale local metadata is cleared and updated roles/CSRF apply.
+  useEffect(() => {
+    refreshSession().catch(() => {});
+  }, [refreshSession]);
+
+  // Proxmox tickets expire after 2 h; exams run longer. Renew every 15 min while signed in, and verify session + renew
+  // as soon as the tab is back or the network returns (timers don't run while a laptop sleeps).
   useEffect(() => {
     if (!signedIn) return;
-    const renew = () => proxmoxApi.renew().catch(() => {});
+    const renew = () => {
+      proxmoxApi.renew().catch(() => {});
+      refreshSession().catch(() => {});
+    };
     const wake = () => {
-      if (document.visibilityState === 'visible') proxmoxApi.renewIfStale(5 * 60 * 1000).catch(() => {});
+      if (document.visibilityState === 'visible') {
+        refreshSession().catch(() => {});
+        proxmoxApi.renewIfStale(5 * 60 * 1000).catch(() => {});
+      }
     };
     const id = setInterval(renew, 15 * 60 * 1000);
     document.addEventListener('visibilitychange', wake);
@@ -82,7 +103,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
     };
-  }, [signedIn]);
+  }, [signedIn, refreshSession]);
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -95,7 +116,7 @@ export default function App() {
           <Route path="/verify" element={<Verify />} />
           <Route path="/verify/:code" element={<Verify />} />
           <Route path="/corporate/:code" element={<CorporateReport />} />
-          <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
+          <Route path="/dashboard" element={<RequireAuth><DashboardRoute /></RequireAuth>} />
           <Route path="/course" element={<RequireAuth><MyCourse /></RequireAuth>} />
           <Route path="/exam" element={<RequireAuth><Exam /></RequireAuth>} />
           <Route path="/updates" element={<RequireAuth><Updates /></RequireAuth>} />
@@ -123,6 +144,7 @@ export default function App() {
             <Route path="updates" element={<AdminUpdates />} />
             <Route path="whatsapp" element={<AdminWhatsApp />} />
             <Route path="desk" element={<AdminDesk />} />
+            <Route path="staff" element={<AdminStaff />} />
             <Route path="jobs" element={<AdminJobs />} />
             <Route path="audit" element={<AdminAudit />} />
             <Route path="settings" element={<AdminSettings />} />
