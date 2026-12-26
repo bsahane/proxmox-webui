@@ -57,7 +57,7 @@ The backend tests need those env vars (config throws without `POSTGRES_PASSWORD`
 - **Jobs:** every step is an idempotent "ensure X", named so a resumed job skips finished steps. One bad lab must not stop the others; rethrow `Cancelled`.
 - **UI copy:** plain sentences, say what is lost before anything destructive (`ConfirmDialog`), no jargon. Reuse `Button`, `Modal` (from `AdminStudents.tsx`), `ConfirmDialog`, `StatusDot`, `Alert`, `Loading`, and the `panel`/`th`/`td` classes.
 - **Tests:** one small `node:test` file per service with pure logic (see `labs.test.ts`). Test logic, not Proxmox.
-- **Schema changes:** `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE … ADD COLUMN IF NOT EXISTS` inside `initDatabase()` (`backend/src/database/index.ts`), mirrored in `backend/database/init.sql`, so existing volumes upgrade on boot.
+- **Schema changes:** add the next numbered file in `backend/database/migrations/` (`NNN_what_it_does.sql`, e.g. `002_enquiry_source.sql`). Never edit a file that has already been applied (`001_baseline.sql` included): add a new one. `initDatabase()` applies pending files on boot, in order, each in its own transaction, under an advisory lock, and records them in `schema_migrations`; `npm run migrate` does the same without starting the server. Still prefer `IF NOT EXISTS` forms. `backend/database/init.sql` is frozen: don't mirror changes there.
 - After finishing a phase, add an **"As built"** note under it in `ADMIN-PLAN.md`, in the same style as Phases 0–4.
 
 ### Commits
@@ -158,11 +158,38 @@ What changed: [ADMIN-PLAN.md](ADMIN-PLAN.md), Phase 7. Checked against a mock Pr
 - [ ] **A real exam:** a test student starts an exam on a lab with a question paper, marks a few tasks, ends it, and finds it under Past exams and in Admin → Exams.
 - [ ] **The admin Lab page on the real server:** guests outside labs show no Start all, Shut down all or Auto-stop.
 
+### 5.10 Improvement plan, sprint 1 (built 2026-12-26)
+
+The owner approved [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md): a plan from the owner's, student's and prospect's point of view, plus a technical audit. Sprint 1 covers its Phase 0 and quick wins 1–3:
+
+- **CI** (`.github/workflows/ci.yml`), a backend ESLint config, and Docker log rotation.
+- **Versioned migrations** (`backend/database/migrations/`, `schema_migrations`, advisory lock). See "Schema changes" in §3.
+- **Exam fixes S1–S7:**
+  - grading lock on power, rebuild and automatic shutdowns, expiring 60 min after the attempt ends
+  - countdown from the server's deadline
+  - no unrecorded graded starts
+  - an honest `rebuilt` flag
+  - check-by-check results kept in Past exams
+  - ticket renewal on wake
+  - marks saved on the attempt
+- **Enquiry WhatsApp reply and staff alert** (Settings → Institute), and due follow-ups in Needs attention.
+- **Institute branding** on sign-in, verify, receipts and reminders. Receipts show the balance as of that payment.
+- **`/` is the course page for visitors**; sign-in moved to `/login`.
+
+Checked with unit and DB tests, both typechecks, lint, the build, and a browser walk of the public pages (unconfigured dev server only). Still owed, and needs the user:
+
+- [ ] **A real graded exam:** shut-down is refused while grading runs, the countdown matches the server, and Show result reopens the checks after a refresh.
+- [ ] **A real enquiry:** with a linked number chosen under Settings → Institute, the visitor and the staff numbers each get one message.
+- [ ] **The public pages on a configured server:** institute name, footer and the phone Call/WhatsApp bar (the dev DB had no institute settings; run `scripts/seed-skynet.sql` or fill Settings → Institute).
+- [ ] **First boot of the migration runner on the production volume:** expect one `Applied migration 001_baseline.sql` log line and no errors. Take a backup first (`./backup.sh`).
+
+Next from the plan: decisions D1–D10 (§10 of IMPROVEMENT-PLAN), then Phase 1 (people, roles, app-owned sessions, notification hub).
+
 ---
 
 ## 6. Not in this plan (don't start without the user)
 
-Graded exams via the guest agent (designed in [GRADING-PLAN.md](GRADING-PLAN.md), not built), server-side exam sessions with power lock, console extras, HttpOnly sessions, an instructor tier narrower than admin, LDAP sync. See README "Roadmap" and ADMIN-PLAN section 9 "Later".
+Server-side exam sessions with power lock, console extras, HttpOnly sessions, an instructor tier narrower than admin, LDAP sync. See README "Roadmap" and ADMIN-PLAN section 9 "Later".
 
 ## 7. Handoff checklist when you stop
 

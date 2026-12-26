@@ -38,14 +38,8 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit -p .
       - run: npm run lint
-      # A fresh database needs init.sql first (compose mounts it into docker-entrypoint-initdb.d;
-      # initDatabase() ALTERs autostop_schedules), then the schema is created once, because the
-      # test files run in parallel and race on CREATE ... IF NOT EXISTS (seen locally: 2 flaky fails).
-      # ponytail: both steps go away once migrations take an advisory lock and include init.sql.
-      - run: psql -v ON_ERROR_STOP=1 -h localhost -U proxmox -d proxmox_web -f database/init.sql
-        env:
-          PGPASSWORD: change-me
-      - run: npx tsx --eval "import('./src/database/index.ts').then(async (m) => { await m.initDatabase(); await m.closePool(); })"
+      # The empty database needs no setup: each test file's initDatabase() applies the migrations
+      # under an advisory lock, so the parallel files don't race.
       - run: npm test
 
   frontend:

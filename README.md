@@ -28,7 +28,7 @@ backend scheduler ── every minute ──▶ Proxmox API (auto-stop token) �
 |---|---|---|
 | Frontend | `frontend/src` | React + Vite + Tailwind. Pages: `Login` (plus first-run setup), `Dashboard` (lab page), `Exam`, `Console`, `Admin`. Shared machine controls in `components/machine.tsx`, data hooks in `lib/lab.ts`, Proxmox client in `services/proxmox-api.ts`. |
 | Backend | `backend/src` | `/api/autostop` routes (schedule, list, cancel), `/api/settings` (admin settings) and the scheduler. Every request is authorised by asking Proxmox whether the caller's ticket has `VM.PowerMgmt` / `VM.Audit` on that VM. |
-| Database | `backend/database/init.sql` | `autostop_schedules` (one *pending* row per VM, history kept 7 days) and `app_settings` (one row: host, port, token, snapshot; created on boot). |
+| Database | `backend/database/migrations/` | Numbered SQL migrations, applied on boot (or `npm run migrate`) and recorded in `schema_migrations`. Includes `autostop_schedules` (one *pending* row per VM, history kept 7 days) and `app_settings` (one row: host, port, token, snapshot). |
 | nginx | `nginx/nginx.conf.template` | TLS, reverse proxy, WebSocket upgrade for consoles. |
 | Certificates | `certbot/`, `mkcert/` | `selfsigned`, `mkcert` or `letsencrypt` via `CERT_METHOD`. |
 
@@ -222,7 +222,7 @@ Ordered by how much closer each one gets you to the real Red Hat environment. It
 1. **Instructor provisioning screen.** Create a student (user, pool, ACL), clone a lab blueprint, take the `initial` snapshots, and reset or delete a whole class, all from the UI instead of the CLI steps above.
 2. **Lab blueprints that mirror the classroom layout.** A YAML file per course describing machines (`servera`, `serverb`, `workstation`, plus a `classroom`/utility server that hosts BaseOS/AppStream repos, DNS and NTP), so labs match what RHCSA/RHCE tasks expect.
 3. **Isolated, offline networks per student.** A Proxmox SDN VNet per pool, with no internet and only the content server reachable, like the real exam. This also stops students reaching each other's machines.
-4. **Graded practice exams.** Task sheets per objective, and an Ansible or SSH grader that runs when the timer ends and reports pass/fail per task.
+4. **Graded practice exams.** *Done:* a guest-agent grader runs when the timer ends and reports pass/fail per check ([docs/GRADING-PLAN.md](docs/GRADING-PLAN.md)). Still open: tagging checks by exam objective and a readiness score ([docs/IMPROVEMENT-PLAN.md](docs/IMPROVEMENT-PLAN.md) §4.4).
 5. **Server-side exam sessions.** Keep the timer in the backend, optionally rebuild every machine from `initial` when an exam starts, and lock power actions when time is up.
 6. **Auto-destroy (like ROL).** *Done (Phase 5):* labs take an end date (machines stop, deletion offered after a grace week) and an "Idle for 14+ days" filter finds labs to reclaim.
 7. **Console extras.** Send Ctrl+Alt+Del, a keyboard-layout picker, and a "type this text" helper for long commands.

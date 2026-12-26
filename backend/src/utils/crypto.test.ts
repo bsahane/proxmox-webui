@@ -16,7 +16,11 @@ test('encryptSecret round-trips with random IVs and detects tampering', () => {
 
   // Wrong key or tampered ciphertext fails GCM authentication
   assert.throws(() => decryptSecret(a, 'wrong-key'));
-  const tampered = a.slice(0, -2) + (a.endsWith('A=') ? 'B=' : 'A=');
+  // Flip one ciphertext byte (not the base64 tail, whose padding bits the decoder ignores).
+  const [prefix, iv, tag, body] = a.split(':');
+  const bytes = Buffer.from(body, 'base64');
+  bytes[bytes.length >> 1] ^= 0x01;
+  const tampered = [prefix, iv, tag, bytes.toString('base64')].join(':');
   assert.throws(() => decryptSecret(tampered, key));
 });
 

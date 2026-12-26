@@ -30,8 +30,8 @@ CREATE INDEX IF NOT EXISTS idx_autostop_status ON autostop_schedules(status);
 CREATE INDEX IF NOT EXISTS idx_autostop_stop_at ON autostop_schedules(stop_at);
 CREATE INDEX IF NOT EXISTS idx_autostop_vmid ON autostop_schedules(vmid);
 
--- Exam Lab's other tables (app_settings, proxmox_nodes, jobs, audit_log, blueprints, labs) are created and
--- upgraded on boot by initDatabase() in src/database/index.ts.
+-- Frozen: runs only on a brand-new volume. The schema lives in backend/database/migrations/
+-- (001_baseline.sql repeats the table above), applied on boot by initDatabase(). Don't edit this file.
 
 -- Grant permissions
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO proxmox;
