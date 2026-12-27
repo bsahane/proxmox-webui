@@ -14,7 +14,7 @@ import { aiTarget } from '../routes/messaging.js';
 import { encryptSecret } from '../utils/crypto.js';
 import { loadSettings, saveSettings, settings, type NumberUse } from './settings.js';
 import { deletePost, excerpt, forgetInPosts, openPost, readPost, savePost, visiblePosts, type PostInput } from './posts.js';
-import { broadcastMessages, createBroadcast, getContact, normalizePhone, pausedNumbers, personalise, retryBroadcast, saveContacts, saveOwnContact, sendNext, unpause } from './whatsapp.js';
+import { broadcastMessages, createBroadcast, getContact, normalizePhone, pausedNumbers, personalise, resetCodeText, retryBroadcast, saveContacts, saveOwnContact, sendNext, sendResetCode, unpause } from './whatsapp.js';
 
 const post = (p: Partial<PostInput>): PostInput => ({ kind: 'announcement', title: 'T', body: 'B', pinned: false, published: true, everyone: false, cohorts: [], userids: [], ...p });
 const ids: number[] = [];
@@ -171,6 +171,20 @@ test('the desk keeps one-to-one messages sent since it was switched on, and noth
   assert.equal(readRow({ ...row, type: 'revoked' }, 0), null);
   assert.equal(readRow({ ...row, timestamp: null }, 1), null);
   assert.equal(readRow({ ...row, type: 'voice', body: '' }, 0)?.body, '[voice]');
+  // Counsellors read the desk, so a reset code the number sent out must not land there.
+  for (const staff of [true, false]) assert.equal(readRow({ ...row, direction: 'outgoing', body: resetCodeText('012345', 10, staff) }, 0), null);
+  assert.equal(readRow({ ...row, direction: 'outgoing', body: 'Your batch starts Monday.' }, 0)?.fromMe, true);
+});
+
+test('a reset code is retried with the same key, but only while it is valid', async () => {
+  const keys: string[] = [];
+  const answers: SendResult[] = [{ kind: 'wait', seconds: 0.01, reason: 'busy' }, { kind: 'sent' }];
+  assert.equal(await sendResetCode({ id: 'n' }, '919800000009', 't', 1000, async (_n, _to, _t, key) => (keys.push(key), answers.shift()!)), 'sent');
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  let tries = 0;
+  assert.equal(await sendResetCode({ id: 'n' }, '919800000009', 't', 1000, async () => (tries++, { kind: 'wait', seconds: 60, reason: 'offline' })), 'wait');
+  assert.equal(tries, 1);
 });
 
 test('the desk drafts once per message and sends only what an admin approves for the newest one', async () => {

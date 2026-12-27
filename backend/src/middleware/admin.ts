@@ -10,8 +10,6 @@ import {
   type SessionKind,
   type StaffRole,
 } from '../services/auth.js';
-import { authCookie, verifyTicketIdentity } from '../services/proxmox.js';
-import { isOwner } from '../services/settings.js';
 
 export { STAFF_ROLES, hasRole, isOwnerClaimed, type StaffRole };
 
@@ -70,8 +68,7 @@ export function populateCallerLocals(res: Response, caller: Caller): void {
 
 /**
  * Resolve the signed-in caller from `el_session` (`app_sessions`, auto-renewing server-held Proxmox
- * tickets > 15 min old and checking `X-CSRF-Token` / `CSRFPreventionToken` on mutating requests),
- * falling back to legacy `PVEAuthCookie` for existing scripts and tests.
+ * tickets > 15 min old and checking `X-CSRF-Token` / `CSRFPreventionToken` on mutating requests).
  */
 export async function resolveCaller(req: HeaderBag, opts?: { skipCsrf?: boolean }): Promise<Caller | null> {
   const method = (req.method ?? 'GET').toUpperCase();
@@ -108,40 +105,12 @@ export async function resolveCaller(req: HeaderBag, opts?: { skipCsrf?: boolean 
     }
   }
 
-  // Backward-compatible fallback to legacy PVEAuthCookie for existing scripts and tests.
-  const legacyTicket = authCookie(readHeader(req, 'cookie'));
-  if (legacyTicket) {
-    const verified = await verifyTicketIdentity(legacyTicket);
-    if (verified) {
-      const roles: StaffRole[] = verified.isAdmin
-        ? isOwner(verified.username)
-          ? ['owner', 'lab_admin']
-          : ['lab_admin']
-        : [];
-      const caller: Caller = {
-        sessionId: null,
-        actor: verified.username,
-        displayName: verified.username,
-        kind: verified.isAdmin ? 'pve_admin' : 'student',
-        roles,
-        isStudent: !verified.isAdmin,
-        hasPveAdmin: verified.isAdmin,
-        pveTicket: legacyTicket,
-        pveCsrf: readHeader(req, 'CSRFPreventionToken'),
-        csrfToken: null,
-      };
-      req[CALLER_CACHE] = caller;
-      return caller;
-    }
-  }
-
   req[CALLER_CACHE] = null;
   return null;
 }
 
 /**
- * Extract the caller's server-held Proxmox `{ ticket, csrf, caller }` from `el_session` (with legacy
- * `PVEAuthCookie` fallback). Works for both Express `Request` and HTTP `IncomingMessage` WebSocket upgrades.
+ * Extract the caller's server-held Proxmox `{ ticket, csrf, caller }` from `el_session`. Works for both Express `Request` and HTTP `IncomingMessage` WebSocket upgrades.
  */
 export async function requestPveTicket(
   req: HeaderBag,

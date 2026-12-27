@@ -104,7 +104,7 @@ function ConsoleView({ m }: { m: Machine }) {
     return () => document.removeEventListener('fullscreenchange', h);
   }, []);
 
-  // Safety net: noVNC's startup once hung on Android Chrome (WebCodecs probe; nginx now hides VideoDecoder).
+  // Safety net: noVNC's startup once hung on Android Chrome (WebCodecs probe; the backend's console proxy now hides VideoDecoder).
   // Same origin, so look inside and offer a way out. Only noVNC pages carry the class; xterm.js is never flagged.
   useEffect(() => {
     setStuck(null);

@@ -9,6 +9,7 @@ import { recordLoopHeartbeat } from './leader.js';
 import { syncDeskLead } from './leads.js';
 import { contactPhone, gateway, listMessages, sendText, type SendResult, type WaRow } from './openwa.js';
 import { settings } from './settings.js';
+import { isResetCodeText } from './whatsapp.js';
 
 /**
  * The enquiry desk: one-to-one chats of the numbers put on the desk, with a reply drafted by AI from facts the admin wrote.
@@ -46,6 +47,7 @@ export function readRow(row: WaRow, since: number): DeskMessage | null {
   const ms = Number(row.timestamp) * 1000;
   if (!/^\d+@(c\.us|lid)$/.test(chatId) || !row.waMessageId || !(ms >= since)) return null;
   const text = String(row.body ?? '').trim();
+  if (row.direction === 'outgoing' && isResetCodeText(text)) return null; // counsellors read the desk
   const media = MEDIA.has(type);
   if (!media && (!text || (type !== 'text' && type !== 'chat'))) return null;
   // Locations and contact cards carry a thumbnail or a vCard as their text.

@@ -12,14 +12,9 @@ export function pveClient(host = settings().host, port = settings().port, timeou
 const pve = pveClient;
 
 export const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
-// Hostname or IPv4 only: it ends up in nginx's proxy_pass.
+// Hostname or IPv4 only: it ends up in the URLs the backend calls.
 export const HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
 export const TOKEN_RE = /^[^\s@=]+@[^\s@!=]+![^\s=]+=\S+$/;
-
-export function authCookie(cookieHeader?: string): string | null {
-  const m = cookieHeader?.match(/(?:^|;\s*)PVEAuthCookie=([^;]+)/);
-  return m ? decodeURIComponent(m[1]) : null;
-}
 
 async function can(api: ReturnType<typeof pve>, ticket: string, path: string, priv: string): Promise<boolean> {
   try {
@@ -95,7 +90,7 @@ const TICKET_CACHE_TTL_MS = 30_000;
 const ticketCache = new Map<string, VerifiedTicket>();
 
 /**
- * Cryptographically verify a caller's PVEAuthCookie against the Primary Proxmox host.
+ * Cryptographically verify a caller's Proxmox ticket against the Primary Proxmox host.
  * Cached for 30s so student dashboard & console proxy checks stay instant.
  */
 export async function verifyTicketIdentity(ticket: string): Promise<VerifiedTicket | null> {

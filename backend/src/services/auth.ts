@@ -9,7 +9,7 @@ import { getPersonAuth } from './people.js';
 import { asToken, renewSession, verifyTicketIdentity } from './proxmox.js';
 import { isOwner, settings } from './settings.js';
 import { USERID_RE } from './students.js';
-import { PHONE_HELP, createBroadcast, getContact, normalizePhone, readySender } from './whatsapp.js';
+import { PHONE_HELP, getContact, normalizePhone, readySender, resetCodeText, sendResetCode } from './whatsapp.js';
 
 /* ── Staff roles & role matrix ────────────────────────────────────────── */
 
@@ -723,6 +723,13 @@ async function pickOtpWhatsappSender(): Promise<Pick<WaNumber, 'id' | 'name'> | 
   }
 }
 
+/** Not awaited by the caller: how long WhatsApp takes would tell a stranger which usernames exist. */
+function sendCodeInBackground(sender: Pick<WaNumber, 'id'>, phone: string, code: string, staff: boolean): void {
+  sendResetCode(sender, phone, resetCodeText(code, RESET_CODE_TTL_MINUTES, staff), RESET_CODE_TTL_MINUTES * 60_000).catch((e) =>
+    logger.error(`Sending a password reset code failed: ${(e as Error).message}`),
+  );
+}
+
 export type OtpDeliveryFn = (
   target: { actor: string; displayName: string; phone: string },
   code: string,
@@ -779,9 +786,7 @@ export async function requestStaffPasswordReset(
     const d = await deliverOtp({ actor, displayName: staff.display_name, phone: staff.phone }, code);
     if ('error' in d) return { status: d.status, message: d.error };
   } else if (sender) {
-    const school = settings().institute.name || 'Exam Lab';
-    const text = `${code} is your ${school} staff password reset code. It expires in ${RESET_CODE_TTL_MINUTES} minutes. Ignore this message if you didn’t request it.`;
-    await createBroadcast(sender, text, [{ userid: actor, name: staff.display_name, phone: staff.phone, body: text }], 'system');
+    sendCodeInBackground(sender, staff.phone, code, true);
   }
 
   return { status: 200, message: NEUTRAL_RESET_MESSAGE };
@@ -931,7 +936,8 @@ export async function requestStudentPasswordReset(
   }
 
   const contact = await getContact(person.userid);
-  const rawPhone = contact.phone || person.phone || '';
+  // A student who stopped WhatsApp messages gets none, codes included.
+  const rawPhone = contact.opted_out ? '' : contact.phone || person.phone || '';
   const phone = /^[1-9]\d{7,14}$/.test(rawPhone) ? rawPhone : normalizePhone(rawPhone);
   if (!phone) {
     return { status: 200, message: NEUTRAL_STUDENT_RESET_MESSAGE };
@@ -962,14 +968,7 @@ export async function requestStudentPasswordReset(
     const d = await deliverOtp({ actor: person.userid, displayName, phone }, code);
     if ('error' in d) return { status: d.status, message: d.error };
   } else if (sender) {
-    const school = settings().institute.name || 'Exam Lab';
-    const text = `${code} is your ${school} password reset code. It expires in ${RESET_CODE_TTL_MINUTES} minutes. Ignore this message if you didn’t request it.`;
-    await createBroadcast(
-      sender,
-      text,
-      [{ userid: person.userid, name: displayName, phone, body: text }],
-      'system',
-    );
+    sendCodeInBackground(sender, phone, code, false);
   }
 
   return { status: 200, message: NEUTRAL_STUDENT_RESET_MESSAGE };

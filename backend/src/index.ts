@@ -9,7 +9,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { autoStopRouter } from './routes/autoStop.js';
 import { authRouter } from './routes/auth.js';
 import { healthRouter } from './routes/health.js';
-import { settingsRouter, upstream } from './routes/settings.js';
+import { settingsRouter } from './routes/settings.js';
 import { adminRouter } from './routes/admin.js';
 import { feesRouter } from './routes/fees.js';
 import { labsRouter } from './routes/labs.js';
@@ -98,8 +98,6 @@ app.use('/api/admin', adminRouter);
 app.use('/api/updates', updatesRouter);
 app.use('/api/public', publicRouter);
 app.use('/api/me', meRouter);
-// nginx asks this on every Proxmox request; nginx only exposes /api/, so it stays internal.
-app.get('/internal/upstream', upstream);
 
 // Root endpoint
 app.get('/', (_req: Request, res: Response) => {

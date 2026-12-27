@@ -73,7 +73,7 @@ server {
     proxy_read_timeout 60s;
 
     # Optional public-only hostname (D2): when PUBLIC_DOMAIN_NAME is non-empty and matches Host,
-    # Proxmox, console, lab and admin endpoints return 404 while public pages and /api/public/* stay live.
+    # console, lab and admin endpoints return 404 while public pages and /api/public/* stay live.
     set $public_domain_name "${PUBLIC_DOMAIN_NAME}";
     set $on_public_domain 0;
     if ($public_domain_name != "") {
@@ -131,87 +131,6 @@ server {
         proxy_request_buffering off;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
-    }
-
-    # Where Proxmox lives is an admin setting held by the backend, so nginx asks it
-    # on every request (no reload needed when the admin changes the host).
-    location = /__pve_upstream {
-        internal;
-        proxy_pass http://backend/internal/upstream;
-        proxy_pass_request_body off;
-        proxy_set_header Content-Length "";
-    }
-
-    # Proxmox API Proxy
-    location ~ ^/(api2|pve2|pwt|novnc|xtermjs) {
-        if ($on_public_domain = 1) {
-            return 404;
-        }
-
-        auth_request /__pve_upstream;
-        auth_request_set $proxmox_host $upstream_http_x_pve_host;
-        auth_request_set $proxmox_port $upstream_http_x_pve_port;
-
-        proxy_pass https://$proxmox_host:$proxmox_port;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $proxmox_host:$proxmox_port;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        
-        # SSL settings for Proxmox connection
-        proxy_ssl_verify off;
-        proxy_ssl_server_name on;
-        
-        # WebSocket support
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-        
-        # Handle cookies
-        proxy_cookie_path / /;
-    }
-
-    # Console Proxy
-    location ~ ^/__console__(.*)$ {
-        if ($on_public_domain = 1) {
-            return 404;
-        }
-
-        set $console_path $1$is_args$args;
-        auth_request /__pve_upstream;
-        auth_request_set $proxmox_host $upstream_http_x_pve_host;
-        auth_request_set $proxmox_port $upstream_http_x_pve_port;
-
-        proxy_pass https://$proxmox_host:$proxmox_port/$console_path;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $proxmox_host:$proxmox_port;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        
-        proxy_ssl_verify off;
-        proxy_ssl_server_name on;
-        
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-        
-        proxy_cookie_path / /;
-        proxy_cookie_domain $proxmox_host $host;
-
-        # noVNC's startup awaits a WebCodecs H.264 test decode; on Android Chrome inside our iframe that
-        # flush() hangs until the tab is backgrounded and resumed, so the console sits on its loading screen.
-        # QEMU's VNC server never sends H.264, so hide VideoDecoder and noVNC skips the test.
-        proxy_set_header Accept-Encoding "";
-        sub_filter '<head>' '<head><script>delete window.VideoDecoder;</script>';
-        sub_filter_once on;
     }
 
     # Frontend (React SPA)

@@ -2,16 +2,19 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { closePool, initDatabase, query } from '../database/index.js';
 import { errorHandler } from '../middleware/errorHandler.js';
-import { createAppSession, createStaffUser } from '../services/auth.js';
-import { loadSettings } from '../services/settings.js';
+import { STAFF_ROLES, createAppSession, createStaffUser } from '../services/auth.js';
+import { loadSettings, settings } from '../services/settings.js';
+import { saveOwnContact } from '../services/whatsapp.js';
+import { encryptSecret } from '../utils/crypto.js';
 import { academyRouter, meRouter } from './academy.js';
 import { adminRouter } from './admin.js';
 import { authRouter } from './auth.js';
 import { feesRouter } from './fees.js';
+import { adminMessagingRouter } from './messaging.js';
 
 describe('HTTP session, CSRF, and 6-role workspace route guards', () => {
   let server: Server;
@@ -28,6 +31,7 @@ describe('HTTP session, CSRF, and 6-role workspace route guards', () => {
     app.use('/api/auth', authRouter);
     app.use('/api/admin/fees', feesRouter);
     app.use('/api/admin/academy', academyRouter);
+    app.use('/api/admin/messaging', adminMessagingRouter);
     app.use('/api/admin', adminRouter);
     app.use('/api/me', meRouter);
     app.use(errorHandler);
@@ -213,5 +217,77 @@ describe('HTTP session, CSRF, and 6-role workspace route guards', () => {
       (await fetch(`${baseUrl}/api/admin/students`, { headers: { cookie: studCookie } })).status,
       403,
     );
+  });
+
+  it('sends password reset codes without storing them where staff could read them', async () => {
+    const suffix = String(Date.now()).slice(-6);
+    const staffUser = `zzotpstf${suffix}`;
+    const studentUser = `zzotpstu${suffix}`;
+    createdUsernames.push(staffUser);
+    createdWalkIns.push(`${studentUser}@pve`);
+    const created = await createStaffUser({ username: staffUser, displayName: staffUser, phone: '+91 98000 11122', password: 'Password123!', roles: ['trainer'] }); // not an owner: auth.test.ts counts those in parallel
+    assert.ok('staff' in created);
+    await query(`INSERT INTO people (userid, username, firstname, phone, enabled) VALUES ($1, $2, 'Asha', '919800011133', TRUE)`, [`${studentUser}@pve`, studentUser]);
+
+    const sent: { chatId: string; text: string }[] = [];
+    const gatewayServer = createServer(async (q, r) => {
+      let raw = '';
+      for await (const d of q) raw += d;
+      if (q.method === 'POST') sent.push(JSON.parse(raw));
+      const number = { id: 'zzotp', name: 'Test', status: 'ready' };
+      const body = q.method === 'POST' ? { messageId: 'm' } : q.url === '/api/sessions' ? [number] : number;
+      r.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+    await new Promise<void>((resolve) => gatewayServer.listen(0, '127.0.0.1', () => resolve()));
+    const before = { ...settings() };
+    Object.assign(settings(), {
+      openwaUrl: `http://127.0.0.1:${(gatewayServer.address() as AddressInfo).port}`,
+      openwaKeyEnc: encryptSecret('k'),
+      whatsappDriver: 'openwa',
+      waNumbers: {},
+    });
+
+    try {
+      const forgot = async (username: string) => {
+        const r = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username }),
+        });
+        assert.equal(r.status, 200);
+      };
+      await forgot(staffUser);
+      await forgot(studentUser);
+      for (let i = 0; i < 100 && sent.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+
+      // Stored nowhere, and no staff role finds it in the message list. Checked before delivery,
+      // so code that queues them fails here on the leak itself.
+      const stored = await query(
+        `SELECT body FROM wa_broadcasts WHERE body LIKE '%password reset code%' AND created_at > NOW() - INTERVAL '1 minute'
+         UNION ALL SELECT body FROM wa_messages WHERE body LIKE '%password reset code%' AND queued_at > NOW() - INTERVAL '1 minute'`,
+      );
+      for (const role of STAFF_ROLES) {
+        const actor = `${staffUser}-${role}@staff`;
+        createdUsernames.push(actor);
+        const s = await createAppSession({ actor, displayName: role, kind: 'staff', roles: [role], isStudent: false, hasPveAdmin: false });
+        const r = await fetch(`${baseUrl}/api/admin/messaging/whatsapp/messages`, { headers: { cookie: `el_session=${s.token}` } });
+        assert.equal(r.status, role === 'lab_admin' ? 403 : 200, role);
+        assert.doesNotMatch(await r.text(), /\d{6} is your .*password reset code/, `${role} can read a reset code`);
+      }
+      assert.equal(stored.rowCount, 0);
+
+      // Both people did get one.
+      assert.deepEqual(sent.map((m) => m.chatId).sort(), ['919800011122@c.us', '919800011133@c.us']);
+      for (const m of sent) assert.match(m.text, /^\d{6} is your .*password reset code\./);
+
+      // A student who stopped WhatsApp messages gets no code.
+      await saveOwnContact(`${studentUser}@pve`, null);
+      await forgot(studentUser);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(sent.length, 2);
+    } finally {
+      Object.assign(settings(), before);
+      gatewayServer.close();
+    }
   });
 });
