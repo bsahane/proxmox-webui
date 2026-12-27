@@ -241,7 +241,6 @@ labsRouter.post('/machines/:nodeSlug/:type/:vmid/power', wrap(async (req: Reques
     return;
   }
 
-  // ponytail: students on the primary node can also power their VMs through /api2 directly; only the exam UI lock covers that.
   if (await isLabBeingGraded(access.pool)) {
     res.status(409).json({ message: GRADING_BUSY });
     return;

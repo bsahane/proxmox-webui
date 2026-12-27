@@ -28,7 +28,7 @@ export BACKEND_HOST=${BACKEND_HOST:-backend}
 export BACKEND_PORT=${BACKEND_PORT:-3000}
 
 echo "Configuration:"
-echo "  Proxmox: set in the app (Admin page), asked from the backend per request"
+echo "  Proxmox: only the backend talks to it (set the server on the Admin page)"
 echo "  Backend: ${BACKEND_HOST}:${BACKEND_PORT}"
 
 # Test nginx configuration

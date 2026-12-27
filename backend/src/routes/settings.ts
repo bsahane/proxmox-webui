@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router } from 'express';
 import { checkToken, verifyAdminOn, HOST_RE, TOKEN_RE } from '../services/proxmox.js';
 import { saveSettings, settings, type Settings } from '../services/settings.js';
 import { upsertPrimaryFromSettings } from '../services/nodes.js';
@@ -127,13 +127,3 @@ settingsRouter.post('/host', wrap(async (req, res) => {
   logger.info(`Proxmox host set to ${h}:${p} by ${who}`);
   res.json(adminView(settings()));
 }));
-
-/** nginx auth_request target: where to proxy Proxmox traffic. Only reachable inside the Docker network. */
-export function upstream(_req: Request, res: Response) {
-  const { host, port } = settings();
-  if (!host) {
-    res.status(403).end();
-    return;
-  }
-  res.set({ 'X-Pve-Host': host, 'X-Pve-Port': String(port) }).status(204).end();
-}

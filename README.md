@@ -14,13 +14,11 @@ Students never see or need the Proxmox UI. Proxmox stays the source of truth for
 
 ```
 Browser ──HTTPS──▶ nginx ─┬─ /                     ─▶ frontend (React SPA, static)
-                          ├─ /api/autostop/*       ─▶ backend  (Express + node-cron) ─▶ PostgreSQL
-                          ├─ /api/settings/*       ─▶ backend  (Admin page, first-run setup)
-                          ├─ /api2/* /novnc/* …    ─▶ Proxmox VE API      (student's own ticket)
-                          └─ /__console__?…        ─▶ Proxmox console page (noVNC / xterm.js)
+                          └─ /api/*                ─▶ backend  (Express + node-cron) ─┬─▶ PostgreSQL
+                                                                                       └─▶ Proxmox VE API
 
-nginx asks the backend (auth_request) which Proxmox host to use on every Proxmox request,
-so changing it on the Admin page takes effect at once, with no restart.
+Browsers never reach Proxmox directly: the backend makes every API call and relays consoles
+(noVNC / xterm.js) under /api/console/*. Changing the server on the Admin page needs no restart.
 backend scheduler ── every minute ──▶ Proxmox API (auto-stop token) ── shutdown when a timer expires
 ```
 
@@ -32,7 +30,7 @@ backend scheduler ── every minute ──▶ Proxmox API (auto-stop token) �
 | nginx | `nginx/nginx.conf.template` | TLS, reverse proxy, WebSocket upgrade for consoles. |
 | Certificates | `certbot/`, `mkcert/` | `selfsigned`, `mkcert` or `letsencrypt` via `CERT_METHOD`. |
 
-**Sign-in:** the browser posts to Proxmox `/access/ticket` (two-factor TOTP supported) and stores the ticket as the `PVEAuthCookie` cookie on this origin. The console iframe and the auto-stop backend both authenticate with it. Tickets are renewed every 15 minutes, so exams longer than Proxmox's 2-hour ticket lifetime don't drop.
+**Sign-in:** the browser posts to the backend, which checks the password with Proxmox (two-factor TOTP supported) or with the app's own staff accounts. The browser gets only an `HttpOnly` session cookie; the Proxmox ticket stays encrypted on the server and is renewed every 15 minutes, so exams longer than Proxmox's 2-hour ticket lifetime don't drop.
 
 **Auto-stop:** starting a machine sets a 2-hour timer unless the lab already has one, in which case it joins the lab's deadline. Starting exam mode pushes the timer to the exam length plus 30 minutes. When it expires, the backend sends a graceful shutdown that becomes a hard stop after 2 minutes.
 
@@ -189,9 +187,9 @@ Day-to-day: `./start.sh`, `./stop.sh`, `./restart.sh`, `./status.sh`, `./logs.sh
 ## Develop locally
 
 ```bash
-# frontend: Vite proxies /api2, /__console__ and /api the same way nginx does
+# frontend: Vite proxies /api the same way nginx does
 cd frontend && npm install
-PROXMOX_URL=https://your-proxmox:8006 BACKEND_URL=http://localhost:3000 npm run dev   # → http://localhost:5173
+BACKEND_URL=http://localhost:3000 npm run dev   # → http://localhost:5173
 
 # backend (needs PostgreSQL)
 cd backend && npm install
