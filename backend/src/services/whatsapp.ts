@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { getClient, query } from '../database/index.js';
 import { logger } from '../utils/logger.js';
 import { recordLoopHeartbeat } from './leader.js';
@@ -197,6 +199,38 @@ let busy = false;
 
 function dispatchViaActiveDriver(numberId: string, to: string, text: string, key: string): Promise<SendResult> {
   return activeWhatsAppDriver().deliver(numberId, to, text, key);
+}
+
+/* ── Password reset codes ────────────────────────────────────────────── */
+
+export const resetCodeText = (code: string, minutes: number, staff = false) =>
+  `${code} is your ${settings().institute.name || 'Exam Lab'} ${staff ? 'staff ' : ''}password reset code. It expires in ${minutes} minutes. Ignore this message if you didn’t request it.`;
+
+/** Recognises resetCodeText(), so the desk never keeps a copy. Migration 008 matches the same words. */
+export const isResetCodeText = (text: string) => /^\d{6} is your [\s\S]*password reset code\./.test(text);
+
+/**
+ * Send a reset code now, trying again only while it is still valid. Never through the outbox: its rows are
+ * kept, and most staff roles can read them. Neither the code nor the text is logged.
+ */
+export async function sendResetCode(
+  from: Pick<WaNumber, 'id'>,
+  phone: string,
+  text: string,
+  validMs: number,
+  send: typeof sendText = dispatchViaActiveDriver,
+): Promise<SendResult['kind']> {
+  const key = randomUUID(); // the same on every try, so a retry can't send it twice
+  const until = Date.now() + validMs;
+  for (;;) {
+    const r = await send(from.id, phone, text, key);
+    if (r.kind === 'wait' && Date.now() + r.seconds * 1000 < until) {
+      await sleep(r.seconds * 1000, undefined, { ref: false });
+      continue;
+    }
+    if (r.kind !== 'sent') logger.warn(`A password reset code may not have been delivered: ${r.kind === 'wait' ? r.reason : r.error}`);
+    return r.kind;
+  }
 }
 
 /** Send the next message of every number that isn't paused. Exported for tests. */
